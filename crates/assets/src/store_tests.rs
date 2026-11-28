@@ -2623,3 +2623,24 @@ fn panicking_decode_fails_entry() {
     assert_matches!(demand.status(), Status::Failed { failure: Failure::Malformed, .. });
     assert!(store.next_job(now).is_none());
 }
+
+#[test]
+fn texture_entry_removed_after_handle_drop() {
+    let StoreHarness { now, mut store, route } = StoreHarness::new();
+    let req = Request::new(resource(5_004));
+    let demand = store.request(route, req, Priority::Visible, now).expect("queue texture");
+    let input = fetch(&mut store, now, RGBA_J2C.to_vec());
+    let job = store.start_decode(input).expect("admit decode");
+    store.complete(job.run(), now);
+
+    let Status::Ready(Content::Texture(handle)) = demand.status() else {
+        panic!("expected ready texture");
+    };
+    drop(demand);
+    settle_maintenance(&mut store, now);
+    assert_eq!(store.entries.len(), 1, "entry stays while texture handle is alive");
+
+    drop(handle);
+    settle_maintenance(&mut store, now);
+    assert_eq!(store.entries.len(), 0, "entry removed after last texture handle drops");
+}

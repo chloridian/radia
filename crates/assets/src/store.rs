@@ -335,6 +335,18 @@ struct DirtyNotification {
     dirty: Arc<DirtyFlag>,
 }
 
+pub(crate) struct DirtySignal {
+    key: LoadKey,
+    dirty: Arc<DirtyFlag>,
+    signals: Arc<DirtySignals>,
+}
+
+impl DirtySignal {
+    pub(crate) fn mark(&self) {
+        self.signals.mark(self.key, &self.dirty);
+    }
+}
+
 struct DirtySignals {
     sender: SyncSender<DirtyNotification>,
     queued: AtomicUsize,
@@ -1202,7 +1214,12 @@ impl Store {
                     }
                     LoadPhase::Idle | LoadPhase::Queued => entry.phase = LoadPhase::Queued,
                 }
-                TextureHandle::new(resource.id, self.budget.clone(), self.textures.clone())
+                TextureHandle::new(
+                    resource.id,
+                    self.budget.clone(),
+                    self.textures.clone(),
+                    DirtySignal { key, dirty: Arc::clone(&entry.dirty), signals: Arc::clone(&self.dirty_signals) },
+                )
             });
             entry.texture = Some(texture.downgrade());
             Some(texture)
