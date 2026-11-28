@@ -5,13 +5,12 @@ use protocol::inventory::{
     DecodeError, FolderDescendents, RequestedFolder, decode_fetch_inventory_descendents2, decode_fetch_inventory2,
     decode_fetch_lib_descendents2,
 };
-use tokio::task;
 use uuid::Uuid;
 
 use super::{
     FolderFetch, FolderFetchProvenance, InventoryFetchError, MAX_FETCH_RESPONSE_BYTES, MAX_LEGACY_BATCH, RequestFailure,
     classify_request_error,
-    decode::{to_category_with_scope, to_item, to_item_with_scope},
+    decode::{decode_blocking, to_category_with_scope, to_item, to_item_with_scope},
 };
 
 pub(super) async fn fetch_batch(
@@ -29,7 +28,7 @@ pub(super) async fn fetch_batch(
         .post_bytes_with_response_limit(capability, &folder_request(folders), MAX_FETCH_RESPONSE_BYTES)
         .await
         .map_err(classify_request_error)?;
-    let decoded = task::spawn_blocking(move || {
+    let decoded = decode_blocking(move || {
         if is_library {
             decode_fetch_lib_descendents2(&response, &requested)
         } else {
@@ -37,7 +36,6 @@ pub(super) async fn fetch_batch(
         }
     })
     .await
-    .map_err(|_| RequestFailure::InvalidResponse(DecodeError::UnexpectedStructure("legacy folder decode task")))?
     .map_err(classify_decode_error)?;
     decoded
         .into_iter()
@@ -66,10 +64,7 @@ pub(crate) async fn fetch_items(
             .map_err(map_request_error)?;
         let batch_ids = batch.to_vec();
         let owner_id = owner.id();
-        let decoded = task::spawn_blocking(move || decode_fetch_inventory2(&response, owner_id, &batch_ids))
-            .await
-            .map_err(|_| InventoryFetchError::InvalidResponse(DecodeError::UnexpectedStructure("legacy item decode task")))?
-            .map_err(map_decode_error)?;
+        let decoded = decode_blocking(move || decode_fetch_inventory2(&response, owner_id, &batch_ids)).await.map_err(map_decode_error)?;
         for item in decoded {
             let parent = item.parent_id.ok_or(InventoryFetchError::InvalidResponse(DecodeError::ParentMismatch))?;
             items.push(to_item(&item, owner, CategoryKey::new(owner, utils::FolderId::new(parent)))?);

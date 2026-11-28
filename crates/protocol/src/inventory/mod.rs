@@ -143,7 +143,7 @@ pub struct CreatedCategoryResponse {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, fmt::Write, thread};
+    use std::{collections::BTreeMap, thread};
 
     use llsd::{Map, Value, xml};
 
@@ -810,18 +810,15 @@ mod tests {
     fn deep_ais_nesting_rejected() {
         let owner = Uuid::from_u128(1);
         let root = Uuid::from_u128(2);
-        let mut xml = String::new();
-        let _ = write!(
-            xml,
+        let mut xml = format!(
             "<llsd><map><key>agent_id</key><uuid>{owner}</uuid><key>category_id</key><uuid>{root}</uuid><key>name</key><string>root</string><key>version</key><integer>1</integer>"
         );
         let mut parent = root;
         for level in 0..MAX_RESPONSE_DEPTH {
             let child = Uuid::from_u128(10 + level as u128);
-            let _ = write!(
-                xml,
+            xml.push_str(&format!(
                 "<key>_embedded</key><map><key>categories</key><map><key>{child}</key><map><key>agent_id</key><uuid>{owner}</uuid><key>category_id</key><uuid>{child}</uuid><key>parent_id</key><uuid>{parent}</uuid><key>name</key><string>nested</string><key>version</key><integer>1</integer>"
-            );
+            ));
             parent = child;
         }
         for _ in 0..MAX_RESPONSE_DEPTH {
