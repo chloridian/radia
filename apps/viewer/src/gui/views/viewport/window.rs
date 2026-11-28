@@ -1043,7 +1043,7 @@ impl SceneView {
             self.dirty = true;
         }
 
-        if self.dirty && !self.viewport_size.contains(&0) {
+        if self.dirty && self.next_frame <= now && !self.viewport_size.contains(&0) {
             self.dirty = false;
             if let Some(feed) = &mut self.feed {
                 feed.update_environment(now);
@@ -1052,7 +1052,7 @@ impl SceneView {
             } else {
                 self.next_environment = None;
             }
-            let scheduled_deadline = self.next_frame;
+            let scheduled_deadline = if self.next_frame + frame_interval > now { self.next_frame } else { now };
             let scene = self.feed.as_ref().zip(observation).map(|(feed, camera)| (&feed.view, camera));
             let avatar_pose = self.feed.as_ref().zip(agent_pose).map(|(feed, pose)| scene::AgentPose::new(feed.agent_id(), pose));
             let frame_input = self.feed.as_ref().map_or_else(FrameInput::default, |feed| FrameInput {
@@ -1082,8 +1082,7 @@ impl SceneView {
                         self.frame_times.record(completed, game_work, render_work, gpu_timings);
                         self.publish_render_stats();
                         self.last_camera = observation;
-                        self.next_frame =
-                            if self.dirty { next_frame_deadline(scheduled_deadline, completed, frame_interval) } else { completed };
+                        self.next_frame = next_frame_deadline(scheduled_deadline, completed, frame_interval);
                         self.next_sky = sky_frame_deadline(
                             observation,
                             self.feed.as_ref().is_some_and(|feed| feed.clouds_animate() || feed.stars_animate()),
@@ -1118,16 +1117,25 @@ impl SceneView {
     }
 
     fn schedule_next_wake(&mut self, gpu_pending: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dirty {
-            window.request_animation_frame();
-            return;
-        }
         let now = Instant::now();
-        let poll = gpu_pending.then_some(now + FRAME_INTERVAL);
-        let next = [poll, self.animation_redraw_at, self.next_environment, self.next_sky, self.next_water].into_iter().flatten().min();
-        let Some(deadline) = next else {
-            self.timer_deadline = None;
-            return;
+        let (deadline, poll_only) = if self.dirty {
+            if self.next_frame <= now {
+                window.request_animation_frame();
+                return;
+            }
+            (self.next_frame, false)
+        } else {
+            let redraw = [self.animation_redraw_at, self.next_environment, self.next_sky, self.next_water].into_iter().flatten().min();
+            let poll = gpu_pending.then_some(now + FRAME_INTERVAL);
+            match (redraw, poll) {
+                (Some(redraw), Some(poll)) if poll < redraw => (poll, true),
+                (Some(redraw), _) => (redraw, false),
+                (None, Some(poll)) => (poll, true),
+                (None, None) => {
+                    self.timer_deadline = None;
+                    return;
+                }
+            }
         };
         if self.timer_deadline.is_some_and(|existing| existing <= deadline && existing > now) {
             return;
@@ -1136,13 +1144,36 @@ impl SceneView {
         let delay = deadline.saturating_duration_since(now).max(Duration::from_millis(1));
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
-            let _ = this.update(cx, |view, cx| {
+            this.update_in(cx, |view, window, cx| {
                 view.timer_deadline = None;
-                view.dirty = true;
-                cx.notify();
-            });
+                if poll_only {
+                    view.poll_gpu(window, cx);
+                } else {
+                    view.dirty = true;
+                    cx.notify();
+                }
+            })
+            .ok();
         })
         .detach();
+    }
+
+    fn poll_gpu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        match renderer.poll() {
+            Ok(progress) => {
+                self.animation_redraw_at = progress.redraw_at;
+                if progress.redraw || self.dirty {
+                    self.dirty = true;
+                    cx.notify();
+                } else {
+                    self.schedule_next_wake(progress.pending, window, cx);
+                }
+            }
+            Err(error) => self.fail(ViewportError::Renderer(error), cx),
+        }
     }
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {

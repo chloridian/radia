@@ -269,7 +269,6 @@ impl Renderer {
         agent_pose: Option<AgentPose>,
         frame_input: FrameInput<'_>,
     ) -> Result<bool, Error> {
-        self.poll()?;
         if self.size.contains(&0) {
             return Ok(false);
         }
