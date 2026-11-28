@@ -1052,7 +1052,7 @@ impl SceneView {
             } else {
                 self.next_environment = None;
             }
-            let scheduled_deadline = self.next_frame;
+            let scheduled_deadline = if self.next_frame + frame_interval > now { self.next_frame } else { now };
             let scene = self.feed.as_ref().zip(observation).map(|(feed, camera)| (&feed.view, camera));
             let avatar_pose = self.feed.as_ref().zip(agent_pose).map(|(feed, pose)| scene::AgentPose::new(feed.agent_id(), pose));
             let frame_input = self.feed.as_ref().map_or_else(FrameInput::default, |feed| FrameInput {
@@ -1082,8 +1082,7 @@ impl SceneView {
                         self.frame_times.record(completed, game_work, render_work, gpu_timings);
                         self.publish_render_stats();
                         self.last_camera = observation;
-                        self.next_frame =
-                            if self.dirty { next_frame_deadline(scheduled_deadline, completed, frame_interval) } else { completed };
+                        self.next_frame = next_frame_deadline(scheduled_deadline, completed, frame_interval);
                         self.next_sky = sky_frame_deadline(
                             observation,
                             self.feed.as_ref().is_some_and(|feed| feed.clouds_animate() || feed.stars_animate()),
