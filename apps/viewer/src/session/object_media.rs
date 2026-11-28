@@ -82,6 +82,7 @@ pub(super) struct ObjectMediaResult {
 struct RetirementState {
     outstanding: HashMap<SimulatorId, usize>,
     retired: HashSet<SimulatorId>,
+    forgotten: HashSet<SimulatorId>,
 }
 
 impl RetirementState {
@@ -94,10 +95,9 @@ impl RetirementState {
     }
 
     fn retire(&mut self, simulator_id: SimulatorId) -> bool {
-        if !self.outstanding.contains_key(&simulator_id) {
-            return false;
-        }
-        self.retired.insert(simulator_id)
+        let forgotten = self.forgotten.insert(simulator_id);
+        let retired = self.outstanding.contains_key(&simulator_id) && self.retired.insert(simulator_id);
+        forgotten || retired
     }
 
     fn finish(&mut self, simulator_id: SimulatorId) {
@@ -291,7 +291,11 @@ fn drain_retired(
             index += 1;
         }
     }
-    pacing.retain(|simulator_id, _| !is_retired(retirement, *simulator_id));
+    let mut state = retirement.lock().unwrap_or_else(PoisonError::into_inner);
+    for simulator_id in state.forgotten.drain() {
+        pacing.remove(&simulator_id);
+    }
+    pacing.retain(|simulator_id, _| !state.is_retired(*simulator_id));
 }
 
 fn finish_all_queued(queued: &mut VecDeque<QueuedRequest>, retirement: &Mutex<RetirementState>) {
@@ -652,6 +656,7 @@ pub(super) fn media_version(value: &str) -> Option<u32> {
 mod tests {
     use std::{
         assert_matches,
+        collections::{HashMap, VecDeque},
         future::pending,
         num::NonZeroU32,
         sync::{
@@ -673,8 +678,8 @@ mod tests {
     };
 
     use super::{
-        FetchError, MAX_FETCH_ATTEMPTS, ObjectMediaFetcher, ObjectMediaTarget, PendingMedia, RetirementState, media_version, parse_entry,
-        parse_response, response_is_stale,
+        FetchError, MAX_FETCH_ATTEMPTS, ObjectMediaFetcher, ObjectMediaTarget, PendingMedia, RetirementState, SimulatorPacing,
+        drain_retired, media_version, parse_entry, parse_response, response_is_stale,
     };
     use crate::{
         session::{
@@ -777,7 +782,8 @@ mod tests {
         let simulator_id = simulator_id();
         let mut retirement = RetirementState::default();
 
-        assert!(!retirement.retire(simulator_id));
+        assert!(retirement.retire(simulator_id));
+        assert!(!retirement.is_retired(simulator_id));
         assert!(retirement.reserve(simulator_id));
         assert!(retirement.reserve(simulator_id));
         assert!(retirement.retire(simulator_id));
@@ -1006,5 +1012,27 @@ mod tests {
         let result = fetcher.next_result().await.expect("503 result");
         assert_matches!(result.update, Err(FetchError::HttpStatus(503)));
         assert_eq!(peer_503.finish().len(), usize::from(MAX_FETCH_ATTEMPTS) + 1);
+    }
+
+    #[test]
+    fn forget_idle_simulator_clears_pacing() {
+        let sim = simulator_id();
+        let retirement = Mutex::new(RetirementState::default());
+        let mut queued = VecDeque::new();
+        let mut pacing = HashMap::new();
+        let mut entry = SimulatorPacing { next_allowed: time::Instant::now(), consecutive_throttles: 0 };
+        entry.record_success(time::Instant::now());
+        pacing.insert(sim, entry);
+
+        {
+            let mut state = retirement.lock().expect("lock");
+            assert!(state.reserve(sim));
+            state.finish(sim);
+            assert!(state.retire(sim), "forgetting an idle simulator signals drain");
+        }
+
+        drain_retired(&mut queued, &mut pacing, &retirement);
+        assert!(!pacing.contains_key(&sim), "pacing entry removed after drain");
+        assert!(!retirement.lock().expect("lock").is_retired(sim), "idle simulator stays unretired");
     }
 }
