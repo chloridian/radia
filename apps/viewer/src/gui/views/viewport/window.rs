@@ -1043,7 +1043,7 @@ impl SceneView {
             self.dirty = true;
         }
 
-        if self.dirty && !self.viewport_size.contains(&0) {
+        if self.dirty && self.next_frame <= now && !self.viewport_size.contains(&0) {
             self.dirty = false;
             if let Some(feed) = &mut self.feed {
                 feed.update_environment(now);
