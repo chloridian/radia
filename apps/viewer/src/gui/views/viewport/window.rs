@@ -1166,7 +1166,7 @@ impl SceneView {
         match renderer.poll() {
             Ok(progress) => {
                 self.animation_redraw_at = progress.redraw_at;
-                if progress.redraw {
+                if progress.redraw || self.dirty {
                     self.dirty = true;
                     cx.notify();
                 } else {
