@@ -592,6 +592,7 @@ impl AssetDemand {
         }
         self.entries.clear();
         self.meshes.clear();
+        self.mesh_budget_omitted.clear();
         self.sculpts.clear();
         self.tickets.clear();
         self.targets.clear();
