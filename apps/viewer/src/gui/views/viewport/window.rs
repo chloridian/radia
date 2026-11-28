@@ -1145,36 +1145,36 @@ impl SceneView {
         let delay = deadline.saturating_duration_since(now).max(Duration::from_millis(1));
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
-            if this
-                .update_in(cx, |view, window, cx| {
-                    view.timer_deadline = None;
-                    if poll_only {
-                        let Some(renderer) = &mut view.renderer else {
-                            return;
-                        };
-                        match renderer.poll() {
-                            Ok(progress) => {
-                                view.animation_redraw_at = progress.redraw_at;
-                                if progress.redraw {
-                                    view.dirty = true;
-                                    cx.notify();
-                                } else {
-                                    view.schedule_next_wake(progress.pending, window, cx);
-                                }
-                            }
-                            Err(error) => {
-                                view.fail(ViewportError::Renderer(error), cx);
-                            }
-                        }
-                    } else {
-                        view.dirty = true;
-                        cx.notify();
-                    }
-                })
-                .is_err()
-            {}
+            this.update_in(cx, |view, window, cx| {
+                view.timer_deadline = None;
+                if poll_only {
+                    view.poll_gpu(window, cx);
+                } else {
+                    view.dirty = true;
+                    cx.notify();
+                }
+            })
+            .ok();
         })
         .detach();
+    }
+
+    fn poll_gpu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        match renderer.poll() {
+            Ok(progress) => {
+                self.animation_redraw_at = progress.redraw_at;
+                if progress.redraw {
+                    self.dirty = true;
+                    cx.notify();
+                } else {
+                    self.schedule_next_wake(progress.pending, window, cx);
+                }
+            }
+            Err(error) => self.fail(ViewportError::Renderer(error), cx),
+        }
     }
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
