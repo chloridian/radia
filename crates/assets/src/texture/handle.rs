@@ -9,7 +9,7 @@ use std::{
 use tokio::sync::watch;
 use utils::AssetId;
 
-use crate::{Blob, Budget, Failure, Image, PixelFormat, TextureSize, budget::Reservation, texture};
+use crate::{Blob, Budget, Failure, Image, PixelFormat, TextureSize, budget::Reservation, store::DirtySignal, texture};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct TextureId(u64);
@@ -70,11 +70,13 @@ struct TextureInner {
     data: Mutex<TextureData>,
     budget: Budget,
     events: TextureEvents,
+    dirty: DirtySignal,
 }
 
 impl Drop for TextureInner {
     fn drop(&mut self) {
         self.events.notify();
+        self.dirty.mark();
         self.budget.wake().send_replace(());
     }
 }
@@ -97,7 +99,7 @@ impl fmt::Debug for TextureHandle {
 }
 
 impl TextureHandle {
-    pub(crate) fn new(asset: AssetId, budget: Budget, events: TextureEvents) -> Self {
+    pub(crate) fn new(asset: AssetId, budget: Budget, events: TextureEvents, dirty: DirtySignal) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = TextureId(NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1)).expect("texture IDs exhausted"));
         Self(Arc::new(TextureInner {
@@ -106,6 +108,7 @@ impl TextureHandle {
             data: Mutex::new(TextureData { info: None, image: None, source: None, usage: TextureUsage::RenderOnly }),
             budget,
             events,
+            dirty,
         }))
     }
 

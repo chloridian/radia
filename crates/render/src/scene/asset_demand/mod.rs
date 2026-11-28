@@ -407,6 +407,13 @@ impl AssetDemand {
     }
 
     pub(in crate::scene) fn remove(&mut self, entity: Entity) {
+        if self.rejected_entities.remove(&entity) {
+            self.mark_rejected_for_retry();
+        }
+        self.drop_target(entity);
+    }
+
+    fn drop_target(&mut self, entity: Entity) {
         self.mesh_budget_omitted.remove(&entity);
         self.sculpts.remove_entity(entity);
         if let Some(target) = self.targets.remove(&entity) {
@@ -491,7 +498,7 @@ impl AssetDemand {
             let count = displaced.faces;
             freed += count;
             slot = true;
-            self.remove(candidate);
+            self.drop_target(candidate);
             self.queue_rejected(id, candidate, count);
             self.displaced.push(candidate);
         }
@@ -589,6 +596,7 @@ impl AssetDemand {
         }
         self.entries.clear();
         self.meshes.clear();
+        self.mesh_budget_omitted.clear();
         self.sculpts.clear();
         self.tickets.clear();
         self.targets.clear();
@@ -634,6 +642,9 @@ impl AssetDemand {
         for _ in 0..self.rejected_scan_remaining.min(128) {
             let Some(rejected) = self.rejected.pop_front() else { break };
             self.rejected_scan_remaining = self.rejected_scan_remaining.saturating_sub(1);
+            if !self.rejected_entities.contains(&rejected.entity) {
+                continue;
+            }
             if self.can_admit_rejected(&rejected) {
                 self.rejected_entities.remove(&rejected.entity);
                 self.dirty.insert(rejected.id, rejected.entity);
@@ -679,7 +690,7 @@ impl AssetDemand {
             }
             if let Some(object) = mirror.objects.get(&entity) {
                 if !mirror.object_visible(entity) {
-                    self.remove(entity);
+                    self.drop_target(entity);
                     if object.materials().is_some() || object.mesh().is_some() {
                         changes.push(MaterialChange { source: object.clone(), materials: None, mesh: MeshPublication::Clear });
                     }
@@ -804,7 +815,7 @@ impl AssetDemand {
                 {
                     self.meshes.remove_user(asset, entity);
                 }
-                self.remove(entity);
+                self.drop_target(entity);
                 self.queue_rejected(object.detail().summary.id, entity, count);
                 let keep_mesh = priority == Priority::Visible && mesh_asset.is_some() && object.mesh_matches_geometry();
                 if mesh_asset.is_some() && !keep_mesh {
