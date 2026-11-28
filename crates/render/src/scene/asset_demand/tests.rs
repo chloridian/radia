@@ -1298,6 +1298,12 @@ fn removed_rejected_object_is_dropped() {
     assert!(demand.rejected_entities.contains(&entity2), "entity2 can be rejected");
     assert_eq!(demand.rejected.len(), 1);
 
+    for _ in 0..3 {
+        demand.invalidate_all();
+        settle_changes(&mut demand, &mut mirror, &identities_2);
+    }
+    assert_eq!(demand.rejected.len(), 1, "rescanning a rejected object under a full budget keeps one record");
+
     drop(blocker);
     assert!(demand.retry_admission(), "freed memory schedules retry for entity2");
     settle_changes(&mut demand, &mut mirror, &identities_2);
