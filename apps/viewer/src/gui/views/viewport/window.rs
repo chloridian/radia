@@ -1118,16 +1118,25 @@ impl SceneView {
     }
 
     fn schedule_next_wake(&mut self, gpu_pending: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dirty {
-            window.request_animation_frame();
-            return;
-        }
         let now = Instant::now();
-        let poll = gpu_pending.then_some(now + FRAME_INTERVAL);
-        let next = [poll, self.animation_redraw_at, self.next_environment, self.next_sky, self.next_water].into_iter().flatten().min();
-        let Some(deadline) = next else {
-            self.timer_deadline = None;
-            return;
+        let (deadline, poll_only) = if self.dirty {
+            if self.next_frame <= now {
+                window.request_animation_frame();
+                return;
+            }
+            (self.next_frame, false)
+        } else {
+            let redraw = [self.animation_redraw_at, self.next_environment, self.next_sky, self.next_water].into_iter().flatten().min();
+            let poll = gpu_pending.then_some(now + FRAME_INTERVAL);
+            match (redraw, poll) {
+                (Some(redraw), Some(poll)) if poll < redraw => (poll, true),
+                (Some(redraw), _) => (redraw, false),
+                (None, Some(poll)) => (poll, true),
+                (None, None) => {
+                    self.timer_deadline = None;
+                    return;
+                }
+            }
         };
         if self.timer_deadline.is_some_and(|existing| existing <= deadline && existing > now) {
             return;
@@ -1136,11 +1145,34 @@ impl SceneView {
         let delay = deadline.saturating_duration_since(now).max(Duration::from_millis(1));
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
-            let _ = this.update(cx, |view, cx| {
-                view.timer_deadline = None;
-                view.dirty = true;
-                cx.notify();
-            });
+            if this
+                .update_in(cx, |view, window, cx| {
+                    view.timer_deadline = None;
+                    if poll_only {
+                        let Some(renderer) = &mut view.renderer else {
+                            return;
+                        };
+                        match renderer.poll() {
+                            Ok(progress) => {
+                                view.animation_redraw_at = progress.redraw_at;
+                                if progress.redraw {
+                                    view.dirty = true;
+                                    cx.notify();
+                                } else {
+                                    view.schedule_next_wake(progress.pending, window, cx);
+                                }
+                            }
+                            Err(error) => {
+                                view.fail(ViewportError::Renderer(error), cx);
+                            }
+                        }
+                    } else {
+                        view.dirty = true;
+                        cx.notify();
+                    }
+                })
+                .is_err()
+            {}
         })
         .detach();
     }
