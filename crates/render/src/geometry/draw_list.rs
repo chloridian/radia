@@ -55,6 +55,13 @@ pub(super) struct UploadStats {
     pub(super) calls: usize,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PatchPlan {
+    Ranges,
+    Span(u32, u32),
+    WholeBuffer,
+}
+
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) struct DrawKey {
     pub(super) mesh: MeshId,
@@ -1338,7 +1345,7 @@ impl DrawList {
             push(view, record as u32);
         }
         view.blended = previous;
-        view.blended_keys.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        view.blended_keys.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         view.blended.clear();
         view.blended.extend(view.blended_keys.iter().map(|key| key.2));
         !view.blended.is_empty()
@@ -1465,22 +1472,23 @@ impl DrawList {
         let mut stats = UploadStats::default();
         self.committed.dirty_slots.sort_unstable();
         self.committed.dirty_slots.dedup();
-        let mut range_count = 0;
-        let mut previous = None;
-        for slot in self.committed.dirty_slots.iter().copied() {
-            if previous.is_none_or(|last: u32| slot.saturating_sub(last) > MAX_PATCH_GAP_SLOTS) {
-                range_count += 1;
+        let total_slots = self.committed.instance_bytes.len() / INSTANCE_BYTES;
+        match plan_patch_upload(&self.committed.dirty_slots, total_slots) {
+            PatchPlan::WholeBuffer => {
+                if !self.committed.instance_bytes.is_empty() {
+                    queue.write_buffer(buffer, 0, &self.committed.instance_bytes);
+                    stats.bytes = self.committed.instance_bytes.len();
+                    stats.calls = 1;
+                }
+                self.committed.dirty_slots.clear();
+                return stats;
             }
-            previous = Some(slot);
-        }
-        if range_count > MAX_PATCH_RANGES {
-            if !self.committed.instance_bytes.is_empty() {
-                queue.write_buffer(buffer, 0, &self.committed.instance_bytes);
-                stats.bytes = self.committed.instance_bytes.len();
-                stats.calls = 1;
+            PatchPlan::Span(first, last) => {
+                stats = self.write_slot_range(queue, buffer, first, last);
+                self.committed.dirty_slots.clear();
+                return stats;
             }
-            self.committed.dirty_slots.clear();
-            return stats;
+            PatchPlan::Ranges => {}
         }
         let mut first = None;
         let mut last = 0u32;
@@ -1791,6 +1799,32 @@ fn encode_draw(args: &DrawIndexedArgs, bytes: &mut Vec<u8>, indirect_first_insta
     bytes.extend_from_slice(&args.base_vertex.to_le_bytes());
     bytes.extend_from_slice(&(if indirect_first_instance { args.first_instance } else { 0 }).to_le_bytes());
     debug_assert_eq!(bytes.len() - start, INDIRECT_DRAW_BYTES);
+}
+
+fn plan_patch_upload(sorted_slots: &[u32], total_slots: usize) -> PatchPlan {
+    let mut range_count = 0usize;
+    let mut previous = None;
+    for &slot in sorted_slots {
+        if previous.is_none_or(|last: u32| slot.saturating_sub(last) > MAX_PATCH_GAP_SLOTS) {
+            range_count += 1;
+        }
+        previous = Some(slot);
+    }
+    if range_count <= MAX_PATCH_RANGES {
+        return PatchPlan::Ranges;
+    }
+    let Some(&first) = sorted_slots.first() else {
+        return PatchPlan::Ranges;
+    };
+    let Some(&last) = sorted_slots.last() else {
+        return PatchPlan::Ranges;
+    };
+    let span_slots = (last as usize).saturating_sub(first as usize).saturating_add(1);
+    if total_slots > 0 && span_slots < total_slots && (last as usize) < total_slots {
+        PatchPlan::Span(first, last)
+    } else {
+        PatchPlan::WholeBuffer
+    }
 }
 
 #[cfg(test)]

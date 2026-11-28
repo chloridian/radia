@@ -15,7 +15,7 @@ use utils::AssetId;
 use uuid::Uuid;
 use world::Region;
 
-use super::{DrawKey, DrawList, LayoutStats, ViewDraws};
+use super::{DrawKey, DrawList, LayoutStats, MAX_PATCH_GAP_SLOTS, MAX_PATCH_RANGES, PatchPlan, ViewDraws, plan_patch_upload};
 use crate::{
     geometry::{
         ShadingMode, TRANSFORM_BYTES,
@@ -37,6 +37,21 @@ use crate::{
 
 type OpaqueOutput = HashMap<(DrawKey, Vec<u8>), usize>;
 type BlendedOutput = Vec<(DrawKey, Vec<u8>)>;
+
+#[test]
+fn patch_span_choice() {
+    let step = MAX_PATCH_GAP_SLOTS + 1;
+    let at_limit: Vec<u32> = (0..MAX_PATCH_RANGES as u32).map(|index| 10 + index * step).collect();
+    assert_eq!(plan_patch_upload(&at_limit, 1000), PatchPlan::Ranges);
+
+    let over_limit: Vec<u32> = (0..=MAX_PATCH_RANGES as u32).map(|index| 10 + index * step).collect();
+    let last = *over_limit.last().expect("non-empty slots");
+    assert_eq!(plan_patch_upload(&over_limit, last as usize + 50), PatchPlan::Span(10, last));
+
+    let full_span: Vec<u32> = (0..=MAX_PATCH_RANGES as u32).map(|index| index * step).collect();
+    let full_last = *full_span.last().expect("non-empty slots");
+    assert_eq!(plan_patch_upload(&full_span, full_last as usize + 1), PatchPlan::WholeBuffer);
+}
 
 #[test]
 fn canceled_layout_retires_in_chunks() {

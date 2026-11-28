@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque, btree_map::Entry},
     error::Error,
     fmt::{self, Display, Formatter},
     ops::Bound,
@@ -239,11 +239,12 @@ impl SceneView {
         let geometry_changed = batch.replace || batch.changes.iter().any(change_affects_geometry);
         let mut changes = SceneChanges::from_batch(&batch);
         if !batch.replace {
+            let mut seen_motion = HashSet::new();
             for change in &batch.changes {
                 if let Change::Object(object) = change {
                     let entity = object.detail().summary.entity;
                     if self.mirror.objects.get(&entity).is_some_and(|previous| object.motion_changed_from(previous))
-                        && !changes.motion_changed.contains(&entity)
+                        && seen_motion.insert(entity)
                     {
                         changes.motion_changed.push(entity);
                     }
