@@ -5,7 +5,7 @@ use utils::FolderId;
 
 use super::{
     FolderFetch, InventoryFetchError, MAX_AIS_DEPTH, MAX_FETCH_RESPONSE_BYTES, RequestFailure, classify_request_error,
-    decode::{ais_batch_folders, ais_folders, to_item},
+    decode::{ais_batch_folders, ais_folders, decode_blocking, to_item},
 };
 
 pub(super) async fn fetch_once(
@@ -24,11 +24,14 @@ pub(super) async fn fetch_once(
         .get_inventory_bytes_with_accept(&url, "application/llsd+xml", MAX_FETCH_RESPONSE_BYTES)
         .await
         .map_err(classify_request_error)?;
-    let category = if is_library {
-        decode_ais_library_children(&body, folder.id().uuid())
-    } else {
-        decode_ais_children(&body, folder.id().uuid(), folder.owner().id())
-    }
+    let category = decode_blocking(move || {
+        if is_library {
+            decode_ais_library_children(&body, folder.id().uuid())
+        } else {
+            decode_ais_children(&body, folder.id().uuid(), folder.owner().id())
+        }
+    })
+    .await
     .map_err(classify_decode_error)?;
     ais_folders(&category, folder, is_library).map_err(|error| match error {
         InventoryFetchError::FolderTooLarge => RequestFailure::FolderTooLarge,
@@ -56,11 +59,14 @@ pub(super) async fn fetch_batch_once(
         .get_inventory_bytes_with_accept(&url, "application/llsd+xml", MAX_FETCH_RESPONSE_BYTES)
         .await
         .map_err(classify_request_error)?;
-    let category = if is_library {
-        decode_ais_library_children(&body, parent.id().uuid())
-    } else {
-        decode_ais_children(&body, parent.id().uuid(), parent.owner().id())
-    }
+    let category = decode_blocking(move || {
+        if is_library {
+            decode_ais_library_children(&body, parent.id().uuid())
+        } else {
+            decode_ais_children(&body, parent.id().uuid(), parent.owner().id())
+        }
+    })
+    .await
     .map_err(classify_decode_error)?;
     ais_batch_folders(&category, parent, folders, is_library).map_err(|error| match error {
         InventoryFetchError::FolderTooLarge => RequestFailure::FolderTooLarge,
@@ -81,7 +87,7 @@ pub(super) async fn fetch_item_once(
         .get_inventory_bytes_with_accept(&url, "application/llsd+xml", MAX_FETCH_RESPONSE_BYTES)
         .await
         .map_err(classify_request_error)?;
-    let item = decode_ais_item(&body, item_id, owner.id()).map_err(classify_decode_error)?;
+    let item = decode_blocking(move || decode_ais_item(&body, item_id, owner.id())).await.map_err(classify_decode_error)?;
     let parent = item.parent_id.ok_or(RequestFailure::InvalidResponse(DecodeError::ParentMismatch))?;
     to_item(&item, owner, CategoryKey::new(owner, FolderId::new(parent))).map_err(|error| match error {
         InventoryFetchError::InvalidResponse(decode) => RequestFailure::InvalidResponse(decode),

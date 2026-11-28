@@ -5,10 +5,17 @@ use inventory::{
     ServerVersion,
 };
 use protocol::inventory::{Category, Child, DecodeError, Item};
+use tokio::task;
 use utils::{AssetId, AvatarId, FolderId, GroupId, ItemId};
 use uuid::Uuid;
 
 use super::{FolderFetch, FolderFetchProvenance, InventoryFetchError};
+
+pub(super) async fn decode_blocking<T: Send + 'static>(
+    decode: impl FnOnce() -> Result<T, DecodeError> + Send + 'static,
+) -> Result<T, DecodeError> {
+    task::spawn_blocking(decode).await.unwrap_or(Err(DecodeError::UnexpectedStructure("decode task failed")))
+}
 
 pub(super) fn ais_folders(root: &Category, requested: CategoryKey, is_library: bool) -> Result<Vec<FolderFetch>, InventoryFetchError> {
     if root.id != requested.id().uuid() {

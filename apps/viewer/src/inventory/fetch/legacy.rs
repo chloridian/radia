@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::{
     FolderFetch, FolderFetchProvenance, InventoryFetchError, MAX_FETCH_RESPONSE_BYTES, MAX_LEGACY_BATCH, RequestFailure,
     classify_request_error,
-    decode::{to_category_with_scope, to_item, to_item_with_scope},
+    decode::{decode_blocking, to_category_with_scope, to_item, to_item_with_scope},
 };
 
 pub(super) async fn fetch_batch(
@@ -28,11 +28,14 @@ pub(super) async fn fetch_batch(
         .post_bytes_with_response_limit(capability, &folder_request(folders), MAX_FETCH_RESPONSE_BYTES)
         .await
         .map_err(classify_request_error)?;
-    let decoded = if is_library {
-        decode_fetch_lib_descendents2(&response, &requested)
-    } else {
-        decode_fetch_inventory_descendents2(&response, &requested)
-    }
+    let decoded = decode_blocking(move || {
+        if is_library {
+            decode_fetch_lib_descendents2(&response, &requested)
+        } else {
+            decode_fetch_inventory_descendents2(&response, &requested)
+        }
+    })
+    .await
     .map_err(classify_decode_error)?;
     decoded
         .into_iter()
@@ -59,7 +62,9 @@ pub(crate) async fn fetch_items(
             .post_bytes_with_response_limit(capability, &item_request(batch), MAX_FETCH_RESPONSE_BYTES)
             .await
             .map_err(map_request_error)?;
-        let decoded = decode_fetch_inventory2(&response, owner.id(), batch).map_err(map_decode_error)?;
+        let batch_ids = batch.to_vec();
+        let owner_id = owner.id();
+        let decoded = decode_blocking(move || decode_fetch_inventory2(&response, owner_id, &batch_ids)).await.map_err(map_decode_error)?;
         for item in decoded {
             let parent = item.parent_id.ok_or(InventoryFetchError::InvalidResponse(DecodeError::ParentMismatch))?;
             items.push(to_item(&item, owner, CategoryKey::new(owner, utils::FolderId::new(parent)))?);
