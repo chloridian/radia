@@ -1338,7 +1338,7 @@ impl DrawList {
             push(view, record as u32);
         }
         view.blended = previous;
-        view.blended_keys.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        view.blended_keys.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         view.blended.clear();
         view.blended.extend(view.blended_keys.iter().map(|key| key.2));
         !view.blended.is_empty()
