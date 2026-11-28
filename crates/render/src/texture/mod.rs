@@ -812,6 +812,9 @@ impl Textures {
     fn trim(&mut self, epoch: u64) {
         let retiring = self.retired.iter().map(|gpu| gpu.charge.bytes).sum::<usize>() + self.retiring.load(Ordering::Acquire);
         let projected = self.cap_bytes.load(Ordering::Acquire).saturating_sub(retiring);
+        if projected <= self.soft_cap && self.pressure == Pressure::Normal {
+            return;
+        }
         let candidates = self
             .entries
             .iter()
