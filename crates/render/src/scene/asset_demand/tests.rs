@@ -1265,6 +1265,47 @@ fn growth_charges_added_faces() {
     assert_eq!(demand.targets.get(&entity).map(|target| target.faces), Some(large_faces));
 }
 
+#[test]
+fn removed_rejected_object_is_dropped() {
+    let (_, _, mut mirror, identities) = textured_scene(2, AssetId::new(Uuid::from_u128(707)), |_, observation| {
+        posed_faces(observation, 140.0, 4);
+    });
+    let id1 = Uuid::from_u128(1);
+    let id2 = Uuid::from_u128(2);
+    let entity1 = identities[&id1];
+    let entity2 = identities[&id2];
+    let identities_1 = BTreeMap::from([(id1, entity1)]);
+    let identities_2 = BTreeMap::from([(id2, entity2)]);
+
+    let budget = Budget::new(Limits { memory_bytes: 64 << 20, worker_threads: 1 });
+    let mut demand = AssetDemand::new(budget.clone());
+    demand.set_camera(camera());
+    let _ = demand.step(&Mirror::default(), &BTreeMap::new());
+    let blocker = budget.reserve(budget.memory_bytes() - budget.charged_bytes()).expect("blocker fills the budget");
+
+    demand.invalidate_all();
+    settle_changes(&mut demand, &mut mirror, &identities_1);
+    assert!(demand.rejected_entities.contains(&entity1), "full budget rejects entity1");
+    assert_eq!(demand.rejected.len(), 1);
+
+    demand.remove(entity1);
+    assert!(!demand.rejected_entities.contains(&entity1), "remove drops entity1 from rejected_entities");
+    let _ = demand.step(&mirror, &BTreeMap::new());
+    assert_eq!(demand.rejected.len(), 0, "stale rejected entry is dropped on step");
+
+    demand.invalidate_all();
+    settle_changes(&mut demand, &mut mirror, &identities_2);
+    assert!(demand.rejected_entities.contains(&entity2), "entity2 can be rejected");
+    assert_eq!(demand.rejected.len(), 1);
+
+    drop(blocker);
+    assert!(demand.retry_admission(), "freed memory schedules retry for entity2");
+    settle_changes(&mut demand, &mut mirror, &identities_2);
+    assert!(demand.targets.contains_key(&entity2), "entity2 is readmitted once memory frees");
+    assert!(demand.rejected.is_empty());
+    assert!(demand.rejected_entities.is_empty());
+}
+
 fn posed_faces(observation: &mut world::ObjectObservation, x: f32, faces: u8) {
     observation.pose = Some(world::Pose { position: Some(Vec3::new(x, 128.0, 32.0)), rotation: Some(math::Quat::IDENTITY) });
     let overrides = (1..faces).map(|slot| (slot, FaceAppearance { color: [slot, 30, 60, 255], ..FaceAppearance::default() })).collect();

@@ -408,6 +408,9 @@ impl AssetDemand {
 
     pub(in crate::scene) fn remove(&mut self, entity: Entity) {
         self.mesh_budget_omitted.remove(&entity);
+        if self.rejected_entities.remove(&entity) {
+            self.mark_rejected_for_retry();
+        }
         self.sculpts.remove_entity(entity);
         if let Some(target) = self.targets.remove(&entity) {
             self.rescan = true;
@@ -634,6 +637,9 @@ impl AssetDemand {
         for _ in 0..self.rejected_scan_remaining.min(128) {
             let Some(rejected) = self.rejected.pop_front() else { break };
             self.rejected_scan_remaining = self.rejected_scan_remaining.saturating_sub(1);
+            if !self.rejected_entities.contains(&rejected.entity) {
+                continue;
+            }
             if self.can_admit_rejected(&rejected) {
                 self.rejected_entities.remove(&rejected.entity);
                 self.dirty.insert(rejected.id, rejected.entity);
