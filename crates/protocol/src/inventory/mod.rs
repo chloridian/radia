@@ -143,7 +143,7 @@ pub struct CreatedCategoryResponse {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, fmt::Write, thread};
 
     use llsd::{Map, Value, xml};
 
@@ -804,5 +804,39 @@ mod tests {
         folders[10] = folders[0].clone();
         let response = map_value([("folders".into(), Value::Array(folders))]);
         assert_eq!(decode_fetch_inventory_descendents2(&encode(&response), &requested), Err(DecodeError::DuplicateId));
+    }
+
+    #[test]
+    fn deep_ais_nesting_rejected() {
+        let owner = Uuid::from_u128(1);
+        let root = Uuid::from_u128(2);
+        let mut xml = String::new();
+        let _ = write!(
+            xml,
+            "<llsd><map><key>agent_id</key><uuid>{owner}</uuid><key>category_id</key><uuid>{root}</uuid><key>name</key><string>root</string><key>version</key><integer>1</integer>"
+        );
+        let mut parent = root;
+        for level in 0..MAX_RESPONSE_DEPTH {
+            let child = Uuid::from_u128(10 + level as u128);
+            let _ = write!(
+                xml,
+                "<key>_embedded</key><map><key>categories</key><map><key>{child}</key><map><key>agent_id</key><uuid>{owner}</uuid><key>category_id</key><uuid>{child}</uuid><key>parent_id</key><uuid>{parent}</uuid><key>name</key><string>nested</string><key>version</key><integer>1</integer>"
+            );
+            parent = child;
+        }
+        for _ in 0..MAX_RESPONSE_DEPTH {
+            xml.push_str("</map></map></map>");
+        }
+        xml.push_str("</map></llsd>");
+        let bytes = xml.into_bytes();
+
+        let result = thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || decode_ais_children(&bytes, root, owner))
+            .expect("spawn 2 MiB stack thread")
+            .join()
+            .expect("decoder thread must not overflow stack");
+
+        assert_eq!(result, Err(DecodeError::TooLarge));
     }
 }
