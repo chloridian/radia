@@ -32,7 +32,7 @@ use tokio::{
     task,
     task::{JoinError, JoinHandle},
 };
-use tracing::field;
+use tracing::{Instrument, field};
 use utils::Summary;
 use uuid::Uuid;
 use world::{MAX_OBJECT_LOOKUP_WORK_ITEMS, ObjectLookupCursor, ObjectLookupProgress, UpdateSource};
@@ -2349,6 +2349,13 @@ fn estimate_folder_fetch(fetch: &FolderFetch) -> usize {
     })
 }
 
+async fn run_driver_task(runtime: &Handle, mailbox: &PresentationMailbox, task: impl Future<Output = ()> + Send + 'static) {
+    if let Err(error) = runtime.spawn(task.in_current_span()).await {
+        tracing::error!(%error, "session driver task exited unexpectedly");
+        mailbox.publish(ViewerUpdate::Failed("The session ended unexpectedly.".into()));
+    }
+}
+
 #[tracing::instrument(name = "viewer.session", level = "info", skip_all, fields(grid = ?credentials.grid))]
 pub(crate) async fn drain_session(
     session: Session,
@@ -2360,7 +2367,14 @@ pub(crate) async fn drain_session(
     cache: Option<Arc<AssetCache>>,
     asset_budget: assets::Budget,
 ) {
-    SessionDriver::new(session, session_handle, runtime, mailbox, cancellation, credentials, cache, asset_budget).run().await;
+    let driver = {
+        let runtime = runtime.clone();
+        let mailbox = mailbox.clone();
+        async move {
+            SessionDriver::new(session, session_handle, runtime, mailbox, cancellation, credentials, cache, asset_budget).run().await;
+        }
+    };
+    run_driver_task(&runtime, &mailbox, driver).await;
 }
 
 #[cfg(test)]

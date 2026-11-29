@@ -39,7 +39,7 @@ use super::{
         FolderFetchApply, PreparedInventoryFetch, apply_inventory_fetch, cancel_favorites_refresh, confirm_pending_moves,
         prepare_inventory_fetch, publish_favorites_refresh, stop_favorites_refresh,
     },
-    network_end_after_stream_close,
+    network_end_after_stream_close, run_driver_task,
 };
 use crate::{
     inventory::{FolderApplyOutcome, FolderFetch, FolderFetchProvenance, favorites::FavoritesError},
@@ -1046,4 +1046,25 @@ fn coverage_loss_aggregates() {
         .expect("decode rejection losses report when interval elapses");
     assert_eq!(due.count, 2);
     assert_eq!(due.sample_region, Some(99));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn panic_fails_session() {
+    let (mailbox, mut receiver) = PresentationMailbox::new(1);
+
+    run_driver_task(&Handle::current(), &mailbox, async { panic!("simulated driver panic") }).await;
+    drop(mailbox);
+
+    let snapshot = receiver.next().await.expect("panic publishes a session end");
+    assert_matches!(snapshot.session_end, Some(SessionEnd::Failed(message)) if !message.is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn clean_exit_publishes_nothing() {
+    let (mailbox, mut receiver) = PresentationMailbox::new(1);
+
+    run_driver_task(&Handle::current(), &mailbox, async {}).await;
+    drop(mailbox);
+
+    assert!(receiver.next().await.is_none(), "a completed task must not publish");
 }
