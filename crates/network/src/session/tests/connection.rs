@@ -1025,3 +1025,133 @@ async fn crossed_region_awaits_movement() {
     neighbor_seed_server.stop();
     let _ = neighbor_seed_server.finish();
 }
+
+fn establish_agent_communication_event(id: i32, ip: [u8; 4], port: u16, agent_id: Uuid, seed: &Url) -> String {
+    let establish = Value::Map(Map::from([
+        ("message".to_owned(), Value::String("EstablishAgentCommunication".to_owned())),
+        (
+            "body".to_owned(),
+            Value::Map(Map::from([
+                ("agent-id".to_owned(), Value::Uuid(agent_id)),
+                (
+                    "sim-ip-and-port".to_owned(),
+                    Value::String(format!("{}:{}", ip.iter().map(u8::to_string).collect::<Vec<_>>().join("."), port)),
+                ),
+                ("seed-capability".to_owned(), Value::String(seed.to_string())),
+            ])),
+        ),
+    ]));
+    let batch = Value::Map(Map::from([("id".to_owned(), Value::Integer(id)), ("events".to_owned(), Value::Array(vec![establish]))]));
+    xml::to_string(&batch).expect("encode EstablishAgentCommunication event batch")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn neighbor_capabilities_restart_after_seed_failure() {
+    let primary = UdpSocket::bind("127.0.0.1:0").await.expect("bind primary simulator");
+    let neighbor = UdpSocket::bind("127.0.0.1:0").await.expect("bind neighbor simulator");
+    let primary_endpoint = primary.local_addr().expect("primary simulator address");
+    let neighbor_endpoint = neighbor.local_addr().expect("neighbor simulator address");
+    let neighbor_ip = match neighbor_endpoint {
+        SocketAddr::V4(address) => address.ip().octets(),
+        SocketAddr::V6(_) => unreachable!("bound IPv4 loopback"),
+    };
+    let agent_id = Uuid::parse_str(AGENT_ID).expect("valid agent UUID");
+
+    let mut neighbor_seed_server = EventQueueTestServer::start(|base| {
+        let mut event_url = base.clone();
+        event_url.set_path("/neighbor-event-queue");
+        vec![
+            EventServerResponse::Response(response(404, "Not Found", "text/plain", None, "missing seed")),
+            EventServerResponse::Response(response(200, "OK", "application/llsd+xml", None, &seed_response(&event_url))),
+            hold_response(),
+        ]
+    });
+    let neighbor_seed_bad = neighbor_seed_server.url("/neighbor-seed-bad");
+    let neighbor_seed_good = neighbor_seed_server.url("/neighbor-seed-good");
+    let (second_poll_tx, second_poll_rx) = std_mpsc::channel();
+    let primary_server = EventQueueTestServer::start(move |base| {
+        let mut event_url = base.clone();
+        event_url.set_path("/event-queue");
+        let events = simulator_events(neighbor_ip, neighbor_endpoint.port(), agent_id, &neighbor_seed_bad);
+        vec![
+            EventServerResponse::Response(response(200, "OK", "application/llsd+xml", None, &seed_response(&event_url))),
+            EventServerResponse::Response(response(200, "OK", "application/llsd+xml", None, &events)),
+            EventServerResponse::Controlled(second_poll_rx),
+            hold_response(),
+        ]
+    });
+
+    let session = AgentSession {
+        first_name: "Test".into(),
+        last_name: "Resident".into(),
+        grid: Grid::Agni,
+        message: "Welcome".into(),
+        agent_id,
+        session_id: Uuid::parse_str(SESSION_ID).expect("valid session UUID"),
+        circuit_code: CIRCUIT_CODE,
+        simulator_address: primary_endpoint,
+        seed_capability: primary_server.url("/seed"),
+    };
+    let (commands, command_receiver) = mpsc::channel(COMMAND_CAPACITY);
+    let (event_sender, received_events) = mpsc::channel(CLIENT_EVENT_CAPACITY + PRIMARY_TERMINAL_EVENT_CAPACITY);
+    let mut received_events = EventReceiver::new(received_events);
+    let (disconnect, shutdown) = watch::channel(false);
+    let worker = spawn(run_session(session, commands.clone(), command_receiver, event_sender, shutdown));
+
+    let (primary_packet, primary_peer) = receive_udp(&primary).await;
+    assert_matches!(Packet::decode(&primary_packet).expect("decode primary circuit").message(), Message::UseCircuitCode(_));
+    primary.send_to(&acknowledgement(40, 1), primary_peer).await.expect("ack primary circuit");
+    let (movement, movement_peer) = receive_udp(&primary).await;
+    let movement = Packet::decode(&movement).expect("decode primary movement request");
+    assert_matches!(movement.message(), Message::CompleteAgentMovement(_));
+    primary.send_to(&acknowledgement(41, movement.sequence()), movement_peer).await.expect("ack primary movement request");
+
+    let (neighbor_packet, neighbor_peer) = receive_udp(&neighbor).await;
+    let neighbor_packet = Packet::decode(&neighbor_packet).expect("decode neighbor circuit");
+    assert_matches!(neighbor_packet.message(), Message::UseCircuitCode(_));
+    neighbor.send_to(&acknowledgement(40, neighbor_packet.sequence()), neighbor_peer).await.expect("ack neighbor circuit");
+
+    let mut saw_initial_capabilities = false;
+    let mut saw_capability_error = false;
+    while !(saw_initial_capabilities && saw_capability_error) {
+        match timeout(TEST_TIMEOUT, received_events.recv()).await.expect("receive neighbor capability failure").expect("event channel open")
+        {
+            Event::SimulatorCapabilities { source, .. } if source == neighbor_endpoint => saw_initial_capabilities = true,
+            Event::CapabilityError { source, capability, .. } if source == neighbor_endpoint && capability == "EventQueueGet" => {
+                saw_capability_error = true;
+            }
+            _ => {}
+        }
+    }
+    let bad_seed_request = timeout(TEST_TIMEOUT, neighbor_seed_server.next_request_async()).await.expect("first neighbor seed request");
+    assert!(request_line(&bad_seed_request).starts_with("POST /neighbor-seed-bad HTTP/1.1"));
+
+    let retry_batch = establish_agent_communication_event(2, neighbor_ip, neighbor_endpoint.port(), agent_id, &neighbor_seed_good);
+    second_poll_tx.send(response(200, "OK", "application/llsd+xml", None, &retry_batch)).expect("send second EstablishAgentCommunication");
+
+    let restarted_capabilities = timeout(TEST_TIMEOUT, async {
+        loop {
+            match received_events.recv().await.expect("event channel open") {
+                Event::SimulatorCapabilities { source, capabilities, .. } if source == neighbor_endpoint => break capabilities,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("second EstablishAgentCommunication should restart neighbor capabilities");
+
+    let good_seed_request = timeout(TEST_TIMEOUT, neighbor_seed_server.next_request_async()).await.expect("second neighbor seed request");
+    assert!(request_line(&good_seed_request).starts_with("POST /neighbor-seed-good HTTP/1.1"));
+    let poll_request = timeout(TEST_TIMEOUT, neighbor_seed_server.next_request_async()).await.expect("neighbor event queue poll");
+    assert!(request_line(&poll_request).starts_with("POST /neighbor-event-queue HTTP/1.1"));
+    drop(restarted_capabilities);
+
+    disconnect.send_replace(true);
+    let logout = receive_message(&primary, |message| matches!(message, Message::LogoutRequest(_))).await;
+    send_logout_reply(&primary, primary_peer, &logout, 42).await;
+    timeout(TEST_TIMEOUT, worker).await.expect("network worker shutdown").expect("network task").expect("clean shutdown");
+    primary_server.stop();
+    let _ = primary_server.finish();
+    neighbor_seed_server.stop();
+    let _ = neighbor_seed_server.finish();
+}

@@ -668,8 +668,14 @@ impl SessionState {
         else {
             return Ok(());
         };
-        if self.simulators.get(&target_id).is_some_and(|record| record.capabilities.is_some()) {
-            return Ok(());
+        if let Some(capability) = self.simulators.get(&target_id).and_then(|record| record.capabilities.as_ref()) {
+            if capability.seed_capability == seed && capability.event_queue.is_running() {
+                return Ok(());
+            }
+            if let Some(task) = capability.event_queue.task() {
+                task.abort();
+            }
+            remove_simulator_capability(&mut self.simulators, target_id);
         }
         self.start_neighbor_capabilities(target_id, endpoint, seed, setup).await
     }
