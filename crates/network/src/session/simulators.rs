@@ -670,7 +670,7 @@ impl SessionState {
             self.record_pending_neighbor_seed(endpoint, seed);
             return Ok(());
         };
-        let _ = self.take_pending_neighbor_seed(endpoint);
+        self.take_pending_neighbor_seed(endpoint);
         if let Some(capability) = self.simulators.get(&target_id).and_then(|record| record.capabilities.as_ref()) {
             if capability.seed_capability == seed && capability.event_queue.is_running() {
                 return Ok(());
