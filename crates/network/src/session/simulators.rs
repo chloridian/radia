@@ -559,7 +559,7 @@ impl SessionState {
             "CrossedRegion" => self.process_crossed_region(simulator_id, body, setup, handoff_state).await,
             "TeleportFinish" => self.process_teleport_finish(simulator_id, body, order, setup, handoff_state).await,
             "TeleportFailed" => self.process_teleport_failed(body, order, setup, handoff_state),
-            "EstablishAgentCommunication" => self.process_agent_communication(body, setup).await,
+            "EstablishAgentCommunication" => self.process_agent_communication(body, setup, handoff_state).await,
             _ => Ok(()),
         }
     }
@@ -652,7 +652,12 @@ impl SessionState {
         Ok(())
     }
 
-    pub(super) async fn process_agent_communication(&mut self, body: &Value, setup: &mut PromotionSetup<'_>) -> Result<(), SessionError> {
+    pub(super) async fn process_agent_communication(
+        &mut self,
+        body: &Value,
+        setup: &mut PromotionSetup<'_>,
+        handoff_state: &HandoffState,
+    ) -> Result<(), SessionError> {
         let (endpoint, seed) = match decode_agent_communication(body, self.session.agent_id) {
             Ok(event) => event,
             Err(_reason) => {
@@ -671,8 +676,11 @@ impl SessionState {
             return Ok(());
         };
         self.take_pending_neighbor_seed(endpoint);
+        if handoff_state.pending().is_some_and(|pending| pending.target == target_id) {
+            return Ok(());
+        }
         if let Some(capability) = self.simulators.get(&target_id).and_then(|record| record.capabilities.as_ref()) {
-            if capability.seed_capability == seed && capability.event_queue.is_running() {
+            if capability.event_queue.is_running() {
                 return Ok(());
             }
             if let Some(task) = capability.event_queue.task() {
