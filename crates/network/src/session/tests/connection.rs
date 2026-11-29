@@ -1155,3 +1155,86 @@ async fn neighbor_capabilities_restart_after_seed_failure() {
     neighbor_seed_server.stop();
     let _ = neighbor_seed_server.finish();
 }
+
+#[tokio::test(start_paused = true)]
+async fn neighbor_connects_after_connect_failure() {
+    let mut harness = Box::pin(connected_neighbor()).await;
+    let second_neighbor = UdpSocket::bind("127.0.0.1:0").await.expect("bind second neighbor simulator");
+    let second_endpoint = second_neighbor.local_addr().expect("second neighbor simulator address");
+    let second_region = 0x2000_0000_0000_2000;
+
+    announce_neighbor(&harness.primary, harness.primary_peer, second_endpoint, second_region, 31).await;
+    let (use_circuit, _first_peer) = receive(&second_neighbor).await;
+    let use_circuit = Packet::decode(&use_circuit).expect("decode first UseCircuitCode");
+    assert_matches!(use_circuit.message(), Message::UseCircuitCode(_));
+
+    let mut primary_buf = [0; 65_535];
+    let mut primary_reply_seq = 100u32;
+    let failed_id = timeout(KEEPALIVE_TIMEOUT * 4, async {
+        loop {
+            tokio::select! {
+                event = next_raw_event(&mut harness.events) => {
+                    match event {
+                        Event::SimulatorConnectFailed { simulator_id, region_handle, endpoint }
+                        | Event::SimulatorFailed { simulator_id, region_handle: Some(region_handle), endpoint, .. }
+                            if region_handle == second_region && endpoint == second_endpoint =>
+                        {
+                            break simulator_id;
+                        }
+                        _ => {}
+                    }
+                }
+                received = harness.primary.recv_from(&mut primary_buf) => {
+                    let (len, peer) = received.expect("receive primary keepalive");
+                    if let Ok(packet) = Packet::decode(&primary_buf[..len]) {
+                        if packet.is_reliable() {
+                            primary_reply_seq += 1;
+                            harness
+                                .primary
+                                .send_to(&ack(primary_reply_seq, packet.sequence()), peer)
+                                .await
+                                .expect("ack reliable primary packet");
+                        }
+                        if let Message::StartPingCheck(ping) = packet.message() {
+                            primary_reply_seq += 1;
+                            let reply = Packet::new(
+                                primary_reply_seq,
+                                Message::CompletePingCheck(CompletePingCheck { ping_id: PingId { ping_id: ping.ping_id.ping_id } }),
+                            )
+                            .encode()
+                            .expect("encode CompletePingCheck");
+                            harness.primary.send_to(&reply, peer).await.expect("send CompletePingCheck");
+                        }
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("unanswered UseCircuitCode should fail neighbor connect");
+
+    while second_neighbor.try_recv_from(&mut primary_buf).is_ok() {}
+    announce_neighbor(&harness.primary, harness.primary_peer, second_endpoint, second_region, 32).await;
+    let (retry_packet, retry_peer) = receive(&second_neighbor).await;
+    let retry_packet = Packet::decode(&retry_packet).expect("decode retry UseCircuitCode");
+    assert_matches!(retry_packet.message(), Message::UseCircuitCode(_));
+    second_neighbor.send_to(&ack(40, retry_packet.sequence()), retry_peer).await.expect("ack retry UseCircuitCode");
+
+    let connected_id = timeout(WAIT, async {
+        loop {
+            match next_raw_event(&mut harness.events).await {
+                Event::SimulatorConnected { simulator_id, region_handle: Some(region), endpoint }
+                    if region == second_region && endpoint == second_endpoint =>
+                {
+                    break simulator_id;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("second EnableSimulator should connect after connect failure");
+    assert_ne!(connected_id, failed_id);
+
+    harness.shutdown().await;
+}
