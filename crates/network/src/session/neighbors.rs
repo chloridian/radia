@@ -116,7 +116,13 @@ impl SessionState {
                 .await;
         }
 
+        let has_handoff = handoff.is_some();
         self.spawn_neighbor(simulator_id, region_handle, endpoint, handoff, setup);
+        if let Some(seed) = self.take_pending_neighbor_seed(endpoint)
+            && !has_handoff
+        {
+            self.start_neighbor_capabilities(simulator_id, endpoint, seed, setup).await?;
+        }
         Ok(Some(simulator_id))
     }
 

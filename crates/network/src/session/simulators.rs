@@ -37,8 +37,8 @@ use crate::{
     AgentSession,
     capabilities::{CapabilityBudget, Client, EventQueueExit, EventQueueRoleHandle},
     circuit::{
-        HandoffCancellation, HandoffGeneration, HandoffTarget, LogoutCommand, MAX_PRECONNECT_EVENTS, MAX_SIMULATOR_CONNECTIONS,
-        PrimaryState, SimulatorCommand, SimulatorEvent, SimulatorRequest, SimulatorTaskOutcome, UdpTransport,
+        HandoffCancellation, HandoffGeneration, HandoffTarget, LogoutCommand, MAX_NEIGHBOR_SIMULATORS, MAX_PRECONNECT_EVENTS,
+        MAX_SIMULATOR_CONNECTIONS, PrimaryState, SimulatorCommand, SimulatorEvent, SimulatorRequest, SimulatorTaskOutcome, UdpTransport,
         admission::{ConnectionRole, SimulatorMemoryBudget},
         lludp::Delivery,
         pacing::OutboundBudget,
@@ -197,6 +197,7 @@ pub(super) struct SessionState {
     pub(super) outbound_budget: Option<OutboundBudget>,
     pub(super) throttle_rates: ThrottleRates,
     pub(super) handoff_generation: Option<u64>,
+    pub(super) pending_neighbor_seeds: VecDeque<(SocketAddr, Url)>,
 }
 
 pub(super) struct RuntimeInputs {
@@ -666,8 +667,10 @@ impl SessionState {
             .iter()
             .find_map(|(simulator_id, record)| (record.endpoint == endpoint && record.is_current()).then_some(*simulator_id))
         else {
+            self.record_pending_neighbor_seed(endpoint, seed);
             return Ok(());
         };
+        let _ = self.take_pending_neighbor_seed(endpoint);
         if let Some(capability) = self.simulators.get(&target_id).and_then(|record| record.capabilities.as_ref()) {
             if capability.seed_capability == seed && capability.event_queue.is_running() {
                 return Ok(());
@@ -678,6 +681,20 @@ impl SessionState {
             remove_simulator_capability(&mut self.simulators, target_id);
         }
         self.start_neighbor_capabilities(target_id, endpoint, seed, setup).await
+    }
+
+    fn record_pending_neighbor_seed(&mut self, endpoint: SocketAddr, seed: Url) {
+        if let Some(index) = self.pending_neighbor_seeds.iter().position(|(pending, _)| *pending == endpoint) {
+            self.pending_neighbor_seeds.remove(index);
+        } else if self.pending_neighbor_seeds.len() >= MAX_NEIGHBOR_SIMULATORS {
+            self.pending_neighbor_seeds.pop_front();
+        }
+        self.pending_neighbor_seeds.push_back((endpoint, seed));
+    }
+
+    pub(super) fn take_pending_neighbor_seed(&mut self, endpoint: SocketAddr) -> Option<Url> {
+        let index = self.pending_neighbor_seeds.iter().position(|(pending, _)| *pending == endpoint)?;
+        self.pending_neighbor_seeds.remove(index).map(|(_, seed)| seed)
     }
 
     pub(super) fn note_primary_event_queue_exit(&self, simulator_id: SimulatorId, exit: EventQueueExit) {
