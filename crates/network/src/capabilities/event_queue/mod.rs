@@ -31,7 +31,10 @@ use super::{
         CapabilityBudget, MAX_EVENT_QUEUE_BATCH_RETAINED_BYTES, MAX_EVENT_QUEUE_RESPONSE_BYTES, MAX_SEED_CAPABILITY_RESPONSE_BYTES,
         spawn_blocking_with_permit,
     },
-    request::{decode_seed_capabilities, is_transient_seed_lookup, request_capabilities_response, seed_lookup_retry_after},
+    request::{
+        SEED_LOOKUP_RETRY_LIMIT, decode_seed_capabilities, is_transient_seed_lookup, request_capabilities_response,
+        seed_lookup_retry_after, seed_retry_delay,
+    },
 };
 use crate::{
     coverage::{CoverageLossLedger, CoverageLossReason, CoverageSource},
@@ -46,8 +49,6 @@ const MIN_EMPTY_POLL_DURATION: Duration = Duration::from_secs(10);
 const EVENT_QUEUE_ADMISSION_RETRY: Duration = Duration::from_secs(1);
 const MAX_EVENT_QUEUE_RETRY_AFTER: Duration = Duration::from_secs(30);
 const MAX_EVENT_QUEUE_ERRORS: u32 = 15;
-const SEED_LOOKUP_RETRY_LIMIT: u32 = 5;
-const MAX_SEED_RETRY_AFTER: Duration = Duration::from_secs(30);
 pub(crate) const EVENT_QUEUE_NAME: &str = "EventQueueGet";
 const MATERIAL_OVERRIDES_NAME: &str = "ModifyMaterialParams";
 const LINDEN_HTTP_INTERNAL_ERROR: u16 = 499;
@@ -900,13 +901,7 @@ fn retryable_event_queue_error(status: StatusCode) -> bool {
         )
 }
 
-fn seed_capability_retry_delay(retry_count: u32) -> Duration {
-    Duration::from_secs(1 << retry_count.saturating_sub(1).min(3))
-}
-
-fn seed_retry_delay(retry_count: u32, retry_after: Option<Duration>) -> Duration {
-    retry_after.map(|delay| delay.min(MAX_SEED_RETRY_AFTER)).unwrap_or_else(|| seed_capability_retry_delay(retry_count))
-}
-
+#[cfg(test)]
+use super::request::seed_capability_retry_delay;
 #[cfg(test)]
 mod tests;

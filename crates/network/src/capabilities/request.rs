@@ -76,6 +76,17 @@ pub(super) fn is_transient_seed_lookup(error: &Error) -> bool {
     }
 }
 
+pub(super) const SEED_LOOKUP_RETRY_LIMIT: u32 = 5;
+const MAX_SEED_RETRY_AFTER: Duration = Duration::from_secs(30);
+
+pub(super) fn seed_retry_delay(retry_count: u32, retry_after: Option<Duration>) -> Duration {
+    retry_after.map(|delay| delay.min(MAX_SEED_RETRY_AFTER)).unwrap_or_else(|| seed_capability_retry_delay(retry_count))
+}
+
+pub(super) fn seed_capability_retry_delay(retry_count: u32) -> Duration {
+    Duration::from_secs(1 << retry_count.saturating_sub(1).min(3))
+}
+
 pub(super) fn seed_lookup_retry_after(error: &Error) -> Option<Duration> {
     match error {
         Error::CapabilityHttp(error) => error.retry_after,
