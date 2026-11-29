@@ -68,6 +68,7 @@ pub struct RenderStatsOutput {
     pub rescan_pending: bool,
     pub layout_pending: bool,
     pub layout_counts: LayoutCountsOutput,
+    pub full_range_rebuilds: u64,
     pub rebuild_pending: bool,
 }
 
@@ -245,6 +246,7 @@ pub(in crate::mcp) fn stats_data(handle: &ViewerInspectionHandle, limit: Option<
                 rebases: rs.layout_counts.rebases,
                 retries: rs.layout_counts.retries,
             },
+            full_range_rebuilds: rs.full_range_rebuilds,
             rebuild_pending: rs.rebuild_pending,
         }),
         assets: Some(AssetsStatsOutput {

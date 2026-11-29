@@ -605,6 +605,7 @@ impl GeometryRenderer {
         self.stats.rescan_pending = self.cache.rescan_pending;
         self.stats.layout_pending = self.draw_list.layout_pending() || self.layout_required;
         self.stats.layout_counts = self.layout_counts;
+        self.stats.full_range_rebuilds = self.full_range_rebuilds;
         self.stats.rebuild_pending =
             update.rebuild_pending || self.stats.rebuild_active || self.stats.rescan_pending || self.stats.layout_pending;
         if self.stats.omitted_faces > 0 && self.budget_reports.record(Instant::now(), |_| {}).is_some() {

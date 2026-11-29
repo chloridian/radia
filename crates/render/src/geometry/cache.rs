@@ -428,9 +428,21 @@ impl FrameCache {
     }
 
     pub(super) fn promote_replacement(&mut self, index: ItemIndex) -> Option<CachedItem> {
+        let old_id = self.items.get(index)?.id;
+        let new_id = self.items.get(index)?.replacement.as_ref()?.item.id;
+        if old_id != new_id {
+            update_membership(&mut self.range, &self.items, old_id, index, false);
+            update_membership(&mut self.visible, &self.items, old_id, index, false);
+            update_membership(&mut self.next_visible, &self.items, old_id, index, false);
+        }
         let item = self.items.get_mut(index)?;
         let replacement = item.replacement.take()?;
         let previous = mem::replace(item, replacement.item);
+        if old_id != new_id {
+            self.item_indices.remove(&old_id);
+            self.item_indices.insert(new_id, index);
+            self.item_order_dirty = true;
+        }
         self.replacements.remove(&index);
         Some(previous)
     }
@@ -1309,7 +1321,6 @@ impl GeometryRenderer {
                 self.remove_item(index, update, true);
                 self.cache.animated_items.remove(&index);
                 self.cache.objects.remove(&previous_entity);
-                update.full_visibility = true;
                 update.layout_changed = true;
                 update.mesh_dirty = true;
             }
@@ -1321,7 +1332,6 @@ impl GeometryRenderer {
                 self.remove_item(index, update, true);
                 self.cache.animated_items.remove(&index);
                 self.cache.objects.remove(&entity);
-                update.full_visibility = true;
                 update.layout_changed = true;
                 update.mesh_dirty = true;
             }
@@ -1333,7 +1343,6 @@ impl GeometryRenderer {
                 self.remove_item(index, update, true);
                 self.cache.animated_items.remove(&index);
                 self.cache.objects.remove(&entity);
-                update.full_visibility = true;
                 update.layout_changed = true;
                 update.mesh_dirty = true;
             }
@@ -1345,7 +1354,6 @@ impl GeometryRenderer {
                 self.remove_item(index, update, true);
                 self.cache.animated_items.remove(&index);
                 self.cache.objects.remove(&entity);
-                update.full_visibility = true;
                 update.layout_changed = true;
                 update.mesh_dirty = true;
             }
@@ -1418,7 +1426,6 @@ impl GeometryRenderer {
                 update.mesh_dirty = true;
             }
             self.cache.objects.remove(&entity);
-            update.full_visibility = true;
             update.layout_changed = true;
             return;
         };
@@ -1448,7 +1455,7 @@ impl GeometryRenderer {
             self.update_held_object_pose(index, transform, update);
             update.items_updated += 1;
             update.mesh_dirty = true;
-            update.full_visibility = true;
+            update.visibility_items.push(index);
             return;
         }
         update.items_updated += 1;
@@ -1470,12 +1477,11 @@ impl GeometryRenderer {
             self.cache.objects.insert(entity, index);
             if old_id == Some(id) {
                 update.pose_items.push(index);
+            } else {
+                update.visibility_items.push(index);
             }
         }
         update.layout_changed = true;
-        if old_id != Some(id) {
-            update.full_visibility = true;
-        }
     }
 
     fn discard_replacement(&mut self, index: ItemIndex) {
@@ -1525,7 +1531,7 @@ impl GeometryRenderer {
                 self.cache.animated_items.insert(index);
             }
             update.items_updated += 1;
-            update.full_visibility = true;
+            update.visibility_items.push(index);
             update.layout_changed = true;
             update.mesh_dirty = true;
             update.layout_invalidated = true;
@@ -1565,14 +1571,14 @@ impl GeometryRenderer {
                 update.layout_invalidated = true;
                 self.remove_item(index, update, false);
             }
-            self.cache.insert_item(item);
+            if let Some(index) = self.cache.insert_item(item) {
+                update.visibility_items.push(index);
+            }
             update.layout_changed = true;
-            update.full_visibility = true;
             update.mesh_dirty = true;
         } else if let Some(index) = old_index {
             self.remove_item(index, update, true);
             update.items_updated += 1;
-            update.full_visibility = true;
             update.layout_changed = true;
             update.mesh_dirty = true;
         }
@@ -1723,6 +1729,7 @@ impl GeometryRenderer {
     }
 
     pub(super) fn rebuild_range(&mut self, view: &SceneView, camera: Camera) -> bool {
+        self.full_range_rebuilds += 1;
         self.stats.item_order_items += self.cache.rebuild_item_order();
         self.cache.range_camera = Some(camera);
         self.cache.next_range.clear();
@@ -1743,6 +1750,9 @@ impl GeometryRenderer {
 
     pub(super) fn update_range(&mut self, view: &SceneView, ids: &[ItemIndex], demands: Option<(Camera, &Frustum)>) -> (bool, bool) {
         let Some(anchor) = self.cache.range_camera else { return (false, false) };
+        if ids.len() > self.cache.range.len() / 8 {
+            return self.merge_range_updates(view, anchor, ids, demands);
+        }
         let mut changed = false;
         let mut missing = false;
         for index in ids.iter().copied() {
@@ -1756,6 +1766,85 @@ impl GeometryRenderer {
                 missing |= self.add_item_demands(view, index, camera, frustum);
             }
         }
+        (changed, missing)
+    }
+
+    fn merge_range_updates(
+        &mut self,
+        view: &SceneView,
+        anchor: Camera,
+        ids: &[ItemIndex],
+        demands: Option<(Camera, &Frustum)>,
+    ) -> (bool, bool) {
+        let mut missing = false;
+        let mut changes = Vec::with_capacity(ids.len());
+        for index in ids.iter().copied() {
+            self.stats.candidate_items_visited += 1;
+            let Some(item) = self.cache.items.get(index) else { continue };
+            let id = item.id;
+            let member = item_is_live(view, item) && in_range(item, anchor);
+            missing |= member && !self.meshes.contains_key(&item.mesh.id());
+            changes.push((id, index, member));
+            if member && let Some((camera, frustum)) = demands {
+                missing |= self.add_item_demands(view, index, camera, frustum);
+            }
+        }
+        changes.sort_unstable_by_key(|(id, _, _)| *id);
+        changes.dedup_by_key(|(id, _, _)| *id);
+        self.cache.next_range.clear();
+        let mut changed = false;
+        let mut range_iter = self.cache.range.iter().copied().peekable();
+        let mut change_iter = changes.into_iter().peekable();
+        loop {
+            match (range_iter.peek().copied(), change_iter.peek().copied()) {
+                (None, None) => break,
+                (Some(existing), None) => {
+                    self.cache.next_range.push(existing);
+                    range_iter.next();
+                }
+                (None, Some((_, index, member))) => {
+                    if member {
+                        self.cache.next_range.push(index);
+                        changed = true;
+                    }
+                    change_iter.next();
+                }
+                (Some(existing), Some((change_id, change_index, member))) => {
+                    let Some(existing_id) = self.cache.items.get(existing).map(|item| item.id) else {
+                        range_iter.next();
+                        changed = true;
+                        continue;
+                    };
+                    match existing_id.cmp(&change_id) {
+                        Ordering::Less => {
+                            self.cache.next_range.push(existing);
+                            range_iter.next();
+                        }
+                        Ordering::Greater => {
+                            if member {
+                                self.cache.next_range.push(change_index);
+                                changed = true;
+                            }
+                            change_iter.next();
+                        }
+                        Ordering::Equal => {
+                            if member {
+                                self.cache.next_range.push(change_index);
+                                changed |= existing != change_index;
+                            } else {
+                                changed = true;
+                            }
+                            range_iter.next();
+                            change_iter.next();
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            mem::swap(&mut self.cache.range, &mut self.cache.next_range);
+        }
+        self.cache.next_range.clear();
         (changed, missing)
     }
 
@@ -1868,6 +1957,15 @@ fn update_membership(indices: &mut Vec<ItemIndex>, items: &ItemSlab, id: ItemId,
         Ok(position) if !visible => {
             indices.remove(position);
             true
+        }
+        Ok(position) => {
+            let Some(slot) = indices.get_mut(position) else { return false };
+            if *slot != index {
+                *slot = index;
+                true
+            } else {
+                false
+            }
         }
         Err(position) if visible => {
             indices.insert(position, index);

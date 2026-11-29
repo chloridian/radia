@@ -14,7 +14,7 @@ use world::{
     ParentUpdate, Pose, PrimShape, Region, RegionInfo, Shape, SurfaceAppearance, UpdateSource, World, WorldLimits,
 };
 
-use super::{CacheRebuild, CacheUpdate, FrameCache, ItemId, MeshInfoBuild};
+use super::{CacheRebuild, CacheUpdate, FrameCache, ItemId, ItemIndex, MeshInfoBuild, in_range, item_is_live};
 use crate::{
     Limits,
     geometry::{
@@ -370,6 +370,83 @@ fn layout_commits_under_removal_churn() {
             }
         }
     }
+}
+
+#[test]
+fn incremental_churn_avoids_full_rebuild() {
+    let (device, queue) = Device::noop(&DeviceDescriptor::default());
+    let mut geometry = GeometryRenderer::new(&device, &queue, TextureFormat::Rgba8UnormSrgb, Limits::default());
+    let (mut world, region, mut scene, mut view) = removable_object_scene(33, 64);
+    let camera = membership_camera(0.0, 256.0);
+    scene.set_camera(camera);
+    fixtures::settle(&world, &mut scene, &mut view);
+
+    let step = |geometry: &mut GeometryRenderer, view: &SceneView, camera: Camera| {
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
+        geometry.prepare(&device, &mut encoder, view, None, camera, [128, 128], None);
+    };
+
+    for _ in 0..256 {
+        step(&mut geometry, &view, camera);
+        if !geometry.stats.rebuild_pending && geometry.stats.pending_meshes == 0 {
+            break;
+        }
+    }
+    assert!(!geometry.stats.rebuild_pending, "initial scene must settle");
+    let before = geometry.stats.full_range_rebuilds;
+    let mut order = 100u64;
+    let mut next_source = || {
+        let current = order;
+        order += 1;
+        UpdateSource::new(region, current as u32, OrderEvidence::Ordered(current), 0)
+    };
+
+    let inserted = NonZeroU32::new(100).expect("inserted local id");
+    let _ = world.observe_object(membership_observation(next_source(), 100, inserted, 0, true, 1)).expect("insert applies");
+    scene.notify_world_change();
+    fixtures::settle(&world, &mut scene, &mut view);
+    step(&mut geometry, &view, camera);
+    assert_eq!(geometry.stats.full_range_rebuilds, before, "insert must not trigger a full range rebuild");
+
+    let removed = NonZeroU32::new(1).expect("removed local id");
+    let _ = world.remove_object(next_source(), removed).expect("remove applies");
+    scene.notify_world_change();
+    fixtures::settle(&world, &mut scene, &mut view);
+    step(&mut geometry, &view, camera);
+    assert_eq!(geometry.stats.full_range_rebuilds, before, "remove must not trigger a full range rebuild");
+
+    let replaced = NonZeroU32::new(2).expect("replaced local id");
+    let mut patch = ObjectPatch::new(next_source(), replaced);
+    patch.shape = FieldUpdate::Set(membership_shape(7));
+    let _ = world.patch_object(patch).expect("replace applies");
+    scene.notify_world_change();
+    fixtures::settle(&world, &mut scene, &mut view);
+    for _ in 0..4 {
+        step(&mut geometry, &view, camera);
+    }
+    assert_eq!(geometry.stats.full_range_rebuilds, before, "replace and promote must not trigger a full range rebuild");
+
+    let id_changed = NonZeroU32::new(3).expect("id-changed local id");
+    let _ = world.observe_object(membership_observation(next_source(), 200, id_changed, 3, true, 2)).expect("id change applies");
+    scene.notify_world_change();
+    fixtures::settle(&world, &mut scene, &mut view);
+    step(&mut geometry, &view, camera);
+    assert_eq!(geometry.stats.full_range_rebuilds, before, "id change must not trigger a full range rebuild");
+
+    for offset in 0..10u32 {
+        let local = NonZeroU32::new(300 + offset).expect("batch local id");
+        let _ = world
+            .observe_object(membership_observation(next_source(), 300 + offset, local, offset as usize, true, (offset % 8) as u8))
+            .expect("batch insert applies");
+    }
+    scene.notify_world_change();
+    fixtures::settle(&world, &mut scene, &mut view);
+    step(&mut geometry, &view, camera);
+    assert_eq!(geometry.stats.full_range_rebuilds, before, "batch merge must not trigger a full range rebuild");
+
+    let moved_camera = membership_camera(RANGE_MARGIN, 256.0);
+    step(&mut geometry, &view, moved_camera);
+    assert_eq!(geometry.stats.full_range_rebuilds, before + 1, "camera range move must trigger a full range rebuild");
 }
 
 fn removable_object_scene(count: u32, tombstones: usize) -> (World, Region, Reconciler, SceneView) {
@@ -798,4 +875,226 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn membership_matches_full_rebuild(ops in prop::collection::vec(membership_op_strategy(), 1..48)) {
+        let (device, queue) = Device::noop(&DeviceDescriptor::default());
+        let mut geometry = GeometryRenderer::new(&device, &queue, TextureFormat::Rgba8UnormSrgb, Limits::default());
+        let mut world = World::new(WorldLimits {
+            max_regions: 1,
+            max_entities: 256,
+            max_entities_per_region: 256,
+            max_tombstones_per_region: 256,
+            max_tombstones: 256,
+            max_tombstone_bytes_per_region: WorldLimits::tombstone_bytes_for_count(256),
+            max_tombstone_bytes: WorldLimits::tombstone_bytes_for_count(256),
+            max_journal_entries: 128,
+            max_journal_changes: 512,
+            max_region_name_bytes: 64,
+            max_recovery_targets: 256,
+        });
+        let region = world.register_region().expect("fixture region registers");
+        let _ = world.patch_region(region, RegionInfo { origin: Some(DVec3::ZERO), ..Default::default() }).expect("fixture origin applies");
+        let mut camera = membership_camera(0.0, 128.0);
+        let (mut scene, mut view) = Reconciler::new(Budget::default());
+        scene.set_camera(camera);
+        fixtures::settle(&world, &mut scene, &mut view);
+
+        let mut live_ids: [Option<NonZeroU32>; MEMBERSHIP_SLOTS] = [None; MEMBERSHIP_SLOTS];
+        let mut next_id = 1u32;
+        let mut order = 1u64;
+        let mut next_source = || {
+            let current = order;
+            order += 1;
+            UpdateSource::new(region, current as u32, OrderEvidence::Ordered(current), 0)
+        };
+
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
+        geometry.prepare(&device, &mut encoder, &view, None, camera, [128, 128], None);
+
+        for (step, op) in ops.into_iter().enumerate() {
+            match op {
+                MembershipOp::Insert { slot, near, shape_variant } => {
+                    if live_ids[slot].is_some() {
+                        continue;
+                    }
+                    let id = next_id;
+                    next_id += 1;
+                    let local_id = NonZeroU32::new(id).expect("non-zero local id");
+                    let observation = membership_observation(next_source(), id, local_id, slot, near, shape_variant);
+                    let _ = world.observe_object(observation).expect("object insert applies");
+                    live_ids[slot] = Some(local_id);
+                }
+                MembershipOp::Remove { slot } => {
+                    let Some(local_id) = live_ids[slot].take() else { continue };
+                    let _ = world.remove_object(next_source(), local_id).expect("object removal applies");
+                }
+                MembershipOp::ReplaceMesh { slot, shape_variant } => {
+                    let Some(local_id) = live_ids[slot] else { continue };
+                    let mut patch = ObjectPatch::new(next_source(), local_id);
+                    patch.shape = FieldUpdate::Set(membership_shape(shape_variant));
+                    let _ = world.patch_object(patch).expect("shape patch applies");
+                }
+                MembershipOp::ReplaceId { slot, near, shape_variant } => {
+                    let Some(local_id) = live_ids[slot] else { continue };
+                    let id = next_id;
+                    next_id += 1;
+                    let observation = membership_observation(next_source(), id, local_id, slot, near, shape_variant);
+                    let _ = world.observe_object(observation).expect("id replacement applies");
+                }
+                MembershipOp::MovePose { slot, near } => {
+                    let Some(local_id) = live_ids[slot] else { continue };
+                    let mut patch = ObjectPatch::new(next_source(), local_id);
+                    patch.pose = Some(Pose { position: Some(membership_position(slot, near)), rotation: Some(Quat::IDENTITY) });
+                    let _ = world.patch_object(patch).expect("pose patch applies");
+                }
+                MembershipOp::MoveCamera { x_step, wide_draw } => {
+                    let x = f64::from(x_step) * (RANGE_MARGIN * 0.4);
+                    let draw_distance = if wide_draw { 1024.0 } else { 128.0 };
+                    camera = membership_camera(x, draw_distance);
+                    scene.set_camera(camera);
+                }
+                MembershipOp::BatchChurn { remove_mask, add_mask, near, shape_variant } => {
+                    for (slot, entry) in live_ids.iter_mut().enumerate() {
+                        if (remove_mask & (1u16 << slot)) != 0
+                            && let Some(local_id) = entry.take()
+                        {
+                            let _ = world.remove_object(next_source(), local_id).expect("batch removal applies");
+                        }
+                    }
+                    for (slot, entry) in live_ids.iter_mut().enumerate() {
+                        if (add_mask & (1u16 << slot)) != 0 && entry.is_none() {
+                            let id = next_id;
+                            next_id += 1;
+                            let local_id = NonZeroU32::new(id).expect("non-zero local id");
+                            let observation = membership_observation(
+                                next_source(),
+                                id,
+                                local_id,
+                                slot,
+                                near,
+                                shape_variant.wrapping_add(slot as u8),
+                            );
+                            let _ = world.observe_object(observation).expect("batch insert applies");
+                            *entry = Some(local_id);
+                        }
+                    }
+                }
+                MembershipOp::StepFrame => {}
+            }
+
+            scene.notify_world_change();
+            fixtures::settle(&world, &mut scene, &mut view);
+
+            for frame in 0..2 {
+                let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
+                geometry.prepare(&device, &mut encoder, &view, None, camera, [128, 128], None);
+                if !geometry.stats.rebuild_active
+                    && let Some(anchor) = geometry.cache.range_camera
+                {
+                    let expected_range = expected_range_membership(&geometry, &view, anchor);
+                    prop_assert_eq!(
+                        &geometry.cache.range,
+                        &expected_range,
+                        "range mismatch at step {} frame {} ({:?})",
+                        step,
+                        frame,
+                        op
+                    );
+                    let expected_visible = expected_visible_membership(&geometry, &expected_range);
+                    prop_assert_eq!(
+                        &geometry.cache.visible,
+                        &expected_visible,
+                        "visible mismatch at step {} frame {} ({:?})",
+                        step,
+                        frame,
+                        op
+                    );
+                }
+            }
+        }
+    }
+}
+
+const MEMBERSHIP_SLOTS: usize = 16;
+
+#[derive(Clone, Copy, Debug)]
+enum MembershipOp {
+    Insert { slot: usize, near: bool, shape_variant: u8 },
+    Remove { slot: usize },
+    ReplaceMesh { slot: usize, shape_variant: u8 },
+    ReplaceId { slot: usize, near: bool, shape_variant: u8 },
+    MovePose { slot: usize, near: bool },
+    MoveCamera { x_step: i8, wide_draw: bool },
+    BatchChurn { remove_mask: u16, add_mask: u16, near: bool, shape_variant: u8 },
+    StepFrame,
+}
+
+fn membership_op_strategy() -> impl Strategy<Value = MembershipOp> {
+    let slot = 0..MEMBERSHIP_SLOTS;
+    prop_oneof![
+        4 => (slot.clone(), any::<bool>(), 0u8..8).prop_map(|(slot, near, shape_variant)| MembershipOp::Insert { slot, near, shape_variant }),
+        3 => slot.clone().prop_map(|slot| MembershipOp::Remove { slot }),
+        3 => (slot.clone(), 0u8..8).prop_map(|(slot, shape_variant)| MembershipOp::ReplaceMesh { slot, shape_variant }),
+        2 => (slot.clone(), any::<bool>(), 0u8..8).prop_map(|(slot, near, shape_variant)| MembershipOp::ReplaceId { slot, near, shape_variant }),
+        3 => (slot, any::<bool>()).prop_map(|(slot, near)| MembershipOp::MovePose { slot, near }),
+        2 => (-2i8..=2i8, any::<bool>()).prop_map(|(x_step, wide_draw)| MembershipOp::MoveCamera { x_step, wide_draw }),
+        2 => (any::<u16>(), any::<u16>(), any::<bool>(), 0u8..8)
+            .prop_map(|(remove_mask, add_mask, near, shape_variant)| MembershipOp::BatchChurn { remove_mask, add_mask, near, shape_variant }),
+        2 => Just(MembershipOp::StepFrame),
+    ]
+}
+
+fn membership_camera(x: f64, draw_distance: f64) -> Camera {
+    Camera::new(DVec3::new(x, 0.0, 0.0), Vec3::X, 1.0, [128, 128])
+        .expect("fixture camera")
+        .with_quality(draw_distance, 1.0)
+        .expect("fixture camera quality")
+}
+
+fn membership_position(slot: usize, near: bool) -> Vec3 {
+    let base = if near { 10.0 } else { 600.0 };
+    Vec3::new(base + slot as f32, 0.0, 0.0)
+}
+
+fn membership_shape(variant: u8) -> Shape {
+    Shape::Prim(PrimShape { path_scale_x: 100 + (variant % 8) * 10, ..PrimShape::default() })
+}
+
+fn membership_observation(
+    source: UpdateSource,
+    id: u32,
+    local_id: NonZeroU32,
+    slot: usize,
+    near: bool,
+    shape_variant: u8,
+) -> ObjectObservation {
+    let mut observation = ObjectObservation::new(source, Uuid::from_u128(u128::from(id)), local_id, Kind::Object, ParentUpdate::Root);
+    observation.pose = Some(Pose { position: Some(membership_position(slot, near)), rotation: Some(Quat::IDENTITY) });
+    observation.scale = Some(Vec3::ONE);
+    observation.shape = FieldUpdate::Set(membership_shape(shape_variant));
+    observation.appearance = FieldUpdate::Set(Appearance::Surface);
+    observation.surface_appearance = Some(SurfaceAppearance::new(FaceAppearance::default(), Vec::new()).expect("fixture appearance"));
+    observation
+}
+
+fn expected_range_membership(geometry: &GeometryRenderer, view: &SceneView, anchor: Camera) -> Vec<ItemIndex> {
+    let mut expected: Vec<(ItemId, ItemIndex)> = geometry
+        .cache
+        .items
+        .iter()
+        .filter_map(|(index, item)| (item_is_live(view, item) && in_range(item, anchor)).then_some((item.id, index)))
+        .collect();
+    expected.sort_unstable_by_key(|(id, _)| *id);
+    expected.into_iter().map(|(_, index)| index).collect()
+}
+
+fn expected_visible_membership(geometry: &GeometryRenderer, range: &[ItemIndex]) -> Vec<ItemIndex> {
+    range
+        .iter()
+        .copied()
+        .filter(|index| {
+            geometry.cache.items.get(*index).is_some_and(|item| geometry.meshes.contains_key(&item.mesh.id()) && !item.faces.is_empty())
+        })
+        .collect()
 }

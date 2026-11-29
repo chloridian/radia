@@ -155,11 +155,11 @@ fn scene_world_with(
     let mut world = World::new(WorldLimits {
         max_regions: 8,
         max_entities: 65_536,
-        max_entities_per_region: count,
-        max_tombstones_per_region: 4_096,
-        max_tombstones: 16_384,
-        max_tombstone_bytes_per_region: WorldLimits::tombstone_bytes_for_count(4_096),
-        max_tombstone_bytes: WorldLimits::tombstone_bytes_for_count(16_384),
+        max_entities_per_region: count.max(32_768),
+        max_tombstones_per_region: 16_384,
+        max_tombstones: 32_768,
+        max_tombstone_bytes_per_region: WorldLimits::tombstone_bytes_for_count(16_384),
+        max_tombstone_bytes: WorldLimits::tombstone_bytes_for_count(32_768),
         max_journal_entries: 4_096,
         max_journal_changes: 65_536,
         max_region_name_bytes: 256,
@@ -548,6 +548,103 @@ pub fn first_publish(reconciler: &mut Reconciler, view: &mut SceneView, world: &
         }
     }
     panic!("object update did not converge");
+}
+
+pub fn row_region(row: &Row) -> Region {
+    row.region
+}
+
+pub fn insert_streaming_objects(
+    world: &mut World,
+    region: Region,
+    next_id: &mut u32,
+    order: &mut u64,
+    count: usize,
+    mesh_count: usize,
+    texture_count: usize,
+) -> Vec<Row> {
+    let object_textures = texture_count.saturating_sub(4).max(1);
+    let mut added = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id_num = *next_id;
+        *next_id += 1;
+        let local_id = NonZeroU32::new(id_num).expect("streaming local ID");
+        let id = Uuid::from_u128(u128::from(id_num));
+        let current = *order;
+        *order += 1;
+        let index = id_num as usize;
+        let mut observation = ObjectObservation::new(
+            UpdateSource::new(region, current as u32, Ordered(current), 0),
+            id,
+            local_id,
+            Kind::Object,
+            ParentUpdate::Root,
+        );
+        observation.pose = Some(Pose {
+            position: Some(Vec3::new(((index * 137) % 256) as f32, ((index / 100) % 64) as f32, 0.0)),
+            rotation: Some(Quat::IDENTITY),
+        });
+        observation.scale = Some(Vec3::ONE);
+        observation.shape = FieldUpdate::Set(Shape::Prim(prepare_shape(index % mesh_count)));
+        observation.appearance = FieldUpdate::Set(Appearance::Surface);
+        observation.surface_appearance = Some(
+            SurfaceAppearance::new(
+                FaceAppearance { texture: Some(texture_asset(index % object_textures)), ..FaceAppearance::default() },
+                Vec::new(),
+            )
+            .expect("streaming surface appearance"),
+        );
+        let applied = world.observe_object(observation).expect("streaming object introduction");
+        let world::ApplyOutcome::Introduced(entity) = applied.outcome else { panic!("streaming object was not introduced") };
+        added.push(Row { region, local_id, entity });
+    }
+    added
+}
+
+pub fn remove_streaming_objects(world: &mut World, rows: &[Row], order: &mut u64) {
+    for row in rows {
+        let current = *order;
+        *order += 1;
+        let mut patch = ObjectPatch::new(UpdateSource::new(row.region, current as u32, Ordered(current), 0), row.local_id);
+        patch.shape = FieldUpdate::Clear;
+        let _applied = world.patch_object(patch).expect("streaming object removal");
+    }
+}
+
+pub fn settle_publish(
+    reconciler: &mut Reconciler,
+    view: &mut SceneView,
+    world: &World,
+    textures: &HashMap<AssetId, assets::TextureHandle>,
+    now: &mut Instant,
+) -> usize {
+    reconciler.notify_world_change();
+    let mut batches = 0;
+    for _ in 0..100_000 {
+        match reconciler.poll(*now) {
+            ReconcileStep::Read(job) => {
+                let reply = reply(world, &job);
+                reconciler.complete_read(job, reply, *now);
+            }
+            ReconcileStep::Publish(batch) => {
+                view.apply(batch).expect("benchmark scene publication");
+                batches += 1;
+            }
+            ReconcileStep::Build(job) => reconciler.complete_mesh(job.run()),
+            ReconcileStep::Continue => {}
+            ReconcileStep::Wait(until) => *now = until,
+            ReconcileStep::Asset(AssetChange::Request(request)) => {
+                if let Request::Texture { id, .. } = request.request {
+                    let texture = textures.get(&id).expect("benchmark texture fixture contains requested asset").clone();
+                    reconciler.complete_asset(request.ticket, assets::Status::Ready(Content::Texture(texture)));
+                }
+            }
+            ReconcileStep::Asset(_) => {}
+            ReconcileStep::Idle => return batches,
+            ReconcileStep::Closed => panic!("benchmark scene closed"),
+        }
+    }
+    panic!("streaming update did not converge");
 }
 
 pub fn publish_texture_update(
