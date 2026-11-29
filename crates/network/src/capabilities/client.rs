@@ -29,8 +29,9 @@ use super::{
     },
     event_queue::{self, EventQueueContext, EventQueueStatus, EventQueueTask, Stop},
     request::{
-        RequestDeadline, decode_capability_value_with_response_limit, decode_seed_capabilities, delete_capability, get_capability_bytes,
-        get_capability_range_bytes, patch_capability, post_capability, request_capabilities_response, validate_capability_names,
+        RequestDeadline, SEED_LOOKUP_RETRY_LIMIT, decode_capability_value_with_response_limit, decode_seed_capabilities, delete_capability,
+        get_capability_bytes, get_capability_range_bytes, is_transient_seed_lookup, patch_capability, post_capability,
+        request_capabilities_response, seed_lookup_retry_after, seed_retry_delay, validate_capability_names,
     },
 };
 use crate::{
@@ -219,14 +220,36 @@ impl Client {
 
     #[tracing::instrument(name = "capabilities.discover", level = "debug", skip_all, fields(capability_count = names.len()))]
     async fn discover(&self, deadline: RequestDeadline, names: Vec<String>) -> Result<HashMap<String, CapabilityUrl>, Error> {
-        let seed = self.seed.as_ref().clone();
-        let request_names = names.clone();
-        let (response, permit) = self
-            .run_with_permit(deadline, move |http, permit| async move {
-                let response = request_capabilities_response(&http, &seed, &request_names, MAX_SEED_CAPABILITY_RESPONSE_BYTES).await?;
-                Ok((response, permit))
-            })
-            .await?;
+        let mut retries = 0u32;
+        let (response, permit) = loop {
+            let seed = self.seed.as_ref().clone();
+            let request_names = names.clone();
+            match self
+                .run_with_permit(deadline, move |http, permit| async move {
+                    let response = request_capabilities_response(&http, &seed, &request_names, MAX_SEED_CAPABILITY_RESPONSE_BYTES).await?;
+                    Ok((response, permit))
+                })
+                .await
+            {
+                Ok(result) => break result,
+                Err(error) if is_transient_seed_lookup(&error) && retries < SEED_LOOKUP_RETRY_LIMIT => {
+                    retries += 1;
+                    let delay = seed_retry_delay(retries, seed_lookup_retry_after(&error));
+                    let Some(remaining) = deadline.at.checked_duration_since(time::Instant::now()) else {
+                        return Err(error);
+                    };
+                    if delay >= remaining {
+                        return Err(error);
+                    }
+                    self.race_request(deadline, async {
+                        time::sleep(delay).await;
+                        Ok(())
+                    })
+                    .await?;
+                }
+                Err(error) => return Err(error),
+            }
+        };
         let decode_guard = self.requests.track();
         let decode = spawn_blocking_with_permit(permit, move || {
             let _decode_guard = decode_guard;

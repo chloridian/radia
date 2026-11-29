@@ -633,13 +633,13 @@ async fn lookup_requests_only_missing_names() {
 #[tokio::test]
 async fn failed_lookup_caches_nothing() {
     let server = LocalServer::start(vec![
-        response(503, "Service Unavailable", "text/plain", None, "busy"),
+        response(404, "Not Found", "text/plain", None, "missing"),
         llsd_response("<llsd><map><key>GrantedCapability</key><uri>http://caps.example/granted</uri></map></llsd>"),
     ]);
     let client = Client::new(server.url("/seed")).expect("active Tokio runtime");
 
     let error = client.request_capabilities(&["GrantedCapability"]).await.expect_err("seed failure is reported");
-    assert_matches!(error, CapabilityHttp(http::Error { status: Some(StatusCode::SERVICE_UNAVAILABLE), .. }));
+    assert_matches!(error, CapabilityHttp(http::Error { status: Some(StatusCode::NOT_FOUND), .. }));
     let capabilities = client.request_capabilities(&["GrantedCapability"]).await.expect("retried lookup");
 
     assert!(capabilities.contains_key("GrantedCapability"));
@@ -962,4 +962,18 @@ async fn requests_limit_concurrency() {
         assert!(maximum_active > 1, "{case}: capability requests should remain concurrent");
         assert!(maximum_active <= MAX_CONCURRENT_CAPABILITY_REQUESTS, "{case}: too many HTTP requests ran at once");
     }
+}
+
+#[tokio::test]
+async fn discovery_retries_transient_seed_failure() {
+    let server = LocalServer::start(vec![
+        response(502, "Bad Gateway", "text/plain", None, "temporary upstream failure"),
+        llsd_response("<llsd><map><key>GrantedCapability</key><uri>http://caps.example/granted</uri></map></llsd>"),
+    ]);
+    let client = Client::new(server.url("/seed")).expect("active Tokio runtime");
+
+    let capabilities = client.request_capabilities(&["GrantedCapability"]).await.expect("transient 502 seed failure should retry");
+
+    assert!(capabilities.contains_key("GrantedCapability"));
+    assert_eq!(server.finish().len(), 2, "transient 502 seed failure should retry once and succeed");
 }

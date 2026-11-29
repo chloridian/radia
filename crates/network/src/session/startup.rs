@@ -1,4 +1,7 @@
-use std::{collections::HashMap, net::SocketAddr};
+use std::{
+    collections::{HashMap, VecDeque},
+    net::SocketAddr,
+};
 
 use protocol::{lludp::Message, login::ResponseData};
 use tokio::{
@@ -221,6 +224,7 @@ impl SessionRuntime {
                 outbound_budget: Some(outbound_budget),
                 throttle_rates: options.throttle_rates(),
                 handoff_generation: Some(0),
+                pending_neighbor_seeds: VecDeque::new(),
             },
             runtime_inputs: RuntimeInputs { neighbor_event_receiver, neighbor_request_receiver, root_connection_workers },
         }))

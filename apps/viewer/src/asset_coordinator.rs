@@ -2041,13 +2041,11 @@ mod tests {
         let _demand = store.request(route, Request::new(resource(Kind::Texture)), Priority::Visible, now).unwrap();
         let job = store.next_job(now).unwrap();
         let LoadJob::Fetch(fetch) = &job else { panic!("new request must start with a fetch") };
-        let failure = transport.fetch(fetch).await.expect_err("discovery fails transiently");
-        assert_matches!(failure, Failure::Transient { .. });
-        store.complete(job.fail(failure), now);
-        let job = store.next_job(now + Duration::from_secs(1)).unwrap();
-        let LoadJob::Fetch(fetch) = &job else { panic!("retry must start with a fetch") };
-        assert_eq!(transport.fetch(fetch).await.expect_err("discovery has no capability"), Failure::MissingCapability);
-        store.complete(job.fail(Failure::MissingCapability), now + Duration::from_secs(1));
+        assert_eq!(
+            transport.fetch(fetch).await.expect_err("discovery retries the 503 and finds no capability"),
+            Failure::MissingCapability
+        );
+        store.complete(job.fail(Failure::MissingCapability), now);
         assert!(store.next_job(now + Duration::from_secs(2)).is_none());
         assert_eq!(peer.finish().len(), 2);
     }

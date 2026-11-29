@@ -37,8 +37,8 @@ use crate::{
     AgentSession,
     capabilities::{CapabilityBudget, Client, EventQueueExit, EventQueueRoleHandle},
     circuit::{
-        HandoffCancellation, HandoffGeneration, HandoffTarget, LogoutCommand, MAX_PRECONNECT_EVENTS, MAX_SIMULATOR_CONNECTIONS,
-        PrimaryState, SimulatorCommand, SimulatorEvent, SimulatorRequest, SimulatorTaskOutcome, UdpTransport,
+        HandoffCancellation, HandoffGeneration, HandoffTarget, LogoutCommand, MAX_NEIGHBOR_SIMULATORS, MAX_PRECONNECT_EVENTS,
+        MAX_SIMULATOR_CONNECTIONS, PrimaryState, SimulatorCommand, SimulatorEvent, SimulatorRequest, SimulatorTaskOutcome, UdpTransport,
         admission::{ConnectionRole, SimulatorMemoryBudget},
         lludp::Delivery,
         pacing::OutboundBudget,
@@ -197,6 +197,7 @@ pub(super) struct SessionState {
     pub(super) outbound_budget: Option<OutboundBudget>,
     pub(super) throttle_rates: ThrottleRates,
     pub(super) handoff_generation: Option<u64>,
+    pub(super) pending_neighbor_seeds: VecDeque<(SocketAddr, Url)>,
 }
 
 pub(super) struct RuntimeInputs {
@@ -558,7 +559,7 @@ impl SessionState {
             "CrossedRegion" => self.process_crossed_region(simulator_id, body, setup, handoff_state).await,
             "TeleportFinish" => self.process_teleport_finish(simulator_id, body, order, setup, handoff_state).await,
             "TeleportFailed" => self.process_teleport_failed(body, order, setup, handoff_state),
-            "EstablishAgentCommunication" => self.process_agent_communication(body, setup).await,
+            "EstablishAgentCommunication" => self.process_agent_communication(body, setup, handoff_state).await,
             _ => Ok(()),
         }
     }
@@ -651,7 +652,12 @@ impl SessionState {
         Ok(())
     }
 
-    pub(super) async fn process_agent_communication(&mut self, body: &Value, setup: &mut PromotionSetup<'_>) -> Result<(), SessionError> {
+    pub(super) async fn process_agent_communication(
+        &mut self,
+        body: &Value,
+        setup: &mut PromotionSetup<'_>,
+        handoff_state: &HandoffState,
+    ) -> Result<(), SessionError> {
         let (endpoint, seed) = match decode_agent_communication(body, self.session.agent_id) {
             Ok(event) => event,
             Err(_reason) => {
@@ -666,12 +672,37 @@ impl SessionState {
             .iter()
             .find_map(|(simulator_id, record)| (record.endpoint == endpoint && record.is_current()).then_some(*simulator_id))
         else {
+            self.record_pending_neighbor_seed(endpoint, seed);
             return Ok(());
         };
-        if self.simulators.get(&target_id).is_some_and(|record| record.capabilities.is_some()) {
+        self.take_pending_neighbor_seed(endpoint);
+        if handoff_state.pending().is_some_and(|pending| pending.target == target_id) {
             return Ok(());
         }
+        if let Some(capability) = self.simulators.get(&target_id).and_then(|record| record.capabilities.as_ref()) {
+            if capability.event_queue.is_running() {
+                return Ok(());
+            }
+            if let Some(task) = capability.event_queue.task() {
+                task.abort();
+            }
+            remove_simulator_capability(&mut self.simulators, target_id);
+        }
         self.start_neighbor_capabilities(target_id, endpoint, seed, setup).await
+    }
+
+    fn record_pending_neighbor_seed(&mut self, endpoint: SocketAddr, seed: Url) {
+        if let Some(index) = self.pending_neighbor_seeds.iter().position(|(pending, _)| *pending == endpoint) {
+            self.pending_neighbor_seeds.remove(index);
+        } else if self.pending_neighbor_seeds.len() >= MAX_NEIGHBOR_SIMULATORS {
+            self.pending_neighbor_seeds.pop_front();
+        }
+        self.pending_neighbor_seeds.push_back((endpoint, seed));
+    }
+
+    pub(super) fn take_pending_neighbor_seed(&mut self, endpoint: SocketAddr) -> Option<Url> {
+        let index = self.pending_neighbor_seeds.iter().position(|(pending, _)| *pending == endpoint)?;
+        self.pending_neighbor_seeds.remove(index).map(|(_, seed)| seed)
     }
 
     pub(super) fn note_primary_event_queue_exit(&self, simulator_id: SimulatorId, exit: EventQueueExit) {
