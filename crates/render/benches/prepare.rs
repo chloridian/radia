@@ -351,6 +351,68 @@ mod benches {
         report("unchanged_static_camera", fixture.prepare.stats());
     }
 
+    #[divan::bench(sample_count = 30, sample_size = 1)]
+    fn streaming(bencher: divan::Bencher) {
+        let (device, queue) = gpu();
+        let mut fixture = Fixture::settled_with_objects(&device, &queue, 10_000, 1, 50, 0, 128.0, 512.0);
+        let camera = camera_at(128.0, 0.0, 512.0);
+        for _ in 0..SETTLE_FRAMES {
+            if !fixture.prepare.needs_frame(Instant::now()) {
+                break;
+            }
+            fixture.sample(&device, &queue, camera);
+            complete_texture_work(&mut fixture.prepare, TEXTURES);
+        }
+        let region = support::row_region(&fixture.rows[0]);
+        let mut pool: Vec<support::Row> = Vec::new();
+        let mut next_id = 100_000u32;
+        let mut order = 20_000_000u64;
+        let mut samples = 0usize;
+        let mut prepare_ms_sum = 0.0f64;
+        let mut candidates_ms_sum = 0.0f64;
+        let rebuilds_before = fixture.prepare.stats().full_range_rebuilds;
+        bencher.bench_local(|| {
+            let removed: Vec<_> = if pool.len() >= 50 { pool.drain(..50).collect() } else { Vec::new() };
+            if !removed.is_empty() {
+                support::remove_streaming_objects(&mut fixture.world, &removed, &mut order);
+            }
+            let added = support::insert_streaming_objects(&mut fixture.world, region, &mut next_id, &mut order, 200, 50, TEXTURES);
+            pool.extend(added);
+            if removed.is_empty() {
+                let initial_removed: Vec<_> = pool.drain(..50).collect();
+                support::remove_streaming_objects(&mut fixture.world, &initial_removed, &mut order);
+            }
+            let batches = support::settle_publish(
+                &mut fixture.reconciler,
+                &mut fixture.view,
+                &fixture.world,
+                &fixture.textures.textures,
+                &mut fixture.now,
+            );
+            fixture.sample(&device, &queue, camera);
+            let stats = fixture.prepare.stats();
+            assert!(
+                !stats.rebuild_active,
+                "streaming sample must stay on the incremental path (batches={batches}, rebuild_objects={}, items_updated={})",
+                stats.rebuild_objects, stats.items_updated
+            );
+            assert!(stats.items_updated > 0);
+            assert_eq!(stats.omitted_faces, 0);
+            samples += 1;
+            prepare_ms_sum += stats.prepare_ms;
+            candidates_ms_sum += stats.prepare_candidates_ms;
+            black_box(stats);
+        });
+        let final_stats = fixture.prepare.stats();
+        eprintln!(
+            "streaming: prepare_ms_mean={:.3} candidates_ms_mean={:.3} full_range_rebuilds={}",
+            prepare_ms_sum / samples.max(1) as f64,
+            candidates_ms_sum / samples.max(1) as f64,
+            final_stats.full_range_rebuilds - rebuilds_before,
+        );
+        report("streaming", final_stats);
+    }
+
     #[divan::bench]
     fn settled_retired(bencher: divan::Bencher) {
         let (device, queue) = gpu();
