@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 
 use super::{
     AccessorProblem, Attribute, BufferProblem, CameraProblem, GltfError, Limit, MAX_DEPTH,
-    MAX_JSON_BYTES, MaterialProblem, NodeProblem, PrimitiveProblem, SceneProblem, read_gltf,
+    MAX_JSON_BYTES, MaterialProblem, NodeProblem, PrimitiveProblem, SceneProblem, read::GltfFile,
+    read_gltf,
 };
 use crate::{
     material::{AlphaMode, Image, ImageProblem, MIN_ROUGHNESS, Material},
@@ -660,4 +661,17 @@ fn read_gltf_reads_materials() {
             },
         ]
     );
+}
+
+#[test]
+fn gltf_file_open_skips_buffer_reads() {
+    let dir = TempDir::new();
+    let mut bin = base_bin();
+    bin.truncate(10);
+    let path = write_model(&dir.0, &base_document(), &bin);
+    let file = GltfFile::open(&path, &canonical(&dir.0)).expect("opening the model failed");
+    assert!(matches!(
+        file.read_model(),
+        Err(GltfError::Buffer { problem: BufferProblem::Short, .. })
+    ));
 }

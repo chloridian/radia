@@ -1,47 +1,73 @@
 use std::{
     fs::{self, File},
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use super::{
-    GltfError, Limit, MAX_ACCESSORS, MAX_BUFFER_BYTES, MAX_JSON_BYTES, accessors, buffers,
+    GltfError, Limit, MAX_ACCESSORS, MAX_BUFFER_BYTES, MAX_JSON_BYTES,
+    accessors::{self, CheckedPrimitive},
+    buffers,
     document::{self, Document},
     materials, nodes,
 };
-use crate::model::Model;
+use crate::{
+    material::{Image, Material},
+    model::Model,
+};
 
 const GLB_MAGIC: &[u8] = b"glTF";
 
+pub(crate) struct GltfFile {
+    path: PathBuf,
+    document: Document,
+    primitives: Vec<Vec<CheckedPrimitive>>,
+    buffers: Vec<PathBuf>,
+    materials: Vec<Material>,
+    images: Vec<Image>,
+}
+
+impl GltfFile {
+    pub(crate) fn open(path: &Path, folder: &Path) -> Result<Self, GltfError> {
+        let path = fs::canonicalize(path)
+            .map_err(|source| GltfError::Io { path: path.to_owned(), source })?;
+        if !path.starts_with(folder) {
+            return Err(GltfError::OutsideFolder { path });
+        }
+        let bytes = read_limited(&path)?;
+        if bytes.starts_with(GLB_MAGIC) {
+            return Err(GltfError::Glb { path });
+        }
+        let document = document::parse(&path, &bytes)?;
+        check_counts(&path, &document)?;
+        let materials = materials::read_materials(&path, &document)?;
+        let Some(parent) = path.parent() else {
+            return Err(GltfError::OutsideFolder { path });
+        };
+        let images = materials::read_images(parent, &document.images);
+        let primitives = accessors::check_primitives(&path, &document)?;
+        let buffers = buffers::resolve(&path, &document.buffers)?;
+        Ok(Self { path, document, primitives, buffers, materials, images })
+    }
+
+    pub(crate) fn read_model(self) -> Result<Model, GltfError> {
+        let buffers = buffers::read(&self.path, &self.document.buffers, &self.buffers)?;
+        let meshes =
+            accessors::decode_meshes(&self.path, &self.document, self.primitives, &buffers)?;
+        let placed = nodes::place(&self.path, &self.document, &meshes)?;
+        Ok(Model {
+            meshes,
+            instances: placed.instances,
+            cameras: placed.cameras,
+            materials: self.materials,
+            images: self.images,
+            path: self.path,
+        })
+    }
+}
+
 pub fn read_gltf(path: &Path, folder: &Path) -> Result<Model, GltfError> {
-    let path =
-        fs::canonicalize(path).map_err(|source| GltfError::Io { path: path.to_owned(), source })?;
-    if !path.starts_with(folder) {
-        return Err(GltfError::OutsideFolder { path });
-    }
-    let bytes = read_limited(&path)?;
-    if bytes.starts_with(GLB_MAGIC) {
-        return Err(GltfError::Glb { path });
-    }
-    let document = document::parse(&path, &bytes)?;
-    check_counts(&path, &document)?;
-    let materials = materials::read_materials(&path, &document)?;
-    let Some(parent) = path.parent() else {
-        return Err(GltfError::OutsideFolder { path });
-    };
-    let images = materials::read_images(parent, &document.images);
-    let checked = accessors::check_primitives(&path, &document)?;
-    let buffers = buffers::load(&path, &document.buffers)?;
-    let meshes = accessors::decode_meshes(&path, &document, checked, &buffers)?;
-    let placed = nodes::place(&path, &document, &meshes)?;
-    Ok(Model {
-        meshes,
-        instances: placed.instances,
-        cameras: placed.cameras,
-        materials,
-        images,
-        path,
-    })
+    GltfFile::open(path, folder)?.read_model()
 }
 
 fn read_limited(path: &Path) -> Result<Vec<u8>, GltfError> {

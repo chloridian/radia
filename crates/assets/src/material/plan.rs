@@ -1,17 +1,20 @@
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use super::{Image, Material};
 use crate::texture::TextureKind;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TextureJob {
-    BaseColor { image: usize },
-    Normal { image: usize },
-    RoughnessMetallic { image: usize, normal: Option<usize> },
+    BaseColor { image: PathBuf },
+    Normal { image: PathBuf },
+    RoughnessMetallic { image: PathBuf, normal: Option<PathBuf> },
 }
 
 impl TextureJob {
-    pub fn kind(self) -> TextureKind {
+    pub fn kind(&self) -> TextureKind {
         match self {
             Self::BaseColor { .. } => TextureKind::BaseColor,
             Self::Normal { .. } => TextureKind::Normal,
@@ -38,14 +41,23 @@ pub fn plan_textures(materials: &[Material], images: &[Image]) -> TexturePlan {
     let mut index_by_job = HashMap::new();
     let mut planned = Vec::with_capacity(materials.len());
     for material in materials {
-        let base_color = usable_image(material.base_color, images)
-            .map(|image| intern(TextureJob::BaseColor { image }, &mut jobs, &mut index_by_job));
+        let base_color = usable_image(material.base_color, images).map(|image| {
+            intern(
+                TextureJob::BaseColor { image: image.to_path_buf() },
+                &mut jobs,
+                &mut index_by_job,
+            )
+        });
         let normal_image = usable_image(material.normal, images);
-        let normal = normal_image
-            .map(|image| intern(TextureJob::Normal { image }, &mut jobs, &mut index_by_job));
+        let normal = normal_image.map(|image| {
+            intern(TextureJob::Normal { image: image.to_path_buf() }, &mut jobs, &mut index_by_job)
+        });
         let roughness_metallic = usable_image(material.metallic_roughness, images).map(|image| {
             intern(
-                TextureJob::RoughnessMetallic { image, normal: normal_image },
+                TextureJob::RoughnessMetallic {
+                    image: image.to_path_buf(),
+                    normal: normal_image.map(Path::to_path_buf),
+                },
                 &mut jobs,
                 &mut index_by_job,
             )
@@ -55,9 +67,11 @@ pub fn plan_textures(materials: &[Material], images: &[Image]) -> TexturePlan {
     TexturePlan { jobs, materials: planned }
 }
 
-fn usable_image(index: Option<usize>, images: &[Image]) -> Option<usize> {
-    let index = index?;
-    matches!(images.get(index), Some(Image::File(_))).then_some(index)
+fn usable_image(index: Option<usize>, images: &[Image]) -> Option<&Path> {
+    match images.get(index?) {
+        Some(Image::File(path)) => Some(path.as_path()),
+        _ => None,
+    }
 }
 
 fn intern(
@@ -65,17 +79,17 @@ fn intern(
     jobs: &mut Vec<TextureJob>,
     index_by_job: &mut HashMap<TextureJob, usize>,
 ) -> usize {
-    *index_by_job.entry(job).or_insert_with(|| {
-        let index = jobs.len();
-        jobs.push(job);
-        index
-    })
+    if let Some(&index) = index_by_job.get(&job) {
+        return index;
+    }
+    let index = jobs.len();
+    jobs.push(job.clone());
+    index_by_job.insert(job, index);
+    index
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
     use crate::material::{AlphaMode, ImageProblem};
 
@@ -108,13 +122,27 @@ mod tests {
         assert_eq!(
             plan.jobs,
             vec![
-                TextureJob::BaseColor { image: 0 },
-                TextureJob::Normal { image: 1 },
-                TextureJob::RoughnessMetallic { image: 2, normal: Some(1) },
+                TextureJob::BaseColor { image: PathBuf::from("base.png") },
+                TextureJob::Normal { image: PathBuf::from("normal.png") },
+                TextureJob::RoughnessMetallic {
+                    image: PathBuf::from("mr.png"),
+                    normal: Some(PathBuf::from("normal.png")),
+                },
             ]
         );
         let expected =
             MaterialTextures { base_color: Some(0), normal: Some(1), roughness_metallic: Some(2) };
+        assert_eq!(plan.materials, vec![expected, expected]);
+    }
+
+    #[test]
+    fn plan_textures_merges_images_with_one_path() {
+        let images = vec![file("base.png"), file("base.png")];
+        let materials = vec![material(Some(0), None, None), material(Some(1), None, None)];
+        let plan = plan_textures(&materials, &images);
+        assert_eq!(plan.jobs, vec![TextureJob::BaseColor { image: PathBuf::from("base.png") }]);
+        let expected =
+            MaterialTextures { base_color: Some(0), normal: None, roughness_metallic: None };
         assert_eq!(plan.materials, vec![expected, expected]);
     }
 
@@ -126,10 +154,16 @@ mod tests {
         assert_eq!(
             plan.jobs,
             vec![
-                TextureJob::Normal { image: 0 },
-                TextureJob::RoughnessMetallic { image: 2, normal: Some(0) },
-                TextureJob::Normal { image: 1 },
-                TextureJob::RoughnessMetallic { image: 2, normal: Some(1) },
+                TextureJob::Normal { image: PathBuf::from("n0.png") },
+                TextureJob::RoughnessMetallic {
+                    image: PathBuf::from("mr.png"),
+                    normal: Some(PathBuf::from("n0.png")),
+                },
+                TextureJob::Normal { image: PathBuf::from("n1.png") },
+                TextureJob::RoughnessMetallic {
+                    image: PathBuf::from("mr.png"),
+                    normal: Some(PathBuf::from("n1.png")),
+                },
             ]
         );
         assert_eq!(
@@ -146,7 +180,10 @@ mod tests {
         let images = vec![Image::Unusable { problem: ImageProblem::Missing }, file("mr.png")];
         let materials = vec![material(Some(0), Some(9), Some(1))];
         let plan = plan_textures(&materials, &images);
-        assert_eq!(plan.jobs, vec![TextureJob::RoughnessMetallic { image: 1, normal: None }]);
+        assert_eq!(
+            plan.jobs,
+            vec![TextureJob::RoughnessMetallic { image: PathBuf::from("mr.png"), normal: None }]
+        );
         assert_eq!(
             plan.materials,
             vec![MaterialTextures { base_color: None, normal: None, roughness_metallic: Some(0) }]
@@ -165,11 +202,14 @@ mod tests {
         assert_eq!(
             plan.jobs,
             vec![
-                TextureJob::BaseColor { image: 0 },
-                TextureJob::Normal { image: 1 },
-                TextureJob::RoughnessMetallic { image: 2, normal: None },
-                TextureJob::BaseColor { image: 3 },
-                TextureJob::RoughnessMetallic { image: 2, normal: Some(1) },
+                TextureJob::BaseColor { image: PathBuf::from("a.png") },
+                TextureJob::Normal { image: PathBuf::from("b.png") },
+                TextureJob::RoughnessMetallic { image: PathBuf::from("c.png"), normal: None },
+                TextureJob::BaseColor { image: PathBuf::from("d.png") },
+                TextureJob::RoughnessMetallic {
+                    image: PathBuf::from("c.png"),
+                    normal: Some(PathBuf::from("b.png")),
+                },
             ]
         );
         assert_eq!(
@@ -189,10 +229,10 @@ mod tests {
     #[test]
     fn texture_job_kind_matches_variant() {
         let cases = [
-            (TextureJob::BaseColor { image: 0 }, TextureKind::BaseColor),
-            (TextureJob::Normal { image: 0 }, TextureKind::Normal),
+            (TextureJob::BaseColor { image: PathBuf::from("a.png") }, TextureKind::BaseColor),
+            (TextureJob::Normal { image: PathBuf::from("a.png") }, TextureKind::Normal),
             (
-                TextureJob::RoughnessMetallic { image: 0, normal: None },
+                TextureJob::RoughnessMetallic { image: PathBuf::from("a.png"), normal: None },
                 TextureKind::RoughnessMetallic,
             ),
         ];
