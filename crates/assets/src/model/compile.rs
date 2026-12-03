@@ -22,7 +22,7 @@ pub fn compile_model(model: Model) -> Result<CompiledModel, CompileError> {
         meshes,
         instances: model.instances,
         cameras: model.cameras,
-        material_count: model.material_count,
+        material_count: model.materials.len(),
     })
 }
 
@@ -87,7 +87,8 @@ mod tests {
             }],
             instances: Vec::new(),
             cameras: Vec::new(),
-            material_count: 0,
+            materials: Vec::new(),
+            images: Vec::new(),
         };
         assert_eq!(
             compile_model(model),

@@ -9,6 +9,8 @@ pub use frame::TangentFrame;
 use glam::Mat4;
 pub use payload::PayloadError;
 
+use crate::material::{Image, Material};
+
 pub(crate) const MAX_VERTICES: usize = 16 << 20;
 pub(crate) const MAX_INDICES: usize = 48 << 20;
 pub const MODEL_IMPORTER_VERSION: u32 = 1;
@@ -19,7 +21,8 @@ pub struct Model {
     pub meshes: Vec<Mesh>,
     pub instances: Vec<Instance>,
     pub cameras: Vec<Camera>,
-    pub material_count: usize,
+    pub materials: Vec<Material>,
+    pub images: Vec<Image>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

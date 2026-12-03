@@ -57,7 +57,8 @@ fn grid_model() -> Model {
         }],
         instances: Vec::new(),
         cameras: Vec::new(),
-        material_count: 1,
+        materials: Vec::new(),
+        images: Vec::new(),
     }
 }
 

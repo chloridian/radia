@@ -34,6 +34,8 @@ pub enum GltfError {
     Scene { path: PathBuf, problem: SceneProblem },
     #[error("{} camera {index}: {problem}", path.display())]
     Camera { path: PathBuf, index: usize, problem: CameraProblem },
+    #[error("{} material {index}: {problem}", path.display())]
+    Material { path: PathBuf, index: usize, problem: MaterialProblem },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -164,4 +166,16 @@ pub enum SceneProblem {
 pub enum CameraProblem {
     #[error("yfov isn't between 0 and pi")]
     BadFov,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum MaterialProblem {
+    #[error("no such texture or image")]
+    BadTexture,
+    #[error("textures must use TEXCOORD_0")]
+    TexCoord,
+    #[error("a factor isn't finite or is out of range")]
+    Factor,
+    #[error("alphaMode isn't OPAQUE, MASK or BLEND")]
+    AlphaMode,
 }

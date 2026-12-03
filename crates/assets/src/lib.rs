@@ -1,6 +1,7 @@
 mod cache;
 mod gltf;
 mod le_bytes;
+mod material;
 mod model;
 mod paths;
 mod scene;
@@ -12,8 +13,12 @@ pub use cache::{
     Cache, CacheError, ContentHash, EvictReport, ProductKey, ProductKind, default_root,
 };
 pub use gltf::{
-    AccessorProblem, Attribute, BufferProblem, CameraProblem, GltfError, Limit, NodeProblem,
-    PrimitiveProblem, SceneProblem, read_gltf,
+    AccessorProblem, Attribute, BufferProblem, CameraProblem, GltfError, Limit, MaterialProblem,
+    NodeProblem, PrimitiveProblem, SceneProblem, read_gltf,
+};
+pub use material::{
+    AlphaMode, Image, ImageProblem, MIN_ROUGHNESS, Material, MaterialTextures, TextureJob,
+    TexturePlan, plan_textures,
 };
 pub use model::{
     Camera, CompileError, CompiledMesh, CompiledModel, CompiledPrimitive, Instance,

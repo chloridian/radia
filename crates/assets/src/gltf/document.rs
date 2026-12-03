@@ -26,7 +26,11 @@ pub(super) struct Document {
     #[serde(default)]
     pub(super) cameras: Vec<Camera>,
     #[serde(default)]
-    pub(super) materials: Vec<IgnoredAny>,
+    pub(super) materials: Vec<MaterialEntry>,
+    #[serde(default)]
+    pub(super) textures: Vec<Texture>,
+    #[serde(default)]
+    pub(super) images: Vec<ImageEntry>,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +115,60 @@ pub(super) struct Camera {
 #[derive(Deserialize)]
 pub(super) struct Perspective {
     pub(super) yfov: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MaterialEntry {
+    pub(super) name: Option<String>,
+    pub(super) pbr_metallic_roughness: Option<PbrMetallicRoughness>,
+    pub(super) normal_texture: Option<NormalTextureInfo>,
+    #[serde(default)]
+    pub(super) emissive_factor: [f32; 3],
+    pub(super) alpha_mode: Option<String>,
+    pub(super) alpha_cutoff: Option<f32>,
+    #[serde(default)]
+    pub(super) double_sided: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PbrMetallicRoughness {
+    pub(super) base_color_factor: Option<[f32; 4]>,
+    pub(super) base_color_texture: Option<TextureInfo>,
+    pub(super) metallic_factor: Option<f32>,
+    pub(super) roughness_factor: Option<f32>,
+    pub(super) metallic_roughness_texture: Option<TextureInfo>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TextureInfo {
+    pub(super) index: usize,
+    #[serde(default)]
+    pub(super) tex_coord: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct NormalTextureInfo {
+    pub(super) index: usize,
+    #[serde(default)]
+    pub(super) tex_coord: u32,
+    pub(super) scale: Option<f32>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Texture {
+    pub(super) source: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ImageEntry {
+    pub(super) uri: Option<String>,
+    pub(super) mime_type: Option<String>,
+    pub(super) buffer_view: Option<usize>,
 }
 
 pub(super) fn parse(path: &Path, bytes: &[u8]) -> Result<Document, GltfError> {

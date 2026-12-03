@@ -9,9 +9,10 @@ use serde_json::{Value, json};
 
 use super::{
     AccessorProblem, Attribute, BufferProblem, CameraProblem, GltfError, Limit, MAX_DEPTH,
-    MAX_JSON_BYTES, NodeProblem, PrimitiveProblem, SceneProblem, read_gltf,
+    MAX_JSON_BYTES, MaterialProblem, NodeProblem, PrimitiveProblem, SceneProblem, read_gltf,
 };
 use crate::{
+    material::{AlphaMode, Image, ImageProblem, MIN_ROUGHNESS, Material},
     model::{MAX_INDICES, MAX_VERTICES, Mesh, Model, Primitive},
     paths::PathRule,
     test_dir::TempDir,
@@ -153,7 +154,7 @@ fn read_gltf_reads_model() {
     };
     assert_eq!(model.path, canonical(&path));
     assert_eq!(model.meshes, vec![expected_mesh]);
-    assert_eq!(model.material_count, 1);
+    assert_eq!(model.materials.len(), 1);
     let [instance] = model.instances.as_slice() else {
         panic!("expected one instance, got {:?}", model.instances);
     };
@@ -176,7 +177,7 @@ fn read_gltf_reads_model() {
 
 #[test]
 fn read_gltf_rejects_invalid_files() {
-    let cases: [(Mutation, ErrorCheck); 35] = [
+    let cases: [(Mutation, ErrorCheck); 41] = [
         (
             |doc, _| (0..4).for_each(|index| doc["accessors"][index]["count"] = json!(4)),
             |e| {
@@ -390,6 +391,64 @@ fn read_gltf_rejects_invalid_files() {
         ),
         (
             |doc, _| {
+                doc["materials"][0]["pbrMetallicRoughness"] =
+                    json!({ "baseColorTexture": { "index": 9 } });
+            },
+            |e| {
+                matches!(
+                    e,
+                    GltfError::Material { index: 0, problem: MaterialProblem::BadTexture, .. }
+                )
+            },
+        ),
+        (
+            |doc, _| {
+                doc["textures"] = json!([{ "source": 4 }]);
+                doc["materials"][0]["pbrMetallicRoughness"] =
+                    json!({ "baseColorTexture": { "index": 0 } });
+            },
+            |e| {
+                matches!(
+                    e,
+                    GltfError::Material { index: 0, problem: MaterialProblem::BadTexture, .. }
+                )
+            },
+        ),
+        (
+            |doc, _| {
+                doc["images"] = json!([{ "uri": "a.png" }]);
+                doc["textures"] = json!([{ "source": 0 }]);
+                doc["materials"][0]["normalTexture"] = json!({ "index": 0, "texCoord": 1 });
+            },
+            |e| {
+                matches!(
+                    e,
+                    GltfError::Material { index: 0, problem: MaterialProblem::TexCoord, .. }
+                )
+            },
+        ),
+        (
+            |doc, _| {
+                doc["materials"][0]["pbrMetallicRoughness"] =
+                    json!({ "baseColorFactor": [1.5, 1.0, 1.0, 1.0] });
+            },
+            |e| matches!(e, GltfError::Material { index: 0, problem: MaterialProblem::Factor, .. }),
+        ),
+        (
+            |doc, _| doc["materials"][0]["alphaCutoff"] = json!(-0.1),
+            |e| matches!(e, GltfError::Material { index: 0, problem: MaterialProblem::Factor, .. }),
+        ),
+        (
+            |doc, _| doc["materials"][0]["alphaMode"] = json!("GLASS"),
+            |e| {
+                matches!(
+                    e,
+                    GltfError::Material { index: 0, problem: MaterialProblem::AlphaMode, .. }
+                )
+            },
+        ),
+        (
+            |doc, _| {
                 doc["buffers"][0]["uri"] = json!("data:application/octet-stream;base64,AAAA");
             },
             |e| matches!(e, GltfError::Buffer { problem: BufferProblem::Uri(PathRule::Url), .. }),
@@ -518,4 +577,87 @@ fn read_gltf_reads_percent_encoded_uri() {
     fs::rename(dir.0.join("model.bin"), dir.0.join("a b.bin")).expect("renaming failed");
     let model = read_gltf(&path, &canonical(&dir.0)).expect("reading the model failed");
     assert_eq!(model.meshes.len(), 1);
+}
+
+#[test]
+fn read_gltf_reads_materials() {
+    let dir = TempDir::new();
+    fs::write(dir.0.join("a.png"), []).expect("writing a.png failed");
+    fs::write(dir.0.join("photo.jpg"), []).expect("writing photo.jpg failed");
+    let mut doc = base_document();
+    doc["images"] = json!([
+        { "uri": "a.png" },
+        { "uri": "missing.png" },
+        { "uri": "photo.jpg" },
+        { "uri": "data:image/png;base64,AAAA" },
+        { "bufferView": 0, "mimeType": "image/png" },
+    ]);
+    doc["textures"] = json!([
+        { "source": 0 },
+        { "source": 1 },
+        { "source": 2 },
+        { "source": 3 },
+        { "source": 4 },
+    ]);
+    doc["materials"] = json!([
+        {
+            "name": "full",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.8, 0.6, 0.4, 0.9],
+                "metallicFactor": 0.25,
+                "roughnessFactor": 0.0,
+                "baseColorTexture": { "index": 0 },
+                "metallicRoughnessTexture": { "index": 0 },
+            },
+            "normalTexture": { "index": 0, "scale": 0.5 },
+            "emissiveFactor": [0.1, 0.2, 1.0000001],
+            "alphaMode": "MASK",
+            "alphaCutoff": 0.3,
+            "doubleSided": true,
+        },
+        {},
+    ]);
+    let path = write_model(&dir.0, &doc, &base_bin());
+    let model = read_gltf(&path, &canonical(&dir.0)).expect("reading the model failed");
+    assert_eq!(
+        model.images,
+        vec![
+            Image::File(canonical(&dir.0.join("a.png"))),
+            Image::Unusable { problem: ImageProblem::Missing },
+            Image::Unusable { problem: ImageProblem::NotPng },
+            Image::Unusable { problem: ImageProblem::Uri(PathRule::Url) },
+            Image::Unusable { problem: ImageProblem::Embedded },
+        ]
+    );
+    assert_eq!(
+        model.materials,
+        vec![
+            Material {
+                name: Some("full".to_owned()),
+                base_color_factor: [0.8, 0.6, 0.4, 0.9],
+                metallic_factor: 0.25,
+                roughness_factor: MIN_ROUGHNESS,
+                emissive_factor: [0.1, 0.2, 1.0],
+                normal_scale: 0.5,
+                alpha_mode: AlphaMode::Mask { cutoff: 0.3 },
+                double_sided: true,
+                base_color: Some(0),
+                normal: Some(0),
+                metallic_roughness: Some(0),
+            },
+            Material {
+                name: None,
+                base_color_factor: [1.0, 1.0, 1.0, 1.0],
+                metallic_factor: 1.0,
+                roughness_factor: 1.0,
+                emissive_factor: [0.0, 0.0, 0.0],
+                normal_scale: 1.0,
+                alpha_mode: AlphaMode::Opaque,
+                double_sided: false,
+                base_color: None,
+                normal: None,
+                metallic_roughness: None,
+            },
+        ]
+    );
 }

@@ -7,7 +7,7 @@ use std::{
 use super::{
     GltfError, Limit, MAX_ACCESSORS, MAX_BUFFER_BYTES, MAX_JSON_BYTES, accessors, buffers,
     document::{self, Document},
-    nodes,
+    materials, nodes,
 };
 use crate::model::Model;
 
@@ -25,6 +25,11 @@ pub fn read_gltf(path: &Path, folder: &Path) -> Result<Model, GltfError> {
     }
     let document = document::parse(&path, &bytes)?;
     check_counts(&path, &document)?;
+    let materials = materials::read_materials(&path, &document)?;
+    let Some(parent) = path.parent() else {
+        return Err(GltfError::OutsideFolder { path });
+    };
+    let images = materials::read_images(parent, &document.images);
     let checked = accessors::check_primitives(&path, &document)?;
     let buffers = buffers::load(&path, &document.buffers)?;
     let meshes = accessors::decode_meshes(&path, &document, checked, &buffers)?;
@@ -33,7 +38,8 @@ pub fn read_gltf(path: &Path, folder: &Path) -> Result<Model, GltfError> {
         meshes,
         instances: placed.instances,
         cameras: placed.cameras,
-        material_count: document.materials.len(),
+        materials,
+        images,
         path,
     })
 }
