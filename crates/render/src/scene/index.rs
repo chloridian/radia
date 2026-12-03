@@ -1,10 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    GpuInstance, GpuMaterial, Material, MaterialId, MeshId, SceneChanges, SceneError,
+    GpuInstance, GpuMaterial, Material, MaterialId, MeshId, SceneChanges, SceneError, Texture,
     TextureFormat, TextureId, VertexAttributes,
 };
-use crate::device::TEXTURE_SLOTS;
 
 const INDICES_PER_TRIANGLE: usize = 3;
 const NORMAL_FIELD_BITS: u32 = 11;
@@ -24,7 +23,7 @@ impl SceneIndex {
         changes: &SceneChanges,
         limits: &wgpu::Limits,
     ) -> Result<(), SceneError> {
-        let max_textures = (TEXTURE_SLOTS - 1) as usize;
+        let max_textures = Texture::MAX_PER_SCENE;
         let total_textures = self
             .textures
             .len()

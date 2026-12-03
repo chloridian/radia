@@ -4,7 +4,6 @@ use super::{
     Material, MaterialId, Mesh, MeshId, SceneChanges, SceneError, SceneIndex, SceneObject, Texture,
     TextureFormat, TextureId, TextureLevel, VertexAttributes,
 };
-use crate::device::TEXTURE_SLOTS;
 
 type Case = (fn(&mut SceneChanges), fn(&SceneError) -> bool);
 
@@ -218,7 +217,7 @@ fn later_changes_use_earlier_ones() {
 fn too_many_textures_are_rejected() {
     let limits = wgpu::Limits::default();
     let mut index = SceneIndex::default();
-    let max_textures = TEXTURE_SLOTS - 1;
+    let max_textures = u32::try_from(Texture::MAX_PER_SCENE).unwrap();
     let full = SceneChanges {
         textures: (0..max_textures).map(|id| (TextureId(id), small_texture())).collect(),
         ..SceneChanges::default()

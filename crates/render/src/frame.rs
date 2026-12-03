@@ -139,7 +139,7 @@ pub enum FrameOutcome {
     NotShown(NotReady),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct UploadProgress {
     pub pending_bytes: u64,
     pub uploaded_through: Option<FrameId>,

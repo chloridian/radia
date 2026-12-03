@@ -1,3 +1,10 @@
+#[cfg_attr(not(test), expect(dead_code))]
+mod assembly;
+#[cfg(test)]
+mod assembly_tests;
+
+#[expect(unused_imports)]
+pub use assembly::{AssemblyError, ModelChanges, ModelParts, SceneAssembly, SkippedObject};
 use render::{Material, MaterialId, Mesh, MeshId, SceneChanges, SceneObject};
 use world::{ObjectId, World};
 

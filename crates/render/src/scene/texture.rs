@@ -1,3 +1,5 @@
+use crate::device::TEXTURE_SLOTS;
+
 pub(crate) const BLOCK_SIDE: u32 = 4;
 const BLOCK_BYTES: u64 = 16;
 
@@ -48,6 +50,8 @@ pub struct Texture {
 }
 
 impl Texture {
+    pub const MAX_PER_SCENE: usize = (TEXTURE_SLOTS - 1) as usize;
+
     pub(crate) fn checked_bytes(&self, max_dimension: u32) -> Option<u64> {
         let first = self.levels.first()?;
         if first.width == 0
