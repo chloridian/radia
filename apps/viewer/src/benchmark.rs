@@ -1,0 +1,721 @@
+#[cfg(debug_assertions)]
+use std::time::{Duration, Instant};
+use std::{f32::consts::TAU, mem, num::NonZeroU32};
+
+use glam::{Quat, Vec3};
+use mcp::{BenchmarkReport, BenchmarkStatus, SavedView, SettingsState};
+use profiler::{FrameRecord, GpuFrame, RenderFrame, Summary};
+use render::{Camera, FrameId, RenderSize, SurfaceSize};
+
+use crate::{mcp_bridge, navigation::Navigation, settings::Settings, test_scene};
+
+pub const WARMUP_FRAMES: u32 = 300;
+pub const MEASURED_FRAMES: u32 = 1800;
+pub const BENCHMARK_WIDTH: u32 = 1920;
+pub const BENCHMARK_HEIGHT: u32 = 1080;
+#[cfg(debug_assertions)]
+pub const SHADER_CHECK_LIMIT: Duration = Duration::from_secs(10);
+
+const GPU_DRAIN_FRAMES: u32 = 4;
+const MAX_PITCH: f32 = 89f32.to_radians();
+const WAYPOINTS: [SavedView; 5] = [
+    SavedView::Overview,
+    SavedView::Materials,
+    SavedView::ThinEdges,
+    SavedView::TowardLight,
+    SavedView::Overview,
+];
+const BENCHMARK_SIZE: SurfaceSize = SurfaceSize {
+    width: NonZeroU32::new(BENCHMARK_WIDTH).unwrap(),
+    height: NonZeroU32::new(BENCHMARK_HEIGHT).unwrap(),
+};
+
+pub struct SavedState {
+    pub navigation: Navigation,
+    pub settings: Settings,
+    pub recording: bool,
+}
+
+pub struct ReportContext {
+    pub adapter: String,
+    pub backend: String,
+    pub driver: String,
+    pub present_mode: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartError {
+    AlreadyRunning,
+    WindowHidden,
+    DeviceUnavailable,
+}
+
+pub enum FrameAction {
+    None,
+    StartRecording,
+    StopRecording,
+    Finished(SavedState),
+}
+
+#[derive(Default)]
+enum State {
+    #[default]
+    Idle,
+    #[cfg(debug_assertions)]
+    CheckingShaders {
+        started: Instant,
+        saved: SavedState,
+        benchmark_settings: SettingsState,
+    },
+    Warmup {
+        frame: u32,
+        saved: SavedState,
+        benchmark_settings: SettingsState,
+        pending: Option<FrameId>,
+    },
+    Measured {
+        frame: u32,
+        saved: SavedState,
+        benchmark_settings: SettingsState,
+        records: Vec<FrameRecord>,
+        pending: Option<FrameId>,
+    },
+    Draining {
+        remaining: u32,
+        saved: SavedState,
+        benchmark_settings: SettingsState,
+        records: Vec<FrameRecord>,
+        pending: Option<FrameId>,
+    },
+    Finished(Box<BenchmarkReport>),
+    Canceled,
+    Failed(String),
+}
+
+#[derive(Default)]
+pub struct Benchmark {
+    state: State,
+}
+
+impl Benchmark {
+    pub fn is_running(&self) -> bool {
+        match &self.state {
+            #[cfg(debug_assertions)]
+            State::CheckingShaders { .. } => true,
+            State::Warmup { .. } | State::Measured { .. } | State::Draining { .. } => true,
+            State::Idle | State::Finished(_) | State::Canceled | State::Failed(_) => false,
+        }
+    }
+
+    pub fn needs_gpu_results(&self) -> bool {
+        matches!(self.state, State::Measured { .. } | State::Draining { .. })
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn deadline(&self) -> Option<Instant> {
+        match &self.state {
+            State::CheckingShaders { started, .. } => Some(*started + SHADER_CHECK_LIMIT),
+            _ => None,
+        }
+    }
+
+    pub fn status(&self) -> BenchmarkStatus {
+        match &self.state {
+            State::Idle => BenchmarkStatus::Idle,
+            #[cfg(debug_assertions)]
+            State::CheckingShaders { .. } => {
+                BenchmarkStatus::Running { phase: "checking_shaders", frame: 0, total: 0 }
+            }
+            State::Warmup { frame, .. } => {
+                BenchmarkStatus::Running { phase: "warmup", frame: *frame, total: WARMUP_FRAMES }
+            }
+            State::Measured { frame, .. } => BenchmarkStatus::Running {
+                phase: "measured",
+                frame: *frame,
+                total: MEASURED_FRAMES,
+            },
+            State::Draining { .. } => BenchmarkStatus::Running {
+                phase: "measured",
+                frame: MEASURED_FRAMES,
+                total: MEASURED_FRAMES,
+            },
+            State::Finished(report) => BenchmarkStatus::Finished(report.clone()),
+            State::Canceled => BenchmarkStatus::Canceled,
+            State::Failed(error) => BenchmarkStatus::Failed { error: error.clone() },
+        }
+    }
+
+    pub fn start(
+        &mut self,
+        navigation: &mut Navigation,
+        settings: &mut Settings,
+        recording: bool,
+        window_visible: bool,
+        device_ready: bool,
+        #[cfg(debug_assertions)] now: Instant,
+    ) -> Result<(), StartError> {
+        if self.is_running() {
+            return Err(StartError::AlreadyRunning);
+        }
+        if !window_visible {
+            self.state = State::Failed(
+                "a benchmark can't run while the window is hidden or minimized".to_owned(),
+            );
+            return Err(StartError::WindowHidden);
+        }
+        if !device_ready {
+            self.state = State::Failed("no GPU device is ready".to_owned());
+            return Err(StartError::DeviceUnavailable);
+        }
+        let saved = SavedState { navigation: navigation.clone(), settings: *settings, recording };
+        settings.render.render_size = RenderSize::Fixed(BENCHMARK_SIZE);
+        settings.panels = false;
+        settings.profiler_window = false;
+        settings.vsync = false;
+        settings.frame_limit = None;
+        navigation.release();
+        let benchmark_settings = mcp_bridge::settings_state(settings);
+        #[cfg(debug_assertions)]
+        {
+            self.state = State::CheckingShaders { started: now, saved, benchmark_settings };
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            self.state = State::Warmup { frame: 0, saved, benchmark_settings, pending: None };
+        }
+        Ok(())
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn shader_check_done(&mut self, result: Result<(), String>) -> Option<SavedState> {
+        if !matches!(self.state, State::CheckingShaders { .. }) {
+            return None;
+        }
+        let State::CheckingShaders { saved, benchmark_settings, .. } =
+            mem::replace(&mut self.state, State::Idle)
+        else {
+            return None;
+        };
+        match result {
+            Ok(()) => {
+                self.state = State::Warmup { frame: 0, saved, benchmark_settings, pending: None };
+                None
+            }
+            Err(error) => {
+                self.state = State::Failed(error);
+                Some(saved)
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn check_timeout(&mut self, now: Instant) -> Option<SavedState> {
+        let timed_out = matches!(
+            &self.state,
+            State::CheckingShaders { started, .. }
+                if now.saturating_duration_since(*started) >= SHADER_CHECK_LIMIT
+        );
+        if timed_out {
+            self.fail("shader check timed out after 10 seconds".to_owned())
+        } else {
+            None
+        }
+    }
+
+    pub fn cancel(&mut self) -> Option<SavedState> {
+        self.take_saved(State::Canceled)
+    }
+
+    pub fn fail(&mut self, error: String) -> Option<SavedState> {
+        self.take_saved(State::Failed(error))
+    }
+
+    pub fn active_camera(&self, fov_y: f32) -> Option<Camera> {
+        match &self.state {
+            #[cfg(debug_assertions)]
+            State::CheckingShaders { .. } => Some(camera_at(0, MEASURED_FRAMES, fov_y)),
+            State::Warmup { .. } => Some(camera_at(0, MEASURED_FRAMES, fov_y)),
+            State::Measured { frame, .. } => Some(camera_at(*frame, MEASURED_FRAMES, fov_y)),
+            State::Draining { .. } => Some(camera_at(MEASURED_FRAMES, MEASURED_FRAMES, fov_y)),
+            State::Idle | State::Finished(_) | State::Canceled | State::Failed(_) => None,
+        }
+    }
+
+    pub fn begin_frame(&mut self, frame: FrameId, fov_y: f32) -> Option<Camera> {
+        match &mut self.state {
+            #[cfg(debug_assertions)]
+            State::CheckingShaders { .. } => Some(camera_at(0, MEASURED_FRAMES, fov_y)),
+            State::Warmup { pending, .. } => {
+                *pending = Some(frame);
+                Some(camera_at(0, MEASURED_FRAMES, fov_y))
+            }
+            State::Measured { frame: measured_frame, pending, .. } => {
+                *pending = Some(frame);
+                Some(camera_at(*measured_frame, MEASURED_FRAMES, fov_y))
+            }
+            State::Draining { pending, .. } => {
+                *pending = Some(frame);
+                Some(camera_at(MEASURED_FRAMES, MEASURED_FRAMES, fov_y))
+            }
+            State::Idle | State::Finished(_) | State::Canceled | State::Failed(_) => None,
+        }
+    }
+
+    pub fn apply_gpu_results(&mut self, results: &[(RenderFrame, GpuFrame)]) {
+        if let State::Measured { records, .. } | State::Draining { records, .. } = &mut self.state {
+            apply_gpu_results_to(records, results);
+        }
+    }
+
+    pub fn frame_presented(
+        &mut self,
+        frame: FrameId,
+        record: Option<FrameRecord>,
+        context: &ReportContext,
+    ) -> FrameAction {
+        match &mut self.state {
+            State::Warmup { frame: count, pending, .. } => {
+                if pending.take_if(|id| *id == frame).is_none() {
+                    return FrameAction::None;
+                }
+                *count += 1;
+                if *count < WARMUP_FRAMES {
+                    return FrameAction::None;
+                }
+                let State::Warmup { saved, benchmark_settings, .. } =
+                    mem::replace(&mut self.state, State::Idle)
+                else {
+                    return FrameAction::None;
+                };
+                self.state = State::Measured {
+                    frame: 0,
+                    saved,
+                    benchmark_settings,
+                    records: Vec::with_capacity(MEASURED_FRAMES as usize),
+                    pending: None,
+                };
+                FrameAction::StartRecording
+            }
+            State::Measured { frame: count, records, pending, .. } => {
+                if pending.take_if(|id| *id == frame).is_none() {
+                    return FrameAction::None;
+                }
+                if let Some(record) = record {
+                    records.push(record);
+                }
+                *count += 1;
+                if *count < MEASURED_FRAMES {
+                    return FrameAction::None;
+                }
+                let State::Measured { saved, benchmark_settings, records, .. } =
+                    mem::replace(&mut self.state, State::Idle)
+                else {
+                    return FrameAction::None;
+                };
+                if has_pending_gpu(&records) {
+                    self.state = State::Draining {
+                        remaining: GPU_DRAIN_FRAMES,
+                        saved,
+                        benchmark_settings,
+                        records,
+                        pending: None,
+                    };
+                    FrameAction::StopRecording
+                } else {
+                    let report = build_report(&records, benchmark_settings, context);
+                    self.state = State::Finished(Box::new(report));
+                    FrameAction::Finished(saved)
+                }
+            }
+            State::Draining { remaining, records, pending, .. } => {
+                if pending.take_if(|id| *id == frame).is_some() {
+                    *remaining = remaining.saturating_sub(1);
+                }
+                if has_pending_gpu(records) && *remaining > 0 {
+                    return FrameAction::None;
+                }
+                let State::Draining { saved, benchmark_settings, records, .. } =
+                    mem::replace(&mut self.state, State::Idle)
+                else {
+                    return FrameAction::None;
+                };
+                let report = build_report(&records, benchmark_settings, context);
+                self.state = State::Finished(Box::new(report));
+                FrameAction::Finished(saved)
+            }
+            #[cfg(debug_assertions)]
+            State::CheckingShaders { .. } => FrameAction::None,
+            State::Idle | State::Finished(_) | State::Canceled | State::Failed(_) => {
+                FrameAction::None
+            }
+        }
+    }
+
+    fn take_saved(&mut self, next: State) -> Option<SavedState> {
+        if !self.is_running() {
+            return None;
+        }
+        match mem::replace(&mut self.state, next) {
+            #[cfg(debug_assertions)]
+            State::CheckingShaders { saved, .. } => Some(saved),
+            State::Warmup { saved, .. }
+            | State::Measured { saved, .. }
+            | State::Draining { saved, .. } => Some(saved),
+            State::Idle | State::Finished(_) | State::Canceled | State::Failed(_) => None,
+        }
+    }
+}
+
+pub fn camera_at(measured_frame: u32, total: u32, fov_y: f32) -> Camera {
+    if total == 0 {
+        let (position, forward) = test_scene::view(SavedView::Overview);
+        return Camera { position, rotation: look_rotation(forward), fov_y };
+    }
+    let progress = measured_frame.min(total) as f32 / total as f32;
+    let segments = (WAYPOINTS.len() - 1) as f32;
+    let scaled = progress * segments;
+    let segment = (scaled.floor() as usize).min(WAYPOINTS.len() - 2);
+    let local = (scaled - segment as f32).clamp(0.0, 1.0);
+    let smooth = local * local * (3.0 - 2.0 * local);
+    let (pos_a, fwd_a) = test_scene::view(WAYPOINTS[segment]);
+    let (pos_b, fwd_b) = test_scene::view(WAYPOINTS[segment + 1]);
+    let position = pos_a.lerp(pos_b, smooth);
+    let dir_a = fwd_a.normalize_or(Vec3::NEG_Z);
+    let dir_b = fwd_b.normalize_or(Vec3::NEG_Z);
+    let forward = dir_a.lerp(dir_b, smooth).normalize_or(dir_a);
+    Camera { position, rotation: look_rotation(forward), fov_y }
+}
+
+fn look_rotation(forward: Vec3) -> Quat {
+    let direction = forward.normalize_or(Vec3::NEG_Z);
+    let yaw = (-direction.x).atan2(-direction.z).rem_euclid(TAU);
+    let pitch = direction.y.asin().clamp(-MAX_PITCH, MAX_PITCH);
+    Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch)
+}
+
+fn apply_gpu_results_to(records: &mut [FrameRecord], results: &[(RenderFrame, GpuFrame)]) {
+    for (frame, gpu) in results {
+        if let Ok(index) = records.binary_search_by_key(frame, |record| record.rendered)
+            && records[index].gpu == GpuFrame::Pending
+        {
+            records[index].gpu = gpu.clone();
+        }
+    }
+}
+
+fn has_pending_gpu(records: &[FrameRecord]) -> bool {
+    records.iter().rev().any(|record| record.gpu == GpuFrame::Pending)
+}
+
+fn build_report(
+    records: &[FrameRecord],
+    settings: SettingsState,
+    context: &ReportContext,
+) -> BenchmarkReport {
+    let summary = Summary::of(records);
+    let ram_bytes = records.iter().rev().find_map(|record| record.ram);
+    let vram = records.last().map(|record| mcp_bridge::vram_state(record.vram));
+    BenchmarkReport {
+        frames: summary.frames,
+        frame_time: summary.frame_time.map(mcp_bridge::stats_ms),
+        over_16_7_ms: summary.over_budget,
+        spikes: summary.spikes,
+        main_thread: summary.main.map(mcp_bridge::stats_ms),
+        render_thread: summary.render.map(mcp_bridge::stats_ms),
+        gpu: summary.gpu.map(mcp_bridge::stats_ms),
+        gpu_missing: summary.gpu_missing,
+        gpu_passes: summary.passes.iter().map(mcp_bridge::pass_ms).collect(),
+        ram_bytes,
+        vram,
+        adapter: context.adapter.clone(),
+        backend: context.backend.clone(),
+        driver: context.driver.clone(),
+        present_mode: context.present_mode.clone(),
+        resolution: [BENCHMARK_WIDTH, BENCHMARK_HEIGHT],
+        settings,
+        build: if cfg!(debug_assertions) { "dev" } else { "release" },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use profiler::{
+        GpuCategory, GpuEntry, GpuEntryKind, GpuPass, GpuTimes, PassStats, RecordedFrame, Vram,
+    };
+    use winit::{event::MouseButton, keyboard::KeyCode};
+
+    use super::*;
+
+    fn moving_navigation() -> Navigation {
+        let mut navigation = Navigation::looking_at(Vec3::new(3.0, 2.0, 5.0), Vec3::ZERO);
+        navigation.button(MouseButton::Right, true, 0.0);
+        navigation.key(KeyCode::KeyW, true);
+        navigation.advance(Duration::from_millis(100));
+        navigation
+    }
+
+    fn custom_settings() -> Settings {
+        Settings {
+            fov_degrees: 75.0,
+            frame_limit: Some(120),
+            vsync: true,
+            panels: true,
+            profiler_window: true,
+            ..Settings::default()
+        }
+    }
+
+    fn context() -> ReportContext {
+        ReportContext {
+            adapter: "Test GPU".to_owned(),
+            backend: "Vulkan".to_owned(),
+            driver: "1.0".to_owned(),
+            present_mode: "Immediate".to_owned(),
+        }
+    }
+
+    fn record(frame: FrameId, gpu: GpuFrame) -> FrameRecord {
+        FrameRecord {
+            frame: RecordedFrame::new(frame.get()),
+            rendered: frame.into(),
+            frame_time: Some(Duration::from_millis(8)),
+            input_delay: None,
+            main: None,
+            render: None,
+            workers: Vec::new(),
+            gpu,
+            ram: Some(128 * 1024 * 1024),
+            vram: Vram { estimated: 64 * 1024 * 1024, allocator: None, os: None },
+        }
+    }
+
+    fn measured_gpu() -> GpuFrame {
+        GpuFrame::Measured(GpuTimes {
+            span: Duration::from_millis(4),
+            passes: vec![GpuPass {
+                entry: GpuEntry {
+                    name: "DrawOpaqueObjects",
+                    kind: GpuEntryKind::Pass(GpuCategory::Opaque),
+                    depth: 0,
+                    stats: PassStats::default(),
+                },
+                start: Duration::ZERO,
+                duration: Duration::from_millis(3),
+            }],
+        })
+    }
+
+    #[test]
+    fn camera_path_is_deterministic_and_finite_across_all_frames() {
+        let fov_y = 60f32.to_radians();
+        for frame in 0..=MEASURED_FRAMES {
+            let first = camera_at(frame, MEASURED_FRAMES, fov_y);
+            let second = camera_at(frame, MEASURED_FRAMES, fov_y);
+            assert_eq!(first, second, "frame {frame} wasn't deterministic");
+            assert!(first.position.is_finite(), "non-finite position at frame {frame}");
+            assert!(first.rotation.is_finite(), "non-finite rotation at frame {frame}");
+            assert!(
+                (first.rotation.length() - 1.0).abs() < 1e-4,
+                "unnormalized rotation at {frame}"
+            );
+        }
+        let start = camera_at(0, MEASURED_FRAMES, fov_y);
+        let end = camera_at(MEASURED_FRAMES, MEASURED_FRAMES, fov_y);
+        assert!(start.position.abs_diff_eq(end.position, 1e-4));
+        assert!(start.position.abs_diff_eq(test_scene::view(SavedView::Overview).0, 1e-4));
+        let quarter = camera_at(MEASURED_FRAMES / 4, MEASURED_FRAMES, fov_y);
+        assert!(quarter.position.abs_diff_eq(test_scene::view(SavedView::Materials).0, 1e-4));
+    }
+
+    #[test]
+    fn start_while_hidden_fails_without_modifying_state() {
+        let mut benchmark = Benchmark::default();
+        let mut navigation = moving_navigation();
+        let mut settings = custom_settings();
+        let original_nav = navigation.clone();
+        let original_settings = settings;
+
+        let result = benchmark.start(
+            &mut navigation,
+            &mut settings,
+            true,
+            false,
+            true,
+            #[cfg(debug_assertions)]
+            Instant::now(),
+        );
+        assert_eq!(result, Err(StartError::WindowHidden));
+        assert!(!benchmark.is_running());
+        assert!(matches!(benchmark.status(), BenchmarkStatus::Failed { .. }));
+        assert_eq!(navigation, original_nav);
+        assert_eq!(settings, original_settings);
+    }
+
+    #[test]
+    fn second_start_is_rejected_and_cancel_restores_saved_state() {
+        let mut benchmark = Benchmark::default();
+        let mut navigation = moving_navigation();
+        let mut settings = custom_settings();
+        let original_nav = navigation.clone();
+        let original_settings = settings;
+        #[cfg(debug_assertions)]
+        let now = Instant::now();
+
+        benchmark
+            .start(
+                &mut navigation,
+                &mut settings,
+                true,
+                true,
+                true,
+                #[cfg(debug_assertions)]
+                now,
+            )
+            .unwrap();
+        assert!(benchmark.is_running());
+        assert_eq!(settings.render.render_size, RenderSize::Fixed(BENCHMARK_SIZE));
+        assert!(!settings.panels);
+        assert!(!settings.profiler_window);
+        assert!(!settings.vsync);
+        assert_eq!(settings.frame_limit, None);
+
+        let second = benchmark.start(
+            &mut navigation,
+            &mut settings,
+            false,
+            true,
+            true,
+            #[cfg(debug_assertions)]
+            now,
+        );
+        assert_eq!(second, Err(StartError::AlreadyRunning));
+
+        let saved = benchmark.cancel().unwrap();
+        assert!(!benchmark.is_running());
+        assert_eq!(benchmark.status(), BenchmarkStatus::Canceled);
+        assert_eq!(saved.navigation, original_nav);
+        assert_eq!(saved.settings, original_settings);
+        assert!(saved.recording);
+    }
+
+    #[test]
+    fn failure_and_shader_timeout_restore_saved_state() {
+        let mut benchmark = Benchmark::default();
+        let mut navigation = moving_navigation();
+        let mut settings = custom_settings();
+        let original_nav = navigation.clone();
+        let original_settings = settings;
+        #[cfg(debug_assertions)]
+        let start = Instant::now();
+
+        benchmark
+            .start(
+                &mut navigation,
+                &mut settings,
+                false,
+                true,
+                true,
+                #[cfg(debug_assertions)]
+                start,
+            )
+            .unwrap();
+        #[cfg(debug_assertions)]
+        {
+            assert!(
+                benchmark
+                    .check_timeout(start + SHADER_CHECK_LIMIT - Duration::from_millis(1))
+                    .is_none()
+            );
+            let saved = benchmark.check_timeout(start + SHADER_CHECK_LIMIT).unwrap();
+            assert_eq!(saved.navigation, original_nav);
+            assert_eq!(saved.settings, original_settings);
+            assert!(!saved.recording);
+            assert!(matches!(benchmark.status(), BenchmarkStatus::Failed { .. }));
+            navigation = saved.navigation;
+            settings = saved.settings;
+
+            benchmark.start(&mut navigation, &mut settings, true, true, true, start).unwrap();
+            assert!(benchmark.shader_check_done(Ok(())).is_none());
+        }
+        let saved = benchmark.fail("device lost".to_owned()).unwrap();
+        assert_eq!(saved.navigation, original_nav);
+        assert_eq!(saved.settings, original_settings);
+        assert!(
+            matches!(benchmark.status(), BenchmarkStatus::Failed { error } if error == "device lost")
+        );
+    }
+
+    #[test]
+    fn full_run_collects_gpu_results_and_finishes_with_report() {
+        let mut benchmark = Benchmark::default();
+        let mut navigation = moving_navigation();
+        let mut settings = custom_settings();
+        let original_nav = navigation.clone();
+        let original_settings = settings;
+        let fov_y = settings.fov_y();
+        let ctx = context();
+
+        benchmark
+            .start(
+                &mut navigation,
+                &mut settings,
+                false,
+                true,
+                true,
+                #[cfg(debug_assertions)]
+                Instant::now(),
+            )
+            .unwrap();
+        #[cfg(debug_assertions)]
+        assert!(benchmark.shader_check_done(Ok(())).is_none());
+
+        let mut frame = FrameId::FIRST;
+        for step in 0..WARMUP_FRAMES {
+            let camera = benchmark.begin_frame(frame, fov_y).unwrap();
+            assert_eq!(camera, camera_at(0, MEASURED_FRAMES, fov_y));
+            let action = benchmark.frame_presented(frame, None, &ctx);
+            if step + 1 == WARMUP_FRAMES {
+                assert!(matches!(action, FrameAction::StartRecording));
+            } else {
+                assert!(matches!(action, FrameAction::None));
+            }
+            frame = frame.next();
+        }
+
+        let mut last_measured = frame;
+        for step in 0..MEASURED_FRAMES {
+            let camera = benchmark.begin_frame(frame, fov_y).unwrap();
+            assert_eq!(camera, camera_at(step, MEASURED_FRAMES, fov_y));
+            let gpu = if step + 1 == MEASURED_FRAMES { GpuFrame::Pending } else { measured_gpu() };
+            let action = benchmark.frame_presented(frame, Some(record(frame, gpu)), &ctx);
+            if step + 1 == MEASURED_FRAMES {
+                assert!(matches!(action, FrameAction::StopRecording));
+                last_measured = frame;
+            } else {
+                assert!(matches!(action, FrameAction::None));
+            }
+            frame = frame.next();
+        }
+
+        assert!(benchmark.begin_frame(frame, fov_y).is_some());
+        benchmark.apply_gpu_results(&[(last_measured.into(), measured_gpu())]);
+        let FrameAction::Finished(saved) = benchmark.frame_presented(frame, None, &ctx) else {
+            panic!("expected benchmark to finish once pending GPU timestamp arrived");
+        };
+        assert_eq!(saved.navigation, original_nav);
+        assert_eq!(saved.settings, original_settings);
+        assert!(!saved.recording);
+        let BenchmarkStatus::Finished(report) = benchmark.status() else {
+            panic!("expected finished report");
+        };
+        assert_eq!(report.frames, MEASURED_FRAMES as usize);
+        assert_eq!(report.gpu_missing, 0);
+        assert_eq!(report.resolution, [BENCHMARK_WIDTH, BENCHMARK_HEIGHT]);
+        assert_eq!(report.adapter, "Test GPU");
+        assert_eq!(report.present_mode, "Immediate");
+        assert_eq!(report.gpu_passes.len(), 1);
+        assert_eq!(report.gpu_passes[0].frames, MEASURED_FRAMES as usize);
+    }
+}

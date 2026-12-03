@@ -1,0 +1,32 @@
+[package]
+name = "radia"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+glam.workspace = true
+mcp.workspace = true
+png.workspace = true
+profiler.workspace = true
+render.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+world.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+egui-winit = { workspace = true, features = ["x11", "wayland"] }
+winit = { workspace = true, features = ["x11", "wayland"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
+
+[lints]
+workspace = true

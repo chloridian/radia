@@ -1,0 +1,1163 @@
+#[cfg(debug_assertions)]
+use std::mem;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use anyhow::Context;
+use glam::{Vec2, Vec3};
+use mcp::{
+    CameraChange, CameraState, Change, Pending, Read, Reply, Request, SavedView, State, ToolError,
+};
+use profiler::Profiler;
+use render::{
+    AdapterSummary, Begin, Camera, Capabilities, CloseOutcome, DeviceGeneration, Frame, FrameDone,
+    FrameId, FrameOutcome, FromRender, NotReady, Output, ProfilerWindowUpdate, Ready, RenderStart,
+    RenderThread, ResourcesSnapshot, SceneData, SendFailure, SurfaceReply, SurfaceSize, ThreadExit,
+    ToRender, WakeMain,
+};
+#[cfg(debug_assertions)]
+use render::{ShaderCheck, ShaderCheckError};
+use tracing::{debug, error, info, trace, warn};
+use winit::{
+    dpi::LogicalSize,
+    event::WindowEvent,
+    event_loop::ActiveEventLoop,
+    window::{Window, WindowId},
+};
+use world::{MAX_DISTANCE, World};
+
+#[cfg(debug_assertions)]
+use crate::benchmark::SHADER_CHECK_LIMIT;
+use crate::{
+    Launch,
+    benchmark::{Benchmark, FrameAction, ReportContext, SavedState, StartError},
+    captures::Captures,
+    frames::FrameClock,
+    input::{Command, Input},
+    logs::LogBuffer,
+    mcp_bridge::{self, McpBridge},
+    navigation::Navigation,
+    scene,
+    settings::{Settings, SettingsPatch},
+    test_scene,
+    ui::{EguiOverlay, FrameTarget, Panels, ProfilerWindow, Ui, UiFrame, show_panels},
+};
+
+const OFF_SCREEN_WIDTH: u32 = 1280;
+const OFF_SCREEN_HEIGHT: u32 = 720;
+const RENDER_CLOSE_LIMIT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy)]
+enum Idle {
+    RenderThread(Instant),
+    FrameLimit(Instant),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SceneState {
+    Pending,
+    Loading(FrameId),
+    Loaded,
+    Failed,
+}
+
+#[cfg(debug_assertions)]
+struct PendingStateCheck {
+    pending: Pending,
+    started: Instant,
+}
+
+pub struct Viewer {
+    window: Arc<Window>,
+    instance: wgpu::Instance,
+    render: RenderThread<EguiOverlay>,
+    frames: FrameClock,
+    headless: bool,
+    output: Output,
+    last_size: Option<SurfaceSize>,
+    shown: bool,
+    ui: Ui,
+    input: Input,
+    navigation: Navigation,
+    last_step: Option<Instant>,
+    settings: Settings,
+    profiler: Profiler,
+    profiler_window: ProfilerWindow,
+    profiler_error: Option<String>,
+    world: World,
+    scene_data: Arc<SceneData>,
+    scene_state: SceneState,
+    needs_device_frame: bool,
+    draw_error: Option<String>,
+    idle: Idle,
+    mcp: McpBridge,
+    captures: Captures,
+    logs: Arc<LogBuffer>,
+    adapter: Option<AdapterSummary>,
+    present_mode: Option<wgpu::PresentMode>,
+    capabilities: Option<Capabilities>,
+    device_generation: Option<DeviceGeneration>,
+    device_recovering: bool,
+    pending_device_loss: Option<(DeviceGeneration, Pending)>,
+    #[cfg(debug_assertions)]
+    pending_state_checks: Vec<PendingStateCheck>,
+    #[cfg(debug_assertions)]
+    shader_check_in_flight: bool,
+    benchmark: Benchmark,
+    last_frame: Option<u64>,
+    last_resources: Option<ResourcesSnapshot>,
+}
+
+impl Viewer {
+    pub fn start(
+        event_loop: &ActiveEventLoop,
+        wake: WakeMain,
+        logs: Arc<LogBuffer>,
+        launch: Launch,
+    ) -> anyhow::Result<Self> {
+        let attributes = Window::default_attributes()
+            .with_title("Radia")
+            .with_visible(false)
+            .with_inner_size(LogicalSize::new(1600.0, 900.0));
+        let window = Arc::new(event_loop.create_window(attributes).context("creating the window")?);
+        let instance = render::create_instance(Box::new(event_loop.owned_display_handle()));
+        let surface =
+            instance.create_surface(Arc::clone(&window)).context("creating the window surface")?;
+        let test_scene = test_scene::build().context("building the test scene")?;
+        let scene =
+            scene::scene_data(&test_scene.world, test_scene.assets, Some(test_scene.ground));
+        let render = RenderThread::spawn(
+            RenderStart { instance: instance.clone(), surface },
+            EguiOverlay::default(),
+            EguiOverlay::default(),
+            Arc::clone(&wake),
+        )
+        .context("starting the render thread")?;
+        let captures = Captures::start(Arc::clone(&wake));
+        let mcp = McpBridge::start(wake, launch.mcp);
+        Ok(Self {
+            ui: Ui::new(&window),
+            window,
+            instance,
+            render,
+            frames: FrameClock::new(),
+            headless: launch.headless,
+            output: Output::Window,
+            last_size: None,
+            shown: false,
+            input: Input::default(),
+            navigation: test_scene::overview(),
+            last_step: None,
+            settings: Settings::default(),
+            profiler: Profiler::default(),
+            profiler_window: ProfilerWindow::default(),
+            profiler_error: None,
+            world: test_scene.world,
+            scene_data: Arc::new(scene),
+            scene_state: SceneState::Pending,
+            needs_device_frame: false,
+            draw_error: None,
+            idle: Idle::FrameLimit(Instant::now()),
+            mcp,
+            captures,
+            logs,
+            adapter: None,
+            present_mode: None,
+            capabilities: None,
+            device_generation: None,
+            device_recovering: false,
+            pending_device_loss: None,
+            #[cfg(debug_assertions)]
+            pending_state_checks: Vec::new(),
+            #[cfg(debug_assertions)]
+            shader_check_in_flight: false,
+            benchmark: Benchmark::default(),
+            last_frame: None,
+            last_resources: None,
+        })
+    }
+
+    pub fn close(mut self, limit: Duration) -> (CloseOutcome, Arc<Window>) {
+        let deadline = Instant::now() + limit;
+        if let Some((_, pending)) = self.pending_device_loss.take() {
+            pending.reply(Err(ToolError::Closed));
+        }
+        #[cfg(debug_assertions)]
+        self.fail_state_checks(ToolError::Closed);
+        self.captures.cancel_pending();
+        self.mcp.close();
+        let render_limit =
+            deadline.saturating_duration_since(Instant::now()).min(RENDER_CLOSE_LIMIT);
+        let render_outcome = self.render.close(render_limit);
+        self.profiler_window.clear_retiring();
+        let capture_limit = deadline.saturating_duration_since(Instant::now());
+        let capture_outcome = self.captures.close(capture_limit);
+        let outcome = if render_outcome == CloseOutcome::TimedOut
+            || capture_outcome == CloseOutcome::TimedOut
+        {
+            CloseOutcome::TimedOut
+        } else {
+            CloseOutcome::Stopped
+        };
+        (outcome, self.window)
+    }
+
+    pub fn wake_at(&self) -> Option<Instant> {
+        let frame = self.target().and_then(|(output, _)| {
+            if output == Output::OffScreen && !self.needs_off_screen_frame() {
+                None
+            } else {
+                self.frames.wake_at()
+            }
+        });
+        #[cfg(debug_assertions)]
+        let deadlines = [
+            frame,
+            self.benchmark.deadline(),
+            self.captures.deadline(),
+            self.pending_state_checks
+                .iter()
+                .map(|waiter| waiter.started + SHADER_CHECK_LIMIT)
+                .min(),
+        ];
+        #[cfg(not(debug_assertions))]
+        let deadlines = [frame];
+        deadlines.into_iter().flatten().min()
+    }
+
+    pub fn quit_requested(&self) -> bool {
+        self.mcp.quit_requested()
+    }
+
+    pub fn is_main(&self, id: WindowId) -> bool {
+        self.window.id() == id
+    }
+
+    pub fn window_event(&mut self, id: WindowId, event: &WindowEvent) {
+        if self.profiler_window.owns(id) {
+            if !self.benchmark.is_running() && self.profiler_window.window_event(event) {
+                self.show_profiler(false);
+            }
+            return;
+        }
+        if !self.is_main(id) {
+            return;
+        }
+        let command = self.input.window_event(
+            &self.window,
+            &mut self.ui,
+            &mut self.navigation,
+            event,
+            self.benchmark.is_running(),
+        );
+        match command {
+            Some(Command::TogglePanels) => {
+                let panels = Some(!self.settings.panels);
+                self.change(&SettingsPatch { panels, ..SettingsPatch::default() });
+            }
+            Some(Command::ToggleProfiler) => self.show_profiler(!self.settings.profiler_window),
+            Some(Command::CancelBenchmark) => {
+                if let Some(saved) = self.benchmark.cancel() {
+                    self.restore_benchmark(saved);
+                }
+            }
+            None => {}
+        }
+    }
+
+    pub fn mouse_motion(&mut self, (x, y): (f64, f64)) {
+        if self.benchmark.is_running() {
+            return;
+        }
+        let height = self.window.inner_size().height as f32;
+        let delta = Vec2::new(x as f32, y as f32);
+        self.navigation.mouse_motion(delta, height, self.settings.fov_y());
+    }
+
+    pub fn begin(&mut self, event_loop: &ActiveEventLoop, now: Instant) -> Result<(), String> {
+        #[cfg(debug_assertions)]
+        self.check_shader_check_timeouts(now);
+        let target = self.target();
+        if self.benchmark.is_running()
+            && !matches!(target, Some((Output::Window, _)))
+            && let Some(saved) =
+                self.benchmark.fail("the window was hidden or minimized".to_owned())
+        {
+            self.restore_benchmark(saved);
+        }
+        let wanted = self.settings.profiler_window && !self.headless;
+        if let Err(error) = self.profiler_window.sync(event_loop, &self.instance, wanted) {
+            warn!("{error}");
+            self.show_profiler(false);
+            self.profiler_error = Some(error.to_string());
+        }
+        let Some((output, size)) = target else {
+            return Ok(());
+        };
+        match output {
+            Output::Window => self.last_size = Some(size),
+            Output::OffScreen => {
+                self.captures.check_window_hidden(self.frames.next_frame().get());
+                if !self.needs_off_screen_frame() {
+                    return Ok(());
+                }
+            }
+        }
+        let Some((frame, generation)) = self.frames.begin(now) else {
+            return Ok(());
+        };
+        self.output = output;
+        self.waited(Instant::now());
+        let vsync = self.settings.vsync;
+        let sent = self.send(ToRender::Begin(Begin { frame, generation, size, vsync, output }));
+        self.idle();
+        sent
+    }
+
+    pub fn pump(&mut self, now: Instant) -> Result<(), String> {
+        #[cfg(debug_assertions)]
+        self.check_shader_check_timeouts(now);
+        while let Some(message) = self.render.receive() {
+            match message {
+                FromRender::DeviceReady { generation, adapter, capabilities } => {
+                    info!(
+                        generation = generation.get(),
+                        adapter = %adapter.name,
+                        backend = ?adapter.backend,
+                        driver = %adapter.driver,
+                        present_modes = ?adapter.present_modes,
+                        wireframe = capabilities.wireframe,
+                        timestamps = capabilities.timestamps,
+                        "GPU ready"
+                    );
+                    let recovered = self.device_generation.is_some();
+                    self.adapter = Some(adapter);
+                    self.present_mode = None;
+                    self.device_generation = Some(generation);
+                    self.device_recovering = false;
+                    self.capabilities = Some(capabilities);
+                    self.frames.device_ready(generation);
+                    self.needs_device_frame = true;
+                    if self.scene_state == SceneState::Loaded {
+                        self.scene_state = SceneState::Pending;
+                    }
+                    if let Some((lost_generation, pending)) = self.pending_device_loss.take() {
+                        pending.reply(Ok(Reply::DeviceLossSimulated(lost_generation.get())));
+                    }
+                    if recovered
+                        && self.settings.profiler_window
+                        && !self.headless
+                        && let Err(error) = self.profiler_window.device_ready(&self.instance)
+                    {
+                        warn!("{error}");
+                        self.show_profiler(false);
+                        self.profiler_error = Some(error.to_string());
+                    }
+                }
+                FromRender::DeviceRecovering { generation, reason } => {
+                    warn!(
+                        generation = generation.get(),
+                        %reason,
+                        "the GPU device was lost, recovering"
+                    );
+                    self.present_mode = None;
+                    self.device_recovering = true;
+                    self.frames.device_lost();
+                    self.captures.device_lost();
+                    #[cfg(debug_assertions)]
+                    {
+                        self.shader_check_in_flight = false;
+                        self.fail_state_checks(ToolError::DeviceLost(
+                            "the GPU device was lost".to_owned(),
+                        ));
+                    }
+                    if let Some(saved) = self.benchmark.fail("the GPU device was lost".to_owned()) {
+                        self.restore_benchmark(saved);
+                    }
+                    if matches!(self.scene_state, SceneState::Loading(_)) {
+                        error!("the GPU device was lost while loading the scene");
+                        self.scene_state = SceneState::Failed;
+                    }
+                    if let Some((_, pending)) = self.pending_device_loss.take() {
+                        pending.reply(Ok(Reply::DeviceLossSimulated(generation.get())));
+                    }
+                }
+                FromRender::Ready(ready) => self.ready(&ready, now)?,
+                FromRender::FrameDone(done) => {
+                    self.waited(Instant::now());
+                    self.frame_done(*done, now);
+                    self.idle();
+                }
+                FromRender::CaptureDone(result) => self.captures.gpu_done(result),
+                FromRender::SurfaceRequest(request) => {
+                    let surface = self
+                        .instance
+                        .create_surface(Arc::clone(&self.window))
+                        .map_err(|error| error.to_string());
+                    self.send(ToRender::Surface(SurfaceReply { request, surface }))?;
+                }
+                #[cfg(debug_assertions)]
+                FromRender::ShaderCheck(check) => self.shader_check_done(check),
+                FromRender::DeviceLost { generation, reason } => {
+                    self.present_mode = None;
+                    self.device_recovering = false;
+                    self.frames.device_lost();
+                    self.captures.device_lost();
+                    #[cfg(debug_assertions)]
+                    {
+                        self.shader_check_in_flight = false;
+                        self.fail_state_checks(ToolError::DeviceLost(reason.clone()));
+                    }
+                    if let Some(saved) = self.benchmark.fail("the GPU device was lost".to_owned()) {
+                        self.restore_benchmark(saved);
+                    }
+                    if let Some((_, pending)) = self.pending_device_loss.take() {
+                        pending.reply(Err(ToolError::DeviceLost(reason.clone())));
+                    }
+                    return Err(format!(
+                        "the GPU device was lost (generation {}): {reason}",
+                        generation.get()
+                    ));
+                }
+            }
+        }
+        self.captures.poll();
+        if self.pending_device_loss.as_ref().is_some_and(|(_, pending)| pending.is_abandoned()) {
+            self.pending_device_loss = None;
+        }
+        {
+            profiler::scope!("EditorLoop");
+            let target = self.target();
+            let window_visible = matches!(target, Some((Output::Window, _)));
+            let off_screen = target.is_some_and(|(output, _)| output == Output::OffScreen);
+            let next_frame = self.frames.next_frame().get();
+            let benchmark_running = self.benchmark.is_running();
+            let mut handler = McpHandler {
+                world: &self.world,
+                profiler: &mut self.profiler,
+                logs: &self.logs,
+                resources: self.last_resources.as_ref(),
+                captures: &mut self.captures,
+                render: &self.render,
+                navigation: &mut self.navigation,
+                settings: &mut self.settings,
+                frames: &mut self.frames,
+                last_step: &mut self.last_step,
+                benchmark: &mut self.benchmark,
+                capabilities: self.capabilities,
+                draw_error: self.draw_error.as_deref(),
+                last_frame: self.last_frame,
+                device_generation: self.device_generation,
+                device_recovering: self.device_recovering,
+                pending_device_loss: &mut self.pending_device_loss,
+                #[cfg(debug_assertions)]
+                pending_state_checks: &mut self.pending_state_checks,
+                #[cfg(debug_assertions)]
+                shader_check_in_flight: &mut self.shader_check_in_flight,
+                window_visible,
+                off_screen,
+                next_frame,
+                #[cfg(debug_assertions)]
+                now,
+            };
+            self.mcp.answer(benchmark_running, |pending| handler.handle(pending));
+        }
+        match self.render.exited() {
+            None => Ok(()),
+            Some(ThreadExit::Finished) => Err("the render thread stopped".to_owned()),
+            Some(ThreadExit::Failed(message)) => Err(message),
+            Some(ThreadExit::Panicked) => Err("the render thread panicked".to_owned()),
+        }
+    }
+
+    fn ready(&mut self, ready: &Ready, now: Instant) -> Result<(), String> {
+        if !self.frames.ready(ready, now) {
+            return Err(format!("frame {} was ready, but wasn't requested", ready.frame.get()));
+        }
+        self.waited(Instant::now());
+        let size = self.target().filter(|&(output, _)| output == self.output).map(|(_, size)| size);
+        let (Ok(()), Some(size)) = (ready.result, size) else {
+            if let Err(reason) = ready.result {
+                debug!(frame = ready.frame.get(), ?reason, "frame not ready");
+                self.show();
+            }
+            drop(profiler::end_frame());
+            let sent =
+                self.send(ToRender::Skip { frame: ready.frame, generation: ready.generation });
+            self.idle();
+            return sent;
+        };
+        let camera = {
+            profiler::scope!("ViewerLoop");
+            if let Some(camera) = self.benchmark.begin_frame(ready.frame, self.settings.fov_y()) {
+                camera
+            } else {
+                self.apply_mcp_changes(ready.frame);
+                self.step_camera(now)
+            }
+        };
+        let (overlay, profiler_window) = {
+            profiler::scope!("EditorLoop");
+            let overlay = self.run_ui(size);
+            (overlay, self.update_profiler(ready.frame, now))
+        };
+        let capture = if self.benchmark.is_running() {
+            None
+        } else {
+            self.captures.take_gpu_request(ready.frame)
+        };
+        let scene = if self.scene_state == SceneState::Pending {
+            self.scene_state = SceneState::Loading(ready.frame);
+            Some(Arc::clone(&self.scene_data))
+        } else {
+            None
+        };
+        self.needs_device_frame = false;
+        let frame = Frame {
+            frame: ready.frame,
+            generation: ready.generation,
+            size,
+            vsync: self.settings.vsync,
+            camera,
+            settings: self.settings.render,
+            scene,
+            overlay,
+            profiler_window,
+            capture,
+        };
+        self.profiler.sent(ready.frame.into(), profiler::end_frame(), now);
+        let sent = self.send(ToRender::Frame(frame));
+        self.idle();
+        sent
+    }
+
+    fn run_ui(&mut self, size: SurfaceSize) -> UiFrame {
+        let panels = Panels {
+            settings: &self.settings,
+            speed: self.navigation.speed(),
+            position: self.navigation.position(),
+            draw_error: self.draw_error.as_deref(),
+            world: &self.world,
+            profiler: &self.profiler,
+            profiler_error: self.profiler_error.as_deref(),
+            mcp_error: self.mcp.error(),
+            mcp_address: self.mcp.address(),
+        };
+        let mut edited = None;
+        let show = self.settings.panels;
+        let overlay = self.ui.run(&self.window, size, |ui| {
+            if show {
+                edited = Some(show_panels(ui, &panels));
+            }
+        });
+        if let Some(edited) = edited {
+            if edited.profiler_window && !self.settings.profiler_window {
+                self.profiler_error = None;
+            }
+            self.change(&self.settings.patch_to(&edited));
+        }
+        overlay
+    }
+
+    fn idle(&mut self) {
+        let now = Instant::now();
+        self.idle =
+            if self.frames.is_waiting() { Idle::RenderThread(now) } else { Idle::FrameLimit(now) };
+    }
+
+    fn waited(&self, until: Instant) {
+        match self.idle {
+            Idle::RenderThread(since) => profiler::span!("WaitForRenderThread", since, until),
+            Idle::FrameLimit(since) => profiler::span!("WaitForFrameLimit", since, until),
+        }
+    }
+
+    fn frame_done(&mut self, done: FrameDone, now: Instant) {
+        trace!(frame = done.frame.get(), outcome = ?done.outcome, "frame done");
+        match done.scene {
+            Some(Ok(())) => {
+                info!(frame = done.frame.get(), "scene loaded");
+                if self.scene_state == SceneState::Loading(done.frame) {
+                    self.scene_state = SceneState::Loaded;
+                }
+            }
+            Some(Err(error)) => {
+                error!(frame = done.frame.get(), "the scene failed to load: {error}");
+                self.scene_state = SceneState::Failed;
+            }
+            None => {}
+        }
+        self.ui.overlay_done(done.overlay);
+        let device_lost = done.outcome == FrameOutcome::NotShown(NotReady::DeviceLost);
+        if let Some(error) = self.profiler_window.done(done.frame, done.profiler_window)
+            && !device_lost
+        {
+            warn!("{error}");
+            self.show_profiler(false);
+            self.profiler_error = Some(error.to_string());
+        }
+        if !device_lost {
+            self.draw_error = done.draw_error;
+            if done.present_mode.is_some() {
+                self.present_mode = done.present_mode;
+            }
+            if let Some(resources) = done.resources {
+                self.last_resources = Some(resources);
+            }
+        }
+        let presented = match done.outcome {
+            FrameOutcome::Presented(at) => {
+                self.show();
+                self.last_frame = Some(done.frame.get());
+                Some(at)
+            }
+            FrameOutcome::OffScreen => {
+                self.last_frame = Some(done.frame.get());
+                None
+            }
+            FrameOutcome::NotShown(_) => None,
+        };
+        let gpu_results =
+            self.benchmark.needs_gpu_results().then(|| done.profile.gpu_results.clone());
+        self.profiler.frame_done(done.frame.into(), presented, done.profile, now);
+        if self.benchmark.is_running() {
+            if let Some(results) = gpu_results.as_deref() {
+                self.benchmark.apply_gpu_results(results);
+            }
+            if device_lost {
+                if let Some(saved) = self.benchmark.fail("the GPU device was lost".to_owned()) {
+                    self.restore_benchmark(saved);
+                }
+            } else if done.outcome == FrameOutcome::OffScreen {
+                if let Some(saved) =
+                    self.benchmark.fail("the window was hidden or minimized".to_owned())
+                {
+                    self.restore_benchmark(saved);
+                }
+            } else if matches!(done.outcome, FrameOutcome::Presented(_)) {
+                let record = self
+                    .profiler
+                    .history()
+                    .records()
+                    .back()
+                    .filter(|record| record.rendered == done.frame.into())
+                    .cloned();
+                let context = self.report_context();
+                match self.benchmark.frame_presented(done.frame, record, &context) {
+                    FrameAction::None => {}
+                    FrameAction::StartRecording => self.profiler.set_recording(true),
+                    FrameAction::StopRecording => self.profiler.set_recording(false),
+                    FrameAction::Finished(saved) => self.restore_benchmark(saved),
+                }
+            }
+        }
+    }
+
+    fn apply_mcp_changes(&mut self, frame: FrameId) {
+        let (navigation, settings) = (&mut self.navigation, &mut self.settings);
+        self.mcp.apply_changes(frame.get(), |change| match change {
+            Change::Camera(camera) => move_camera(navigation, *camera),
+            Change::Settings(change) => {
+                let patch = mcp_bridge::settings_patch(settings, change)?;
+                settings.apply(&patch).map_err(|error| error.to_string())
+            }
+            Change::ResetSettings => {
+                *settings = Settings::default();
+                Ok(())
+            }
+        });
+        self.frames.limit(self.settings.frame_limit);
+    }
+
+    fn change(&mut self, patch: &SettingsPatch) {
+        match self.settings.apply(patch) {
+            Ok(()) => self.frames.limit(self.settings.frame_limit),
+            Err(error) => warn!("the settings weren't changed: {error}"),
+        }
+    }
+
+    fn show_profiler(&mut self, open: bool) {
+        if open {
+            self.profiler_error = None;
+        }
+        self.change(&SettingsPatch { profiler_window: Some(open), ..SettingsPatch::default() });
+    }
+
+    fn update_profiler(&mut self, frame: FrameId, now: Instant) -> ProfilerWindowUpdate<UiFrame> {
+        let target = self.frame_target();
+        let update = self.profiler_window.update(frame, now, &mut self.profiler, target);
+        if self.profiler_window.take_close_request() {
+            self.show_profiler(false);
+        }
+        update
+    }
+
+    fn frame_target(&self) -> FrameTarget {
+        let frame_limit = self
+            .settings
+            .frame_limit
+            .map(|fps| Duration::from_secs_f64(1.0 / f64::from(fps.max(1))));
+        let vsync = self
+            .settings
+            .vsync
+            .then(|| {
+                self.window.current_monitor().and_then(|monitor| monitor.refresh_rate_millihertz())
+            })
+            .flatten()
+            .filter(|&millihertz| millihertz > 0)
+            .map(|millihertz| Duration::from_secs_f64(1000.0 / f64::from(millihertz)));
+        FrameTarget { frame_limit, vsync }
+    }
+
+    fn step_camera(&mut self, now: Instant) -> Camera {
+        let elapsed =
+            self.last_step.map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+        self.last_step = Some(now);
+        self.navigation.advance(elapsed);
+        self.navigation.camera(self.settings.fov_y())
+    }
+
+    fn target(&self) -> Option<(Output, SurfaceSize)> {
+        if self.headless || (self.shown && self.window.is_minimized() == Some(true)) {
+            let size =
+                self.last_size.or_else(|| SurfaceSize::new(OFF_SCREEN_WIDTH, OFF_SCREEN_HEIGHT))?;
+            return Some((Output::OffScreen, size));
+        }
+        let size = self.window.inner_size();
+        SurfaceSize::new(size.width, size.height).map(|size| (Output::Window, size))
+    }
+
+    fn needs_off_screen_frame(&self) -> bool {
+        self.mcp.has_changes()
+            || self.scene_state == SceneState::Pending
+            || self.needs_device_frame
+            || self.captures.needs_frame()
+    }
+
+    fn show(&mut self) {
+        if !self.shown && !self.headless {
+            self.shown = true;
+            self.window.set_visible(true);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn check_shader_check_timeouts(&mut self, now: Instant) {
+        if let Some(saved) = self.benchmark.check_timeout(now) {
+            self.restore_benchmark(saved);
+        }
+        self.captures.check_timeout(now);
+        let mut remaining = Vec::with_capacity(self.pending_state_checks.len());
+        for waiter in self.pending_state_checks.drain(..) {
+            if waiter.pending.is_abandoned() {
+                continue;
+            }
+            if now.saturating_duration_since(waiter.started) >= SHADER_CHECK_LIMIT {
+                waiter.pending.reply(Err(ToolError::TimedOut));
+            } else {
+                remaining.push(waiter);
+            }
+        }
+        self.pending_state_checks = remaining;
+    }
+
+    #[cfg(debug_assertions)]
+    fn shader_check_done(&mut self, check: ShaderCheck) {
+        self.shader_check_in_flight = false;
+        if !matches!(check.result, Err(ShaderCheckError::DeviceLost(_))) {
+            self.draw_error = check.draw_error;
+        }
+        let benchmark_result = match &check.result {
+            Ok(()) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        };
+        if let Some(saved) = self.benchmark.shader_check_done(benchmark_result) {
+            self.restore_benchmark(saved);
+        }
+        self.captures.shader_check_done(&check.result);
+        let waiters = mem::take(&mut self.pending_state_checks);
+        if waiters.is_empty() {
+            return;
+        }
+        let reply = match &check.result {
+            Ok(()) | Err(ShaderCheckError::Shader(_)) => Ok(build_state(StateInputs {
+                benchmark: &self.benchmark,
+                navigation: &self.navigation,
+                settings: &self.settings,
+                profiler: &self.profiler,
+                capabilities: self.capabilities,
+                draw_error: self.draw_error.as_deref(),
+                last_frame: self.last_frame,
+                device_generation: self.device_generation,
+                device_recovering: self.device_recovering,
+            })),
+            Err(ShaderCheckError::DeviceLost(reason)) => Err(ToolError::DeviceLost(reason.clone())),
+            Err(ShaderCheckError::Unavailable(reason)) => {
+                Err(ToolError::ShaderError(reason.clone()))
+            }
+        };
+        for waiter in waiters {
+            if waiter.pending.is_abandoned() {
+                continue;
+            }
+            match &reply {
+                Ok(state) => waiter.pending.reply(Ok(Reply::State(Box::new(state.clone())))),
+                Err(error) => waiter.pending.reply(Err(error.clone())),
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn fail_state_checks(&mut self, error: ToolError) {
+        for waiter in self.pending_state_checks.drain(..) {
+            if !waiter.pending.is_abandoned() {
+                waiter.pending.reply(Err(error.clone()));
+            }
+        }
+    }
+
+    fn restore_benchmark(&mut self, saved: SavedState) {
+        restore_benchmark_state(
+            saved,
+            &mut self.navigation,
+            &mut self.settings,
+            &mut self.last_step,
+            &mut self.frames,
+            &mut self.profiler,
+            &self.render,
+        );
+    }
+
+    fn report_context(&self) -> ReportContext {
+        let (adapter, backend, driver) = match &self.adapter {
+            Some(adapter) => {
+                (adapter.name.clone(), format!("{:?}", adapter.backend), adapter.driver.clone())
+            }
+            None => ("unknown".to_owned(), "unknown".to_owned(), String::new()),
+        };
+        let present_mode =
+            self.present_mode.map_or_else(|| "unknown".to_owned(), |mode| format!("{mode:?}"));
+        ReportContext { adapter, backend, driver, present_mode }
+    }
+
+    fn send(&self, message: ToRender<EguiOverlay>) -> Result<(), String> {
+        self.render.send(message).map_err(|failure| match failure {
+            SendFailure::Full => "the queue to the render thread is full".to_owned(),
+            SendFailure::Stopped => "the render thread stopped".to_owned(),
+        })
+    }
+}
+
+struct McpHandler<'v> {
+    world: &'v World,
+    profiler: &'v mut Profiler,
+    logs: &'v LogBuffer,
+    resources: Option<&'v ResourcesSnapshot>,
+    captures: &'v mut Captures,
+    render: &'v RenderThread<EguiOverlay>,
+    navigation: &'v mut Navigation,
+    settings: &'v mut Settings,
+    frames: &'v mut FrameClock,
+    last_step: &'v mut Option<Instant>,
+    benchmark: &'v mut Benchmark,
+    capabilities: Option<Capabilities>,
+    draw_error: Option<&'v str>,
+    last_frame: Option<u64>,
+    device_generation: Option<DeviceGeneration>,
+    device_recovering: bool,
+    pending_device_loss: &'v mut Option<(DeviceGeneration, Pending)>,
+    #[cfg(debug_assertions)]
+    pending_state_checks: &'v mut Vec<PendingStateCheck>,
+    #[cfg(debug_assertions)]
+    shader_check_in_flight: &'v mut bool,
+    window_visible: bool,
+    off_screen: bool,
+    next_frame: u64,
+    #[cfg(debug_assertions)]
+    now: Instant,
+}
+
+impl McpHandler<'_> {
+    fn handle(&mut self, pending: Pending) -> bool {
+        match pending.request() {
+            &Request::Read(Read::State { check_shaders }) => self.get_state(pending, check_shaders),
+            &Request::Read(Read::Objects(page)) => {
+                pending.reply(Ok(Reply::Objects(mcp_bridge::objects(self.world, page))));
+            }
+            Request::Read(Read::Resources) => {
+                pending.reply(Ok(Reply::Resources(Box::new(mcp_bridge::resources(
+                    self.last_frame,
+                    self.resources,
+                )))));
+            }
+            &Request::Read(Read::Logs(query)) => {
+                pending.reply(Ok(Reply::Logs(self.logs.query(query))));
+            }
+            &Request::Read(Read::Profile(query)) => {
+                pending
+                    .reply(Ok(Reply::Profile(Box::new(mcp_bridge::profile(self.profiler, query)))));
+            }
+            Request::Capture(_) if self.benchmark.is_running() => {
+                pending.reply(Err(ToolError::BenchmarkRunning));
+            }
+            Request::Capture(_) | Request::ReadPixels(_) | Request::CompareCaptures(_) => {
+                #[cfg(debug_assertions)]
+                let device_ready = self.device_generation.is_some() && !self.device_recovering;
+                let needs_shader_check = self.captures.handle(
+                    pending,
+                    self.off_screen,
+                    self.next_frame,
+                    #[cfg(debug_assertions)]
+                    device_ready,
+                    #[cfg(debug_assertions)]
+                    self.now,
+                );
+                #[cfg(debug_assertions)]
+                if needs_shader_check && let Err(error) = self.request_shader_check() {
+                    self.captures.cancel_shader_check(error);
+                }
+                #[cfg(not(debug_assertions))]
+                let _ = needs_shader_check;
+            }
+            Request::SetRecording(_) if self.benchmark.is_running() => {
+                pending.reply(Err(ToolError::BenchmarkRunning));
+            }
+            &Request::SetRecording(recording) => {
+                self.profiler.set_recording(recording);
+                pending.reply(Ok(Reply::Recording(self.profiler.recording())));
+            }
+            Request::StartBenchmark => self.start_benchmark(pending),
+            Request::GetBenchmark => {
+                pending.reply(Ok(Reply::Benchmark(Box::new(self.benchmark.status()))));
+            }
+            Request::CancelBenchmark => {
+                if let Some(saved) = self.benchmark.cancel() {
+                    self.restore_benchmark(saved);
+                }
+                pending.reply(Ok(Reply::Benchmark(Box::new(self.benchmark.status()))));
+            }
+            Request::SimulateDeviceLoss => self.simulate_device_loss(pending),
+            Request::GetChange(_) | Request::Change(..) | Request::Quit => {
+                pending.reply(Err(ToolError::InvalidArguments("unexpected request".to_owned())));
+            }
+        }
+        self.benchmark.is_running()
+    }
+
+    fn get_state(&mut self, pending: Pending, check_shaders: bool) {
+        #[cfg(debug_assertions)]
+        if check_shaders && !self.benchmark.is_running() {
+            if self.device_recovering {
+                pending
+                    .reply(Err(ToolError::DeviceLost("the GPU device is recovering".to_owned())));
+                return;
+            }
+            if self.device_generation.is_none() {
+                pending.reply(Err(ToolError::DeviceLost("no GPU device is ready".to_owned())));
+                return;
+            }
+            if let Err(error) = self.request_shader_check() {
+                pending.reply(Err(error));
+                return;
+            }
+            self.pending_state_checks.push(PendingStateCheck { pending, started: self.now });
+            return;
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = check_shaders;
+        pending.reply(Ok(Reply::State(Box::new(self.state()))));
+    }
+
+    fn start_benchmark(&mut self, pending: Pending) {
+        let device_ready = self.device_generation.is_some() && !self.device_recovering;
+        let result = self.benchmark.start(
+            self.navigation,
+            self.settings,
+            self.profiler.recording(),
+            self.window_visible,
+            device_ready,
+            #[cfg(debug_assertions)]
+            self.now,
+        );
+        match result {
+            Ok(()) => {
+                self.frames.limit(self.settings.frame_limit);
+                self.profiler.set_recording(false);
+                #[cfg(debug_assertions)]
+                {
+                    self.captures.cancel_shader_check(ToolError::BenchmarkRunning);
+                    if let Err(error) = self.start_benchmark_shader_check() {
+                        if let Some(saved) = self.benchmark.fail(error.to_string()) {
+                            self.restore_benchmark(saved);
+                        }
+                        pending.reply(Err(error));
+                        return;
+                    }
+                }
+                pending.reply(Ok(Reply::Benchmark(Box::new(self.benchmark.status()))));
+            }
+            Err(StartError::AlreadyRunning) => pending.reply(Err(ToolError::BenchmarkRunning)),
+            Err(StartError::WindowHidden) => pending.reply(Err(ToolError::WindowHidden(
+                "a benchmark can't run while the window is hidden or minimized".to_owned(),
+            ))),
+            Err(StartError::DeviceUnavailable) => {
+                pending.reply(Err(ToolError::DeviceLost("no GPU device is ready".to_owned())))
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn request_shader_check(&mut self) -> Result<(), ToolError> {
+        if *self.shader_check_in_flight {
+            return Ok(());
+        }
+        self.render.send(ToRender::CheckShaders).map_err(|failure| match failure {
+            SendFailure::Full => ToolError::Busy,
+            SendFailure::Stopped => ToolError::Closed,
+        })?;
+        *self.shader_check_in_flight = true;
+        Ok(())
+    }
+
+    #[cfg(debug_assertions)]
+    fn start_benchmark_shader_check(&mut self) -> Result<(), ToolError> {
+        let send = |message| {
+            self.render.send(message).map_err(|failure| match failure {
+                SendFailure::Full => ToolError::Busy,
+                SendFailure::Stopped => ToolError::Closed,
+            })
+        };
+        send(ToRender::SetShaderReloadPaused(true))?;
+        send(ToRender::CheckShaders)?;
+        *self.shader_check_in_flight = true;
+        Ok(())
+    }
+
+    fn restore_benchmark(&mut self, saved: SavedState) {
+        restore_benchmark_state(
+            saved,
+            self.navigation,
+            self.settings,
+            self.last_step,
+            self.frames,
+            self.profiler,
+            self.render,
+        );
+    }
+
+    fn simulate_device_loss(&mut self, pending: Pending) {
+        if self.device_recovering || self.pending_device_loss.is_some() {
+            pending.reply(Err(ToolError::DeviceLost(
+                "the GPU device is already recovering".to_owned(),
+            )));
+            return;
+        }
+        let Some(generation) = self.device_generation else {
+            pending.reply(Err(ToolError::DeviceLost("no GPU device is ready".to_owned())));
+            return;
+        };
+        match self.render.send(ToRender::SimulateDeviceLoss) {
+            Ok(()) => *self.pending_device_loss = Some((generation, pending)),
+            Err(SendFailure::Full) => pending.reply(Err(ToolError::Busy)),
+            Err(SendFailure::Stopped) => pending.reply(Err(ToolError::Closed)),
+        }
+    }
+
+    fn state(&self) -> State {
+        build_state(StateInputs {
+            benchmark: self.benchmark,
+            navigation: self.navigation,
+            settings: self.settings,
+            profiler: self.profiler,
+            capabilities: self.capabilities,
+            draw_error: self.draw_error,
+            last_frame: self.last_frame,
+            device_generation: self.device_generation,
+            device_recovering: self.device_recovering,
+        })
+    }
+}
+
+struct StateInputs<'a> {
+    benchmark: &'a Benchmark,
+    navigation: &'a Navigation,
+    settings: &'a Settings,
+    profiler: &'a Profiler,
+    capabilities: Option<Capabilities>,
+    draw_error: Option<&'a str>,
+    last_frame: Option<u64>,
+    device_generation: Option<DeviceGeneration>,
+    device_recovering: bool,
+}
+
+fn build_state(inputs: StateInputs<'_>) -> State {
+    let camera = inputs
+        .benchmark
+        .active_camera(inputs.settings.fov_y())
+        .unwrap_or_else(|| inputs.navigation.camera(inputs.settings.fov_y()));
+    let forward = camera.rotation * Vec3::NEG_Z;
+    State {
+        frame: inputs.last_frame,
+        build: if cfg!(debug_assertions) { "dev" } else { "release" },
+        camera: CameraState {
+            position: camera.position.to_array(),
+            forward: forward.to_array(),
+            fov_degrees: inputs.settings.fov_degrees,
+            speed: inputs.navigation.speed(),
+        },
+        saved_views: SavedView::ALL,
+        settings: mcp_bridge::settings_state(inputs.settings),
+        capabilities: inputs.capabilities.map(|capabilities| mcp::Capabilities {
+            wireframe: capabilities.wireframe,
+            timestamps: capabilities.timestamps,
+        }),
+        draw_error: inputs.draw_error.map(str::to_owned),
+        profiler_recording: inputs.profiler.recording(),
+        benchmark_running: inputs.benchmark.is_running(),
+        device_generation: inputs.device_generation.map(DeviceGeneration::get),
+        device_recovering: inputs.device_recovering,
+    }
+}
+
+fn restore_benchmark_state(
+    saved: SavedState,
+    navigation: &mut Navigation,
+    settings: &mut Settings,
+    last_step: &mut Option<Instant>,
+    frames: &mut FrameClock,
+    profiler: &mut Profiler,
+    render: &RenderThread<EguiOverlay>,
+) {
+    *navigation = saved.navigation;
+    *settings = saved.settings;
+    *last_step = None;
+    frames.limit(settings.frame_limit);
+    profiler.set_recording(saved.recording);
+    #[cfg(debug_assertions)]
+    if let Err(failure) = render.send(ToRender::SetShaderReloadPaused(false)) {
+        warn!(?failure, "resuming shader reload failed");
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = render;
+}
+
+fn move_camera(navigation: &mut Navigation, camera: CameraChange) -> Result<(), String> {
+    let (position, forward) = match camera {
+        CameraChange::View(view) => test_scene::view(view),
+        CameraChange::Look { position, forward } => {
+            (Vec3::from_array(position), Vec3::from_array(forward))
+        }
+    };
+    if !position.is_finite() || position.length() > MAX_DISTANCE {
+        return Err(format!(
+            "the position must be finite and within {MAX_DISTANCE} m of the origin"
+        ));
+    }
+    if !forward.is_finite() || forward.length_squared() == 0.0 {
+        return Err("the direction must be finite and nonzero".to_owned());
+    }
+    navigation.look(position, forward);
+    Ok(())
+}
