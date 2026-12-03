@@ -3,10 +3,10 @@ use std::{io, path::Path};
 use glam::Vec3;
 
 use super::{
-    AccessorProblem, Attribute, GltfError, Limit, MAX_INDICES, MAX_VERTICES, Mesh, Primitive,
-    PrimitiveProblem,
+    AccessorProblem, Attribute, GltfError, Limit, PrimitiveProblem,
     document::{self, Accessor, Document},
 };
+use crate::model::{MAX_INDICES, MAX_VERTICES, Mesh, Primitive};
 
 const MODE_TRIANGLES: u32 = 4;
 const UNSIGNED_BYTE: u32 = 5121;

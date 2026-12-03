@@ -5,10 +5,11 @@ use std::{
 };
 
 use super::{
-    GltfError, Limit, MAX_ACCESSORS, MAX_BUFFER_BYTES, MAX_JSON_BYTES, Model, accessors, buffers,
+    GltfError, Limit, MAX_ACCESSORS, MAX_BUFFER_BYTES, MAX_JSON_BYTES, accessors, buffers,
     document::{self, Document},
     nodes,
 };
+use crate::model::Model;
 
 const GLB_MAGIC: &[u8] = b"glTF";
 

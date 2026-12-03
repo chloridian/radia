@@ -9,9 +9,9 @@ use std::{
 use tracing::{debug, warn};
 
 use super::{
-    Cache, CacheError, EvictReport, LeBytes, ProductKey, ProductKind, TEMP_MARKER, io_error,
-    write_atomic,
+    Cache, CacheError, EvictReport, ProductKey, ProductKind, TEMP_MARKER, io_error, write_atomic,
 };
+use crate::le_bytes::LeBytes;
 
 const MAGIC: [u8; 8] = *b"RADIAPRD";
 const PRODUCT_FORMAT_VERSION: u32 = 1;

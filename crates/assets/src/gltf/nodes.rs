@@ -3,10 +3,10 @@ use std::{f32::consts::PI, path::Path};
 use glam::{Mat4, Quat, Vec3, Vec4};
 
 use super::{
-    Camera, CameraProblem, GltfError, Instance, Limit, MAX_DEPTH, MAX_DISTANCE, Mesh, NodeProblem,
-    SceneProblem,
+    CameraProblem, GltfError, Limit, MAX_DEPTH, MAX_DISTANCE, NodeProblem, SceneProblem,
     document::{Document, Node},
 };
+use crate::model::{Camera, Instance, Mesh};
 
 const MIN_LENGTH: f32 = 1e-6;
 const MAX_SHEAR: f32 = 1e-4;

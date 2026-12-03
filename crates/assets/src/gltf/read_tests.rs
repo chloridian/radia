@@ -9,10 +9,13 @@ use serde_json::{Value, json};
 
 use super::{
     AccessorProblem, Attribute, BufferProblem, CameraProblem, GltfError, Limit, MAX_DEPTH,
-    MAX_INDICES, MAX_JSON_BYTES, MAX_VERTICES, Mesh, Model, NodeProblem, Primitive,
-    PrimitiveProblem, SceneProblem, read_gltf,
+    MAX_JSON_BYTES, NodeProblem, PrimitiveProblem, SceneProblem, read_gltf,
 };
-use crate::{paths::PathRule, test_dir::TempDir};
+use crate::{
+    model::{MAX_INDICES, MAX_VERTICES, Mesh, Model, Primitive},
+    paths::PathRule,
+    test_dir::TempDir,
+};
 
 type Mutation = fn(&mut Value, &mut Vec<u8>);
 type ErrorCheck = fn(&GltfError) -> bool;

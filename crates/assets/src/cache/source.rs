@@ -5,7 +5,8 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-use super::{Cache, CacheError, ContentHash, LeBytes, io_error, write_atomic};
+use super::{Cache, CacheError, ContentHash, io_error, write_atomic};
+use crate::le_bytes::LeBytes;
 
 const STAMP_MAGIC: [u8; 8] = *b"RADIASRC";
 const STAMP_FORMAT_VERSION: u32 = 1;
