@@ -1,5 +1,4 @@
 mod library;
-mod paths;
 
 use std::{
     ffi::OsStr,
@@ -9,10 +8,10 @@ use std::{
 };
 
 pub use library::{Library, LibraryError, LibraryScene};
-pub use paths::PathRule;
-use paths::check_relative;
 use serde::Deserialize;
 use thiserror::Error;
+
+use crate::paths::{PathRule, check_relative};
 
 const SCENE_EXTENSION: &str = "scene";
 const SCENE_FORMAT_VERSION: u32 = 1;

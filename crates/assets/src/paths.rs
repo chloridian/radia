@@ -1,4 +1,7 @@
-use std::path::{Component, Path, PathBuf};
+use std::{
+    fs, io,
+    path::{Component, Path, PathBuf},
+};
 
 use thiserror::Error;
 
@@ -12,6 +15,16 @@ pub enum PathRule {
     Parent,
     #[error("the path can't be a URL")]
     Url,
+    #[error("the path leads outside its folder")]
+    Outside,
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum ResolveError {
+    #[error(transparent)]
+    Rule(PathRule),
+    #[error(transparent)]
+    Io(io::Error),
 }
 
 pub(crate) fn check_relative(relative: &str) -> Result<PathBuf, PathRule> {
@@ -39,9 +52,22 @@ pub(crate) fn check_relative(relative: &str) -> Result<PathBuf, PathRule> {
     Ok(checked)
 }
 
+pub(crate) fn resolve_inside(folder: &Path, relative: &str) -> Result<PathBuf, ResolveError> {
+    let relative = check_relative(relative).map_err(ResolveError::Rule)?;
+    let resolved = fs::canonicalize(folder.join(relative)).map_err(ResolveError::Io)?;
+    if !resolved.starts_with(folder) {
+        return Err(ResolveError::Rule(PathRule::Outside));
+    }
+    Ok(resolved)
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+
     use super::*;
+    use crate::test_dir::TempDir;
 
     #[test]
     fn check_relative_accepts_paths_inside() {
@@ -75,5 +101,37 @@ mod tests {
         for (input, rule) in cases {
             assert_eq!(check_relative(input), Err(rule), "{input}");
         }
+    }
+
+    #[test]
+    fn resolve_inside_accepts_file_inside() {
+        let dir = TempDir::new();
+        let folder = fs::canonicalize(&dir.0).expect("canonicalizing failed");
+        fs::create_dir_all(folder.join("sub")).expect("creating the subfolder failed");
+        fs::write(folder.join("sub").join("a.bin"), b"a").expect("writing the file failed");
+        let resolved = resolve_inside(&folder, "sub/a.bin").expect("resolving failed");
+        assert_eq!(resolved, folder.join("sub").join("a.bin"));
+    }
+
+    #[test]
+    fn resolve_inside_rejects_missing_file() {
+        let dir = TempDir::new();
+        let folder = fs::canonicalize(&dir.0).expect("canonicalizing failed");
+        assert!(matches!(resolve_inside(&folder, "missing.bin"), Err(ResolveError::Io(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_inside_rejects_link_outside() {
+        let dir = TempDir::new();
+        let root = fs::canonicalize(&dir.0).expect("canonicalizing failed");
+        let folder = root.join("inside");
+        fs::create_dir_all(&folder).expect("creating the folder failed");
+        fs::write(root.join("outside.bin"), b"a").expect("writing the file failed");
+        symlink(root.join("outside.bin"), folder.join("link.bin")).expect("linking failed");
+        assert!(matches!(
+            resolve_inside(&folder, "link.bin"),
+            Err(ResolveError::Rule(PathRule::Outside))
+        ));
     }
 }
