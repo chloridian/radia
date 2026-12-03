@@ -1,12 +1,16 @@
 mod gpu;
+mod table;
+mod texture;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Vec3};
 pub(crate) use gpu::GpuScene;
 use gpu::{GpuInstance, GpuMaterial};
+pub(crate) use table::TextureDefaults;
+pub use texture::{Texture, TextureFormat, TextureLevel};
 use thiserror::Error;
 
-use crate::memory::MemoryError;
+use crate::{device::TEXTURE_SLOTS, memory::MemoryError};
 
 const INDICES_PER_TRIANGLE: usize = 3;
 const NORMAL_FIELD_BITS: u32 = 11;
@@ -31,6 +35,10 @@ pub struct Material {
     pub base_color: Vec3,
     pub metallic: f32,
     pub roughness: f32,
+    pub normal_scale: f32,
+    pub base_color_texture: Option<u32>,
+    pub normal_texture: Option<u32>,
+    pub roughness_metallic_texture: Option<u32>,
 }
 
 impl Material {
@@ -41,6 +49,13 @@ impl Material {
         self.base_color.to_array().iter().all(|channel| unit.contains(channel))
             && unit.contains(&self.metallic)
             && (Self::MIN_ROUGHNESS..=1.0).contains(&self.roughness)
+            && self.normal_scale.is_finite()
+    }
+
+    fn textures_valid(&self, textures: &[Texture]) -> bool {
+        texture_matches(textures, self.base_color_texture, TextureFormat::Bc7Srgb)
+            && texture_matches(textures, self.normal_texture, TextureFormat::Bc5)
+            && texture_matches(textures, self.roughness_metallic_texture, TextureFormat::Bc5)
     }
 }
 
@@ -54,6 +69,7 @@ pub struct SceneObject {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SceneData {
     pub meshes: Vec<Mesh>,
+    pub textures: Vec<Texture>,
     pub materials: Vec<Material>,
     pub objects: Vec<SceneObject>,
     pub ground: Option<u32>,
@@ -63,6 +79,21 @@ impl SceneData {
     pub(crate) fn check(&self, limits: &wgpu::Limits) -> Result<SceneSizes, SceneError> {
         if self.objects.is_empty() || self.materials.is_empty() {
             return Err(SceneError::Empty);
+        }
+        let max_textures = (TEXTURE_SLOTS - 1) as usize;
+        if self.textures.len() > max_textures {
+            return Err(SceneError::TooManyTextures {
+                count: self.textures.len(),
+                max: max_textures,
+            });
+        }
+        let mut texture_bytes = 0u64;
+        for (index, texture) in self.textures.iter().enumerate() {
+            let bytes = texture
+                .checked_bytes(limits.max_texture_dimension_2d)
+                .ok_or(SceneError::Texture { texture: index })?;
+            texture_bytes =
+                texture_bytes.checked_add(bytes).ok_or(SceneError::Texture { texture: index })?;
         }
         let mut vertex_count = 0usize;
         let mut index_count = 0usize;
@@ -90,8 +121,13 @@ impl SceneData {
             vertex_count = vertex_count.saturating_add(mesh.positions.len());
             index_count = index_count.saturating_add(mesh.indices.len());
         }
-        if let Some(material) = self.materials.iter().position(|material| !material.is_valid()) {
-            return Err(SceneError::Material { material });
+        for (index, material) in self.materials.iter().enumerate() {
+            if !material.is_valid() {
+                return Err(SceneError::Material { material: index });
+            }
+            if !material.textures_valid(&self.textures) {
+                return Err(SceneError::MaterialTexture { material: index });
+            }
         }
         for (index, object) in self.objects.iter().enumerate() {
             if object.mesh as usize >= self.meshes.len()
@@ -139,6 +175,7 @@ impl SceneData {
                 "material",
                 limits.max_storage_buffer_binding_size,
             )?,
+            textures: texture_bytes,
         };
         Ok(sizes)
     }
@@ -148,6 +185,10 @@ impl SceneData {
 pub enum SceneError {
     #[error("the scene has no objects")]
     Empty,
+    #[error("the scene has {count} textures, but at most {max} fit")]
+    TooManyTextures { count: usize, max: usize },
+    #[error("texture {texture} has an invalid size or mip chain")]
+    Texture { texture: usize },
     #[error("mesh {mesh} has no triangles or an incomplete triangle")]
     Triangles { mesh: usize },
     #[error("mesh {mesh} has a different number of positions and attributes")]
@@ -160,6 +201,8 @@ pub enum SceneError {
     Frame { mesh: usize },
     #[error("material {material} has a value out of range")]
     Material { material: usize },
+    #[error("material {material} uses a texture that doesn't exist or has the wrong format")]
+    MaterialTexture { material: usize },
     #[error("object {object} uses a mesh or material that doesn't exist")]
     MissingReference { object: usize },
     #[error("object {object} has a transform that isn't finite or has zero scale")]
@@ -183,12 +226,27 @@ pub(crate) struct SceneSizes {
     pub(crate) indices: u64,
     instances: u64,
     materials: u64,
+    textures: u64,
 }
 
 impl SceneSizes {
-    pub(crate) fn total(&self) -> u64 {
-        self.positions + self.attributes + self.indices + self.instances + self.materials
+    pub(crate) fn geometry(&self) -> u64 {
+        self.positions.saturating_add(self.attributes).saturating_add(self.indices)
     }
+
+    pub(crate) fn scene(&self) -> u64 {
+        self.instances.saturating_add(self.materials)
+    }
+
+    pub(crate) fn textures(&self) -> u64 {
+        self.textures
+    }
+}
+
+fn texture_matches(textures: &[Texture], slot: Option<u32>, format: TextureFormat) -> bool {
+    slot.is_none_or(|index| {
+        textures.get(index as usize).is_some_and(|texture| texture.format == format)
+    })
 }
 
 fn is_valid_frame(bits: u32) -> bool {
@@ -224,13 +282,30 @@ mod tests {
         }
     }
 
+    fn small_texture() -> Texture {
+        Texture {
+            format: TextureFormat::Bc5,
+            levels: vec![
+                TextureLevel { width: 8, height: 8, blocks: vec![0; 64] },
+                TextureLevel { width: 4, height: 4, blocks: vec![0; 16] },
+                TextureLevel { width: 2, height: 2, blocks: vec![0; 16] },
+                TextureLevel { width: 1, height: 1, blocks: vec![0; 16] },
+            ],
+        }
+    }
+
     fn valid() -> SceneData {
         SceneData {
             meshes: vec![triangle()],
+            textures: vec![small_texture()],
             materials: vec![Material {
                 base_color: Vec3::splat(0.5),
                 metallic: 0.0,
                 roughness: 0.5,
+                normal_scale: 1.0,
+                base_color_texture: None,
+                normal_texture: Some(0),
+                roughness_metallic_texture: None,
             }],
             objects: vec![SceneObject { transform: Affine3A::IDENTITY, mesh: 0, material: 0 }],
             ground: Some(0),
@@ -239,7 +314,7 @@ mod tests {
 
     #[test]
     fn invalid_scenes_are_rejected() {
-        let cases: [Case; 10] = [
+        let cases: [Case; 18] = [
             (
                 |scene| scene.meshes[0].indices.push(0),
                 |error| matches!(error, SceneError::Triangles { .. }),
@@ -281,6 +356,46 @@ mod tests {
                 |error| matches!(error, SceneError::Transform { .. }),
             ),
             (|scene| scene.ground = Some(1), |error| matches!(error, SceneError::MissingGround)),
+            (
+                |scene| {
+                    scene.textures[0].levels[0].blocks.pop();
+                },
+                |error| matches!(error, SceneError::Texture { .. }),
+            ),
+            (
+                |scene| scene.textures[0].levels[0].width = 6,
+                |error| matches!(error, SceneError::Texture { .. }),
+            ),
+            (
+                |scene| scene.textures[0].levels[1].width = 8,
+                |error| matches!(error, SceneError::Texture { .. }),
+            ),
+            (
+                |scene| {
+                    scene.textures[0].levels.push(TextureLevel {
+                        width: 1,
+                        height: 1,
+                        blocks: vec![0; 16],
+                    });
+                },
+                |error| matches!(error, SceneError::Texture { .. }),
+            ),
+            (
+                |scene| scene.textures[0].levels.clear(),
+                |error| matches!(error, SceneError::Texture { .. }),
+            ),
+            (
+                |scene| scene.materials[0].normal_texture = Some(1),
+                |error| matches!(error, SceneError::MaterialTexture { .. }),
+            ),
+            (
+                |scene| scene.textures[0].format = TextureFormat::Bc7Srgb,
+                |error| matches!(error, SceneError::MaterialTexture { .. }),
+            ),
+            (
+                |scene| scene.materials[0].normal_scale = f32::NAN,
+                |error| matches!(error, SceneError::Material { .. }),
+            ),
         ];
         let limits = wgpu::Limits::default();
         assert!(valid().check(&limits).is_ok());
@@ -290,5 +405,14 @@ mod tests {
             let error = scene.check(&limits).expect_err("an invalid scene was accepted");
             assert!(expected(&error), "case {index} returned {error:?}");
         }
+    }
+
+    #[test]
+    fn too_many_textures_are_rejected() {
+        let mut scene = valid();
+        scene.textures = vec![small_texture(); TEXTURE_SLOTS as usize];
+        let error =
+            scene.check(&wgpu::Limits::default()).expect_err("too many textures were accepted");
+        assert!(matches!(error, SceneError::TooManyTextures { .. }), "returned {error:?}");
     }
 }

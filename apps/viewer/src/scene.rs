@@ -19,5 +19,11 @@ pub fn scene_data(world: &World, assets: Assets, ground: Option<ObjectId>) -> Sc
             material: object.model.material.get(),
         })
         .collect();
-    SceneData { meshes: assets.meshes, materials: assets.materials, objects, ground }
+    SceneData {
+        meshes: assets.meshes,
+        textures: Vec::new(),
+        materials: assets.materials,
+        objects,
+        ground,
+    }
 }

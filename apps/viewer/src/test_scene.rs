@@ -130,7 +130,15 @@ struct Builder {
 
 impl Builder {
     fn material(&mut self, base_color: Vec3, metallic: f32, roughness: f32) -> MaterialKey {
-        self.materials.push(Material { base_color, metallic, roughness });
+        self.materials.push(Material {
+            base_color,
+            metallic,
+            roughness,
+            normal_scale: 1.0,
+            base_color_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+        });
         MaterialKey::new(index(self.materials.len() - 1))
     }
 

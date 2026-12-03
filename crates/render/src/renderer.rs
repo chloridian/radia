@@ -30,7 +30,7 @@ use crate::{
     memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, Submissions},
     pipelines::{self, BRIGHTNESS, DEPTH, DISPLAY, DrawPipelines, Layouts, Pipelines, SCENE_COLOR},
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
-    scene::{GpuScene, SceneData, SceneError},
+    scene::{GpuScene, SceneData, SceneError, TextureDefaults},
     settings::{DebugView, RENDER_SIDE, RenderSettings, RenderSize},
     shader::{ShaderError, Sources},
     timing::FrameQueries,
@@ -95,6 +95,7 @@ pub(crate) struct Renderer {
     uniforms: wgpu::Buffer,
     frame_group: wgpu::BindGroup,
     sampler: wgpu::Sampler,
+    texture_defaults: TextureDefaults,
     pool: TexturePool,
     tone_map_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     copy_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
@@ -160,16 +161,19 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..wgpu::SamplerDescriptor::default()
         });
+        let mut memory = GpuMemory::default();
+        let texture_defaults = TextureDefaults::new(gpu, &mut memory);
         let mut renderer = Self {
             layouts,
             pipelines,
             uniforms,
             frame_group,
             sampler,
+            texture_defaults,
             pool: TexturePool::default(),
             tone_map_groups: HashMap::new(),
             copy_groups: HashMap::new(),
-            memory: GpuMemory::default(),
+            memory,
             submissions: Submissions::default(),
             scene: None,
             vram: None,
@@ -236,7 +240,8 @@ impl Renderer {
             gpu,
             &mut self.memory,
             &mut self.submissions,
-            &self.layouts.scene,
+            &self.layouts,
+            &self.texture_defaults,
             scene,
         )?;
         self.scene = Some(loaded);

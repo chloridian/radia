@@ -27,7 +27,7 @@ const BUILT_IN: [(&str, &str); 6] = [
     ("copy.wgsl", include_str!("../../shaders/copy.wgsl")),
 ];
 pub(crate) const OPAQUE: Program =
-    Program { name: "opaque", files: &["common.wgsl", "brdf.wgsl", "opaque.wgsl"] };
+    Program { name: "opaque", files: &["opaque.wgsl", "common.wgsl", "brdf.wgsl"] };
 pub(crate) const TONE_MAP: Program =
     Program { name: "tone map", files: &["common.wgsl", "fullscreen.wgsl", "tone_map.wgsl"] };
 pub(crate) const COPY: Program = Program { name: "copy", files: &["fullscreen.wgsl", "copy.wgsl"] };

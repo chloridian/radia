@@ -1,6 +1,7 @@
 const BRDF_EPSILON: f32 = 1e-7;
 const MIN_N_DOT_V: f32 = 1e-4;
 const DIELECTRIC_F0: f32 = 0.04;
+const MIN_ROUGHNESS: f32 = 0.045;
 
 struct Surface {
     base_color: vec3f,

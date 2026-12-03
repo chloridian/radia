@@ -1,5 +1,7 @@
+use std::num::NonZeroU32;
+
 use crate::{
-    device::ErrorScope,
+    device::{ErrorScope, TEXTURE_SLOTS},
     pass::Pipeline,
     scene::VertexAttributes,
     shader::{self, Program, ShaderError, Sources},
@@ -16,6 +18,7 @@ pub(crate) const WINDOW_FORMATS: [wgpu::TextureFormat; 2] =
 pub(crate) struct Layouts {
     pub(crate) frame: wgpu::BindGroupLayout,
     pub(crate) scene: wgpu::BindGroupLayout,
+    pub(crate) textures: wgpu::BindGroupLayout,
     pub(crate) tone_map: wgpu::BindGroupLayout,
     pub(crate) copy: wgpu::BindGroupLayout,
 }
@@ -42,7 +45,7 @@ impl Layouts {
             },
             count: None,
         };
-        let texture = |filterable| wgpu::BindGroupLayoutEntry {
+        let texture = |filterable, count| wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
@@ -50,6 +53,12 @@ impl Layouts {
                 view_dimension: wgpu::TextureViewDimension::D2,
                 multisampled: false,
             },
+            count,
+        };
+        let sampler = wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         };
         let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
@@ -61,19 +70,9 @@ impl Layouts {
         Self {
             frame: layout("frame", &[uniform]),
             scene: layout("scene", &[storage(0), storage(1)]),
-            tone_map: layout("tone map", &[texture(false)]),
-            copy: layout(
-                "copy",
-                &[
-                    texture(true),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            ),
+            textures: layout("textures", &[texture(true, NonZeroU32::new(TEXTURE_SLOTS)), sampler]),
+            tone_map: layout("tone map", &[texture(false, None)]),
+            copy: layout("copy", &[texture(true, None), sampler]),
         }
     }
 }
@@ -144,8 +143,11 @@ pub(crate) fn build(
     let tone_map = compile(device, sources, &shader::TONE_MAP)?;
     let copy = compile(device, sources, &shader::COPY)?;
     let scope = ErrorScope::push(device);
-    let opaque_layout =
-        pipeline_layout(device, "opaque", &[Some(&layouts.frame), Some(&layouts.scene)]);
+    let opaque_layout = pipeline_layout(
+        device,
+        "opaque",
+        &[Some(&layouts.frame), Some(&layouts.scene), Some(&layouts.textures)],
+    );
     let tone_map_layout =
         pipeline_layout(device, "tone map", &[Some(&layouts.frame), Some(&layouts.tone_map)]);
     let copy_layout = pipeline_layout(device, "copy", &[Some(&layouts.copy)]);
@@ -170,7 +172,7 @@ pub(crate) fn build(
                         Some(wgpu::VertexBufferLayout {
                             array_stride: size_of::<VertexAttributes>() as u64,
                             step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &wgpu::vertex_attr_array![1 => Uint32],
+                            attributes: &wgpu::vertex_attr_array![1 => Uint32, 2 => Float32x2],
                         }),
                     ],
                 },

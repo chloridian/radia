@@ -1,0 +1,89 @@
+use crate::{
+    device::{Gpu, TEXTURE_SLOTS},
+    memory::{GpuMemory, MemoryCategory, Reservation},
+};
+
+const WHITE_BYTES: u64 = 4;
+const WHITE_TEXEL: [u8; 4] = [255; 4];
+const ANISOTROPY_CLAMP: u16 = 16;
+
+pub(crate) struct TextureDefaults {
+    _white: wgpu::Texture,
+    white_view: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    _reservation: Option<Reservation>,
+}
+
+impl TextureDefaults {
+    pub(crate) fn new(gpu: &Gpu, memory: &mut GpuMemory) -> Self {
+        let size = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+        let white = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("white texture"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &white,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &WHITE_TEXEL,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(WHITE_BYTES as u32),
+                rows_per_image: None,
+            },
+            size,
+        );
+        let white_view = white.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("material"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: ANISOTROPY_CLAMP,
+            ..wgpu::SamplerDescriptor::default()
+        });
+        let reservation =
+            memory.reserve("white texture", MemoryCategory::Textures, WHITE_BYTES).ok();
+        Self { _white: white, white_view, sampler, _reservation: reservation }
+    }
+
+    pub(crate) fn bind_group(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        views: &[wgpu::TextureView],
+    ) -> wgpu::BindGroup {
+        let mut slots = vec![&self.white_view; TEXTURE_SLOTS as usize];
+        for (index, view) in views.iter().enumerate() {
+            if let Some(slot) = slots.get_mut(index.saturating_add(1)) {
+                *slot = view;
+            }
+        }
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("textures"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureViewArray(&slots),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
+    }
+}

@@ -1,3 +1,5 @@
+enable wgpu_binding_array;
+
 struct Instance {
     row0: vec4f,
     row1: vec4f,
@@ -11,14 +13,19 @@ struct Material {
     base_color: vec3f,
     metallic: f32,
     roughness: f32,
-    reserved0: f32,
-    reserved1: f32,
-    reserved2: f32,
+    normal_scale: f32,
+    base_color_texture: u32,
+    normal_texture: u32,
+    roughness_metallic_texture: u32,
+    reserved0: u32,
+    reserved1: u32,
+    reserved2: u32,
 }
 
 struct VertexIn {
     @location(0) position: vec3f,
     @location(1) frame: u32,
+    @location(2) uv: vec2f,
 }
 
 struct VertexOut {
@@ -26,13 +33,19 @@ struct VertexOut {
     @location(0) world: vec3f,
     @location(1) normal: vec3f,
     @location(2) @interpolate(flat) material: u32,
+    @location(3) uv: vec2f,
+    @location(4) tangent: vec4f,
 }
 
 const DEPTH_VIEW_NEAR: f32 = 0.05;
 const DEPTH_VIEW_RANGE: f32 = 10000.0;
+const SPECULAR_AA_VARIANCE: f32 = 0.15;
+const SPECULAR_AA_THRESHOLD: f32 = 0.2;
 
 @group(1) @binding(0) var<storage, read> instances: array<Instance>;
 @group(1) @binding(1) var<storage, read> materials: array<Material>;
+@group(2) @binding(0) var textures: binding_array<texture_2d<f32>, 4096>;
+@group(2) @binding(1) var material_sampler: sampler;
 
 @vertex
 fn vs_opaque(vertex: VertexIn, @builtin(instance_index) index: u32) -> VertexOut {
@@ -44,21 +57,44 @@ fn vs_opaque(vertex: VertexIn, @builtin(instance_index) index: u32) -> VertexOut
     let col2 = vec3f(instance.row0.z, instance.row1.z, instance.row2.z);
     let cofactor = mat3x3f(cross(col1, col2), cross(col2, col0), cross(col0, col1));
     let mirrored = dot(col0, cross(col1, col2)) < 0.0;
+    let tangent_frame = decode_tangent_frame(vertex.frame);
+    let mirror_sign = select(1.0, -1.0, mirrored);
     var out: VertexOut;
     out.clip = frame.view_projection * vec4f(world, 1.0);
     out.world = world;
-    out.normal = cofactor * decode_tangent_frame(vertex.frame).normal * select(1.0, -1.0, mirrored);
+    out.normal = cofactor * tangent_frame.normal * mirror_sign;
+    out.tangent = vec4f(mat3x3f(col0, col1, col2) * tangent_frame.tangent, tangent_frame.handedness * mirror_sign);
+    out.uv = vertex.uv;
     out.material = instance.material;
     return out;
 }
 
+fn specular_antialiased_roughness(roughness: f32, normal: vec3f) -> f32 {
+    let du = dpdx(normal);
+    let dv = dpdy(normal);
+    let variance = SPECULAR_AA_VARIANCE * (dot(du, du) + dot(dv, dv));
+    let kernel = min(2.0 * variance, SPECULAR_AA_THRESHOLD);
+    let alpha = roughness * roughness;
+    return sqrt(sqrt(saturate(alpha * alpha + kernel)));
+}
+
 fn surface_at(in: VertexOut) -> Surface {
     let material = materials[in.material];
+    let geometric = safe_normalize(in.normal, vec3f(0.0, 1.0, 0.0));
+    let base = textureSample(textures[material.base_color_texture], material_sampler, in.uv);
+    let packed = textureSample(textures[material.roughness_metallic_texture], material_sampler, in.uv);
+    let encoded = textureSample(textures[material.normal_texture], material_sampler, in.uv);
+    let xy = encoded.rg * 2.0 - 1.0;
+    let tangent_normal = vec3f(xy * material.normal_scale, sqrt(saturate(1.0 - dot(xy, xy))));
+    let tangent = safe_normalize(in.tangent.xyz - geometric * dot(geometric, in.tangent.xyz), vec3f(1.0, 0.0, 0.0));
+    let bitangent = cross(geometric, tangent) * in.tangent.w;
+    let mapped = safe_normalize(tangent * tangent_normal.x + bitangent * tangent_normal.y + geometric * tangent_normal.z, geometric);
+    let roughness = max(material.roughness * packed.r, MIN_ROUGHNESS);
     var surface: Surface;
-    surface.base_color = material.base_color;
-    surface.metallic = material.metallic;
-    surface.roughness = material.roughness;
-    surface.normal = safe_normalize(in.normal, vec3f(0.0, 1.0, 0.0));
+    surface.base_color = material.base_color * base.rgb;
+    surface.metallic = material.metallic * packed.g;
+    surface.roughness = specular_antialiased_roughness(roughness, geometric);
+    surface.normal = select(geometric, mapped, material.normal_texture != 0u);
     return surface;
 }
 
