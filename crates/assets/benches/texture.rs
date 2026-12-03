@@ -1,6 +1,6 @@
 use assets::{
-    Channel, ChannelSource, decode_png, process_base_color, process_normal,
-    process_roughness_metallic,
+    Channel, ChannelSource, CompiledTexture, compress, decode_png, process_base_color,
+    process_normal, process_roughness_metallic,
 };
 use divan::{Bencher, black_box};
 use png::{BitDepth, ColorType, Encoder};
@@ -105,4 +105,30 @@ fn roughness_metallic_4k(bencher: Bencher) {
         process_roughness_metallic(r_src, m_src, Some(&normal.lengths))
             .expect("4K roughness/metallic processes")
     });
+}
+
+#[divan::bench(sample_count = 3, sample_size = 1)]
+fn compress_bc7_2k(bencher: Bencher) {
+    let png = synthetic_rgba_png();
+    let img = decode_png(&png, DECODE_LIMIT).expect("4K RGBA decodes");
+    let chain = process_base_color(&img).expect("4K base color processes");
+    bencher.bench(|| compress(black_box(&chain)).expect("2K BC7 compresses"));
+}
+
+#[divan::bench(sample_count = 3, sample_size = 1)]
+fn compress_bc5_2k(bencher: Bencher) {
+    let png = synthetic_normal_png();
+    let img = decode_png(&png, DECODE_LIMIT).expect("4K normal decodes");
+    let normal = process_normal(&img).expect("4K normal processes");
+    bencher.bench(|| compress(black_box(&normal.chain)).expect("2K BC5 compresses"));
+}
+
+#[divan::bench]
+fn texture_from_bytes_2k(bencher: Bencher) {
+    let png = synthetic_rgba_png();
+    let img = decode_png(&png, DECODE_LIMIT).expect("4K RGBA decodes");
+    let chain = process_base_color(&img).expect("4K base color processes");
+    let compiled = compress(&chain).expect("2K BC7 compresses");
+    let bytes = compiled.to_bytes().expect("2K BC7 serializes");
+    bencher.bench(|| CompiledTexture::from_bytes(black_box(&bytes)).expect("2K BC7 deserializes"));
 }

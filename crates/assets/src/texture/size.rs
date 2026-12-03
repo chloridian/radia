@@ -13,6 +13,10 @@ pub(super) fn level0_size(width: u32, height: u32) -> (u32, u32) {
     (round_up_block(scaled_w), round_up_block(scaled_h))
 }
 
+pub(super) fn valid_level0_side(side: u32) -> bool {
+    side > 0 && side <= MAX_SIDE && side.is_multiple_of(BLOCK)
+}
+
 pub(super) fn mip_sizes(width: u32, height: u32) -> Vec<(u32, u32)> {
     let (mut w, mut h) = level0_size(width, height);
     let mut levels = Vec::new();

@@ -1,16 +1,21 @@
 mod color;
+mod compress;
 mod decode;
 mod filter;
 mod normal;
+mod payload;
 mod roughness;
 mod size;
 
 pub use color::process_base_color;
+pub use compress::compress;
 pub use decode::{DecodedImage, ImageHeader, SampleDepth, decode_png, read_header};
 pub use normal::{NormalLengths, ProcessedNormal, process_normal};
+pub use payload::TexturePayloadError;
 pub use roughness::{Bake, Channel, ChannelSource, process_roughness_metallic};
 use thiserror::Error;
 
+pub const TEXTURE_IMPORTER_VERSION: u32 = 1;
 const MAX_SOURCE_SIDE: u32 = 16384;
 const MAX_SIDE: u32 = 2048;
 const BLOCK: u32 = 4;
@@ -43,6 +48,25 @@ pub struct MipChain {
     pub levels: Vec<MipLevel>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockFormat {
+    Bc7Srgb,
+    Bc5,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledLevel {
+    pub width: u32,
+    pub height: u32,
+    pub blocks: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledTexture {
+    pub format: BlockFormat,
+    pub levels: Vec<CompiledLevel>,
+}
+
 #[derive(Debug, Error)]
 pub enum TextureError {
     #[error("PNG decoding failed: {0}")]
@@ -61,6 +85,8 @@ pub enum TextureError {
         metallic.1
     )]
     ChannelSizes { roughness: (u32, u32), metallic: (u32, u32) },
+    #[error("the mip chain doesn't follow the size rule or its byte counts are wrong")]
+    InvalidChain,
 }
 
 pub fn peak_bytes(kind: TextureKind, sources: &[ImageHeader]) -> u64 {
