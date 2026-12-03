@@ -12,7 +12,7 @@ pub use request::{
     MapLoadStatus, MapState, MapTarget, MemoryResource, ObjectState, Objects, PAGE_LIMIT, Page,
     PassMs, PassResource, PixelRead, PixelSample, PixelValue, Profile, ProfileQuery,
     RadianceChange, RadianceState, Read, ReadPixelsArgs, RenderSize, Reply, Request, Resources,
-    SavedView, SettingsChange, SettingsState, State, StatsMs, TextureResource, ToneMapper,
+    SavedViewState, SettingsChange, SettingsState, State, StatsMs, TextureResource, ToneMapper,
     ToolError, VramState,
 };
 pub use server::{McpServer, StartError, Wake};

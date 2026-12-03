@@ -5,7 +5,7 @@ use std::{collections::VecDeque, net::SocketAddr, time::Duration};
 
 pub use convert::{
     capture_target, debug_view, map_list, map_status, map_target, objects, pass_ms, profile,
-    resources, settings_patch, settings_state, stats_ms, vram_state,
+    resources, saved_views, settings_patch, settings_state, stats_ms, vram_state,
 };
 pub use maps::MapRequests;
 use mcp::{

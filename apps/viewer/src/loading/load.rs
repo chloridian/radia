@@ -5,7 +5,8 @@ use std::{
 };
 
 use assets::{
-    CancelToken, ImportError, Job, Loaded, MapFile, Reservation, SceneId, SubmitError, TextureJob,
+    Camera, CancelToken, ImportError, Job, Loaded, MapFile, Reservation, SceneId, SubmitError,
+    TextureJob,
 };
 use render::{
     FrameId, Material, MaterialId, SceneChanges, SceneError, SceneUpdate, UploadProgress,
@@ -13,7 +14,10 @@ use render::{
 use tracing::{error, info};
 use world::World;
 
-use crate::scene::{ModelParts, SceneAssembly, SkippedObject};
+use crate::{
+    scene::{ModelParts, SceneAssembly, SkippedObject},
+    views::{self, MAX_VIEWS, View},
+};
 
 const MAX_MERGE_BYTES: u64 = 64 << 20;
 const MAX_FAILED_ERRORS: usize = 256;
@@ -31,6 +35,8 @@ pub struct SceneLoad {
     cancel: CancelToken,
     file: MapFile,
     assembly: SceneAssembly,
+    model_views: Vec<Vec<View>>,
+    model_dropped: Vec<usize>,
     submitted: usize,
     outstanding: usize,
     loaded: usize,
@@ -52,11 +58,14 @@ impl SceneLoad {
     ) -> Self {
         *world = World::default();
         let cancel = CancelToken::new();
+        let model_count = file.models.len();
         let mut load = Self {
             id,
             cancel,
             file,
             assembly: SceneAssembly::new(),
+            model_views: vec![Vec::new(); model_count],
+            model_dropped: vec![0; model_count],
             submitted: 0,
             outstanding: 0,
             loaded: 0,
@@ -103,6 +112,7 @@ impl SceneLoad {
         match loaded {
             Loaded::Model { path, result: Ok(import), .. } => {
                 self.loaded = self.loaded.saturating_add(1);
+                self.record_model_views(&path, &import.model.cameras);
                 match self.assembly.add_model(world, ModelParts::from(&import)) {
                     Ok(model_changes) => {
                         if !model_changes.skipped.is_empty() {
@@ -225,6 +235,15 @@ impl SceneLoad {
         let done = self.is_done(progress);
         if done && !self.done_logged {
             self.done_logged = true;
+            let dropped = self.dropped_views();
+            if dropped > 0 {
+                info!(
+                    map = %self.file.name,
+                    dropped,
+                    limit = MAX_VIEWS,
+                    "dropped extra saved views"
+                );
+            }
             info!(
                 map = %self.file.name,
                 errors = self.error_count(),
@@ -293,9 +312,56 @@ impl SceneLoad {
         self.failed.iter().take(limit).cloned().collect()
     }
 
+    pub fn views(&self) -> Vec<View> {
+        let mut result = Vec::new();
+        if let Some(start) = self.file.start {
+            result.push(views::from_map_start(start));
+        }
+        for model in &self.model_views {
+            for view in model {
+                if result.len() >= MAX_VIEWS {
+                    return result;
+                }
+                let name = views::unique_name(&result, &view.name);
+                result.push(View { name, ..view.clone() });
+            }
+        }
+        result
+    }
+
     #[cfg(test)]
     pub fn cancel_token(&self) -> &CancelToken {
         &self.cancel
+    }
+
+    fn record_model_views(&mut self, path: &Path, cameras: &[Camera]) {
+        let Some(index) = self.file.models.iter().position(|model| model == path) else {
+            return;
+        };
+        let mut views = Vec::new();
+        let mut dropped = 0usize;
+        for camera in cameras {
+            if let Some(view) = views::from_camera(camera) {
+                if views.len() < MAX_VIEWS {
+                    views.push(view);
+                } else {
+                    dropped = dropped.saturating_add(1);
+                }
+            }
+        }
+        if let Some(slot) = self.model_views.get_mut(index) {
+            *slot = views;
+        }
+        if let Some(slot) = self.model_dropped.get_mut(index) {
+            *slot = dropped;
+        }
+    }
+
+    fn dropped_views(&self) -> usize {
+        let start_count = usize::from(self.file.start.is_some());
+        let stored: usize = self.model_views.iter().map(Vec::len).sum();
+        let overflow: usize = self.model_dropped.iter().sum();
+        start_count.saturating_add(stored).saturating_add(overflow).saturating_sub(MAX_VIEWS)
     }
 
     fn record_error(&mut self, message: String) {

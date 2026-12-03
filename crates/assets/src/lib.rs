@@ -25,7 +25,7 @@ pub use gltf::{
     NodeProblem, PrimitiveProblem, SceneProblem, read_gltf,
 };
 pub use import::{ImportError, ImportNote, Importer, ModelImport, TextureImport};
-pub use map::{Library, LibraryError, LibraryMap, MapError, MapFile, MapLight, read_map};
+pub use map::{Library, LibraryError, LibraryMap, MapError, MapFile, MapLight, MapStart, read_map};
 pub use material::{
     AlphaMode, Image, ImageProblem, MIN_ROUGHNESS, Material, MaterialTextures, TextureJob,
     TexturePlan, plan_textures,

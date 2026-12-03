@@ -80,9 +80,9 @@ pub enum Change {
     ResetSettings,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum CameraChange {
-    View(SavedView),
+    View(String),
     Look { position: [f32; 3], forward: [f32; 3] },
 }
 
@@ -103,29 +103,6 @@ pub struct LogQuery {
 pub struct ProfileQuery {
     pub frames: u32,
     pub recent: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SavedView {
-    Overview,
-    Materials,
-    ThinEdges,
-    TowardLight,
-}
-
-impl SavedView {
-    pub const ALL: [Self; 4] =
-        [Self::Overview, Self::Materials, Self::ThinEdges, Self::TowardLight];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Overview => "Overview",
-            Self::Materials => "Materials",
-            Self::ThinEdges => "Thin edges",
-            Self::TowardLight => "Toward the light",
-        }
-    }
 }
 
 #[derive(
@@ -328,7 +305,7 @@ pub struct State {
     pub build: &'static str,
     pub map: Option<MapState>,
     pub camera: CameraState,
-    pub saved_views: [SavedView; 4],
+    pub saved_views: Vec<SavedViewState>,
     pub settings: SettingsState,
     pub capabilities: Option<Capabilities>,
     pub draw_error: Option<String>,
@@ -336,6 +313,14 @@ pub struct State {
     pub benchmark_running: bool,
     pub device_generation: Option<u64>,
     pub device_recovering: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SavedViewState {
+    pub name: String,
+    pub position: [f32; 3],
+    pub forward: [f32; 3],
+    pub fov_degrees: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

@@ -3,11 +3,16 @@ use std::time::{Duration, Instant};
 use std::{f32::consts::TAU, mem, num::NonZeroU32};
 
 use glam::{Quat, Vec3};
-use mcp::{BenchmarkReport, BenchmarkStatus, SavedView, SettingsState};
+use mcp::{BenchmarkReport, BenchmarkStatus, SettingsState};
 use profiler::{FrameRecord, GpuFrame, RenderFrame, Summary};
 use render::{Camera, FrameId, RenderSize, SurfaceSize};
 
-use crate::{mcp_bridge, navigation::Navigation, settings::Settings, test_scene};
+use crate::{
+    mcp_bridge,
+    navigation::Navigation,
+    settings::Settings,
+    views::{self, MAX_VIEWS, View},
+};
 
 pub const WARMUP_FRAMES: u32 = 300;
 pub const MEASURED_FRAMES: u32 = 1800;
@@ -18,13 +23,6 @@ pub const SHADER_CHECK_LIMIT: Duration = Duration::from_secs(10);
 
 const GPU_DRAIN_FRAMES: u32 = 4;
 const MAX_PITCH: f32 = 89f32.to_radians();
-const WAYPOINTS: [SavedView; 5] = [
-    SavedView::Overview,
-    SavedView::Materials,
-    SavedView::ThinEdges,
-    SavedView::TowardLight,
-    SavedView::Overview,
-];
 const BENCHMARK_SIZE: SurfaceSize = SurfaceSize {
     width: NonZeroU32::new(BENCHMARK_WIDTH).unwrap(),
     height: NonZeroU32::new(BENCHMARK_HEIGHT).unwrap(),
@@ -48,6 +46,7 @@ pub enum StartError {
     AlreadyRunning,
     WindowHidden,
     DeviceUnavailable,
+    NotEnoughViews,
 }
 
 pub enum FrameAction {
@@ -66,17 +65,20 @@ enum State {
         started: Instant,
         saved: SavedState,
         benchmark_settings: SettingsState,
+        path: Vec<(Vec3, Vec3)>,
     },
     Warmup {
         frame: u32,
         saved: SavedState,
         benchmark_settings: SettingsState,
+        path: Vec<(Vec3, Vec3)>,
         pending: Option<FrameId>,
     },
     Measured {
         frame: u32,
         saved: SavedState,
         benchmark_settings: SettingsState,
+        path: Vec<(Vec3, Vec3)>,
         records: Vec<FrameRecord>,
         pending: Option<FrameId>,
     },
@@ -84,6 +86,7 @@ enum State {
         remaining: u32,
         saved: SavedState,
         benchmark_settings: SettingsState,
+        path: Vec<(Vec3, Vec3)>,
         records: Vec<FrameRecord>,
         pending: Option<FrameId>,
     },
@@ -147,6 +150,7 @@ impl Benchmark {
 
     pub fn start(
         &mut self,
+        views: &[View],
         navigation: &mut Navigation,
         settings: &mut Settings,
         recording: bool,
@@ -156,6 +160,12 @@ impl Benchmark {
     ) -> Result<(), StartError> {
         if self.is_running() {
             return Err(StartError::AlreadyRunning);
+        }
+        if views.len() < 2 {
+            self.state = State::Failed(
+                "the open map needs at least two saved views for a benchmark".to_owned(),
+            );
+            return Err(StartError::NotEnoughViews);
         }
         if !window_visible {
             self.state = State::Failed(
@@ -167,6 +177,7 @@ impl Benchmark {
             self.state = State::Failed("no GPU device is ready".to_owned());
             return Err(StartError::DeviceUnavailable);
         }
+        let path = build_path(views);
         let saved = SavedState { navigation: navigation.clone(), settings: *settings, recording };
         settings.render.render_size = RenderSize::Fixed(BENCHMARK_SIZE);
         settings.panels = false;
@@ -177,11 +188,11 @@ impl Benchmark {
         let benchmark_settings = mcp_bridge::settings_state(settings);
         #[cfg(debug_assertions)]
         {
-            self.state = State::CheckingShaders { started: now, saved, benchmark_settings };
+            self.state = State::CheckingShaders { started: now, saved, benchmark_settings, path };
         }
         #[cfg(not(debug_assertions))]
         {
-            self.state = State::Warmup { frame: 0, saved, benchmark_settings, pending: None };
+            self.state = State::Warmup { frame: 0, saved, benchmark_settings, path, pending: None };
         }
         Ok(())
     }
@@ -191,14 +202,15 @@ impl Benchmark {
         if !matches!(self.state, State::CheckingShaders { .. }) {
             return None;
         }
-        let State::CheckingShaders { saved, benchmark_settings, .. } =
+        let State::CheckingShaders { saved, benchmark_settings, path, .. } =
             mem::replace(&mut self.state, State::Idle)
         else {
             return None;
         };
         match result {
             Ok(()) => {
-                self.state = State::Warmup { frame: 0, saved, benchmark_settings, pending: None };
+                self.state =
+                    State::Warmup { frame: 0, saved, benchmark_settings, path, pending: None };
                 None
             }
             Err(error) => {
@@ -233,10 +245,14 @@ impl Benchmark {
     pub fn active_camera(&self, fov_y: f32) -> Option<Camera> {
         match &self.state {
             #[cfg(debug_assertions)]
-            State::CheckingShaders { .. } => Some(camera_at(0, MEASURED_FRAMES, fov_y)),
-            State::Warmup { .. } => Some(camera_at(0, MEASURED_FRAMES, fov_y)),
-            State::Measured { frame, .. } => Some(camera_at(*frame, MEASURED_FRAMES, fov_y)),
-            State::Draining { .. } => Some(camera_at(MEASURED_FRAMES, MEASURED_FRAMES, fov_y)),
+            State::CheckingShaders { path, .. } => Some(camera_at(path, 0, MEASURED_FRAMES, fov_y)),
+            State::Warmup { path, .. } => Some(camera_at(path, 0, MEASURED_FRAMES, fov_y)),
+            State::Measured { frame, path, .. } => {
+                Some(camera_at(path, *frame, MEASURED_FRAMES, fov_y))
+            }
+            State::Draining { path, .. } => {
+                Some(camera_at(path, MEASURED_FRAMES, MEASURED_FRAMES, fov_y))
+            }
             State::Idle | State::Finished(_) | State::Canceled | State::Failed(_) => None,
         }
     }
@@ -244,18 +260,18 @@ impl Benchmark {
     pub fn begin_frame(&mut self, frame: FrameId, fov_y: f32) -> Option<Camera> {
         match &mut self.state {
             #[cfg(debug_assertions)]
-            State::CheckingShaders { .. } => Some(camera_at(0, MEASURED_FRAMES, fov_y)),
-            State::Warmup { pending, .. } => {
+            State::CheckingShaders { path, .. } => Some(camera_at(path, 0, MEASURED_FRAMES, fov_y)),
+            State::Warmup { path, pending, .. } => {
                 *pending = Some(frame);
-                Some(camera_at(0, MEASURED_FRAMES, fov_y))
+                Some(camera_at(path, 0, MEASURED_FRAMES, fov_y))
             }
-            State::Measured { frame: measured_frame, pending, .. } => {
+            State::Measured { frame: measured_frame, path, pending, .. } => {
                 *pending = Some(frame);
-                Some(camera_at(*measured_frame, MEASURED_FRAMES, fov_y))
+                Some(camera_at(path, *measured_frame, MEASURED_FRAMES, fov_y))
             }
-            State::Draining { pending, .. } => {
+            State::Draining { path, pending, .. } => {
                 *pending = Some(frame);
-                Some(camera_at(MEASURED_FRAMES, MEASURED_FRAMES, fov_y))
+                Some(camera_at(path, MEASURED_FRAMES, MEASURED_FRAMES, fov_y))
             }
             State::Idle | State::Finished(_) | State::Canceled | State::Failed(_) => None,
         }
@@ -282,7 +298,7 @@ impl Benchmark {
                 if *count < WARMUP_FRAMES {
                     return FrameAction::None;
                 }
-                let State::Warmup { saved, benchmark_settings, .. } =
+                let State::Warmup { saved, benchmark_settings, path, .. } =
                     mem::replace(&mut self.state, State::Idle)
                 else {
                     return FrameAction::None;
@@ -291,6 +307,7 @@ impl Benchmark {
                     frame: 0,
                     saved,
                     benchmark_settings,
+                    path,
                     records: Vec::with_capacity(MEASURED_FRAMES as usize),
                     pending: None,
                 };
@@ -307,7 +324,7 @@ impl Benchmark {
                 if *count < MEASURED_FRAMES {
                     return FrameAction::None;
                 }
-                let State::Measured { saved, benchmark_settings, records, .. } =
+                let State::Measured { saved, benchmark_settings, path, records, .. } =
                     mem::replace(&mut self.state, State::Idle)
                 else {
                     return FrameAction::None;
@@ -317,6 +334,7 @@ impl Benchmark {
                         remaining: GPU_DRAIN_FRAMES,
                         saved,
                         benchmark_settings,
+                        path,
                         records,
                         pending: None,
                     };
@@ -366,24 +384,40 @@ impl Benchmark {
     }
 }
 
-pub fn camera_at(measured_frame: u32, total: u32, fov_y: f32) -> Camera {
-    if total == 0 {
-        let (position, forward) = test_scene::view(SavedView::Overview);
-        return Camera { position, rotation: look_rotation(forward), fov_y };
+pub fn camera_at(path: &[(Vec3, Vec3)], measured_frame: u32, total: u32, fov_y: f32) -> Camera {
+    let Some(&(first_position, first_forward)) = path.first() else {
+        let fallback = views::fallback_view();
+        return Camera {
+            position: fallback.position,
+            rotation: look_rotation(fallback.forward),
+            fov_y,
+        };
+    };
+    if total == 0 || path.len() < 2 {
+        return Camera { position: first_position, rotation: look_rotation(first_forward), fov_y };
     }
     let progress = measured_frame.min(total) as f32 / total as f32;
-    let segments = (WAYPOINTS.len() - 1) as f32;
+    let segments = (path.len() - 1) as f32;
     let scaled = progress * segments;
-    let segment = (scaled.floor() as usize).min(WAYPOINTS.len() - 2);
+    let segment = (scaled.floor() as usize).min(path.len() - 2);
     let local = (scaled - segment as f32).clamp(0.0, 1.0);
     let smooth = local * local * (3.0 - 2.0 * local);
-    let (pos_a, fwd_a) = test_scene::view(WAYPOINTS[segment]);
-    let (pos_b, fwd_b) = test_scene::view(WAYPOINTS[segment + 1]);
+    let (pos_a, fwd_a) = path[segment];
+    let (pos_b, fwd_b) = path[segment + 1];
     let position = pos_a.lerp(pos_b, smooth);
     let dir_a = fwd_a.normalize_or(Vec3::NEG_Z);
     let dir_b = fwd_b.normalize_or(Vec3::NEG_Z);
     let forward = dir_a.lerp(dir_b, smooth).normalize_or(dir_a);
     Camera { position, rotation: look_rotation(forward), fov_y }
+}
+
+fn build_path(views: &[View]) -> Vec<(Vec3, Vec3)> {
+    let mut path: Vec<(Vec3, Vec3)> =
+        views.iter().take(MAX_VIEWS).map(|view| (view.position, view.forward)).collect();
+    if let Some(&first) = path.first() {
+        path.push(first);
+    }
+    path
 }
 
 fn look_rotation(forward: Vec3) -> Quat {
@@ -447,6 +481,7 @@ mod tests {
     use winit::{event::MouseButton, keyboard::KeyCode};
 
     use super::*;
+    use crate::test_scene;
 
     fn moving_navigation() -> Navigation {
         let mut navigation = Navigation::looking_at(Vec3::new(3.0, 2.0, 5.0), Vec3::ZERO);
@@ -509,10 +544,12 @@ mod tests {
 
     #[test]
     fn camera_path_is_deterministic_and_finite_across_all_frames() {
+        let views = test_scene::views();
+        let path = build_path(&views);
         let fov_y = 60f32.to_radians();
         for frame in 0..=MEASURED_FRAMES {
-            let first = camera_at(frame, MEASURED_FRAMES, fov_y);
-            let second = camera_at(frame, MEASURED_FRAMES, fov_y);
+            let first = camera_at(&path, frame, MEASURED_FRAMES, fov_y);
+            let second = camera_at(&path, frame, MEASURED_FRAMES, fov_y);
             assert_eq!(first, second, "frame {frame} wasn't deterministic");
             assert!(first.position.is_finite(), "non-finite position at frame {frame}");
             assert!(first.rotation.is_finite(), "non-finite rotation at frame {frame}");
@@ -521,23 +558,50 @@ mod tests {
                 "unnormalized rotation at {frame}"
             );
         }
-        let start = camera_at(0, MEASURED_FRAMES, fov_y);
-        let end = camera_at(MEASURED_FRAMES, MEASURED_FRAMES, fov_y);
+        let start = camera_at(&path, 0, MEASURED_FRAMES, fov_y);
+        let end = camera_at(&path, MEASURED_FRAMES, MEASURED_FRAMES, fov_y);
         assert!(start.position.abs_diff_eq(end.position, 1e-4));
-        assert!(start.position.abs_diff_eq(test_scene::view(SavedView::Overview).0, 1e-4));
-        let quarter = camera_at(MEASURED_FRAMES / 4, MEASURED_FRAMES, fov_y);
-        assert!(quarter.position.abs_diff_eq(test_scene::view(SavedView::Materials).0, 1e-4));
+        assert!(start.position.abs_diff_eq(views[0].position, 1e-4));
+        let quarter = camera_at(&path, MEASURED_FRAMES / 4, MEASURED_FRAMES, fov_y);
+        assert!(quarter.position.abs_diff_eq(views[1].position, 1e-4));
+    }
+
+    #[test]
+    fn start_with_fewer_than_two_views_is_rejected() {
+        let mut benchmark = Benchmark::default();
+        let mut navigation = moving_navigation();
+        let mut settings = custom_settings();
+        let original_nav = navigation.clone();
+        let original_settings = settings;
+        let single_view = &test_scene::views()[..1];
+
+        let result = benchmark.start(
+            single_view,
+            &mut navigation,
+            &mut settings,
+            true,
+            true,
+            true,
+            #[cfg(debug_assertions)]
+            Instant::now(),
+        );
+        assert_eq!(result, Err(StartError::NotEnoughViews));
+        assert!(!benchmark.is_running());
+        assert_eq!(navigation, original_nav);
+        assert_eq!(settings, original_settings);
     }
 
     #[test]
     fn start_while_hidden_fails_without_modifying_state() {
         let mut benchmark = Benchmark::default();
+        let views = test_scene::views();
         let mut navigation = moving_navigation();
         let mut settings = custom_settings();
         let original_nav = navigation.clone();
         let original_settings = settings;
 
         let result = benchmark.start(
+            &views,
             &mut navigation,
             &mut settings,
             true,
@@ -556,6 +620,7 @@ mod tests {
     #[test]
     fn second_start_is_rejected_and_cancel_restores_saved_state() {
         let mut benchmark = Benchmark::default();
+        let views = test_scene::views();
         let mut navigation = moving_navigation();
         let mut settings = custom_settings();
         let original_nav = navigation.clone();
@@ -565,6 +630,7 @@ mod tests {
 
         benchmark
             .start(
+                &views,
                 &mut navigation,
                 &mut settings,
                 true,
@@ -582,6 +648,7 @@ mod tests {
         assert_eq!(settings.frame_limit, None);
 
         let second = benchmark.start(
+            &views,
             &mut navigation,
             &mut settings,
             false,
@@ -603,6 +670,7 @@ mod tests {
     #[test]
     fn failure_and_shader_timeout_restore_saved_state() {
         let mut benchmark = Benchmark::default();
+        let views = test_scene::views();
         let mut navigation = moving_navigation();
         let mut settings = custom_settings();
         let original_nav = navigation.clone();
@@ -612,6 +680,7 @@ mod tests {
 
         benchmark
             .start(
+                &views,
                 &mut navigation,
                 &mut settings,
                 false,
@@ -636,7 +705,9 @@ mod tests {
             navigation = saved.navigation;
             settings = saved.settings;
 
-            benchmark.start(&mut navigation, &mut settings, true, true, true, start).unwrap();
+            benchmark
+                .start(&views, &mut navigation, &mut settings, true, true, true, start)
+                .unwrap();
             assert!(benchmark.shader_check_done(Ok(())).is_none());
         }
         let saved = benchmark.fail("device lost".to_owned()).unwrap();
@@ -650,6 +721,8 @@ mod tests {
     #[test]
     fn full_run_collects_gpu_results_and_finishes_with_report() {
         let mut benchmark = Benchmark::default();
+        let views = test_scene::views();
+        let path = build_path(&views);
         let mut navigation = moving_navigation();
         let mut settings = custom_settings();
         let original_nav = navigation.clone();
@@ -659,6 +732,7 @@ mod tests {
 
         benchmark
             .start(
+                &views,
                 &mut navigation,
                 &mut settings,
                 false,
@@ -674,7 +748,7 @@ mod tests {
         let mut frame = FrameId::FIRST;
         for step in 0..WARMUP_FRAMES {
             let camera = benchmark.begin_frame(frame, fov_y).unwrap();
-            assert_eq!(camera, camera_at(0, MEASURED_FRAMES, fov_y));
+            assert_eq!(camera, camera_at(&path, 0, MEASURED_FRAMES, fov_y));
             let action = benchmark.frame_presented(frame, None, &ctx);
             if step + 1 == WARMUP_FRAMES {
                 assert!(matches!(action, FrameAction::StartRecording));
@@ -687,7 +761,7 @@ mod tests {
         let mut last_measured = frame;
         for step in 0..MEASURED_FRAMES {
             let camera = benchmark.begin_frame(frame, fov_y).unwrap();
-            assert_eq!(camera, camera_at(step, MEASURED_FRAMES, fov_y));
+            assert_eq!(camera, camera_at(&path, step, MEASURED_FRAMES, fov_y));
             let gpu = if step + 1 == MEASURED_FRAMES { GpuFrame::Pending } else { measured_gpu() };
             let action = benchmark.frame_presented(frame, Some(record(frame, gpu)), &ctx);
             if step + 1 == MEASURED_FRAMES {

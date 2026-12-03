@@ -1,16 +1,17 @@
 use std::path::PathBuf;
 
 use assets::{
-    AlphaMode, BlockFormat, CancelToken, CompiledLevel, CompiledMesh, CompiledModel,
-    CompiledPrimitive, CompiledTexture, CpuBudget, Instance, Job, Loaded, MapFile,
+    AlphaMode, BlockFormat, Camera, CancelToken, CompiledLevel, CompiledMesh, CompiledModel,
+    CompiledPrimitive, CompiledTexture, CpuBudget, Instance, Job, Loaded, MapFile, MapStart,
     Material as AssetMaterial, MaterialTextures, ModelImport, SceneId, SubmitError, TangentFrame,
     TextureImport, TextureJob, VertexAttributes as AssetVertexAttributes,
 };
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use render::{FrameId, SceneError, SceneUpdate, UploadProgress};
 use world::World;
 
 use super::load::SceneLoad;
+use crate::views::MAX_VIEWS;
 
 fn test_map(models: Vec<PathBuf>) -> MapFile {
     MapFile {
@@ -20,6 +21,7 @@ fn test_map(models: Vec<PathBuf>) -> MapFile {
         models,
         light: None,
         ev100: None,
+        start: None,
     }
 }
 
@@ -430,4 +432,161 @@ fn reservations_are_released_after_send() {
 
     assert!(load.send(FrameId::FIRST, UploadProgress::default()).is_some());
     assert_eq!(budget.in_use(), 0);
+}
+
+fn camera(node: usize, name: &str, position: Vec3) -> Camera {
+    Camera {
+        node,
+        name: name.to_owned(),
+        world: Mat4::from_translation(position),
+        yfov: 60f32.to_radians(),
+    }
+}
+
+fn model_import_with_cameras(budget: &CpuBudget, cameras: Vec<Camera>) -> ModelImport {
+    let mut import = model_import(budget, 64, Vec::new(), Vec::new());
+    import.model.cameras = cameras;
+    import
+}
+
+#[test]
+fn camera_views_follow_model_order() {
+    let budget = CpuBudget::new(1 << 20);
+    let mut world = World::default();
+    let mut load = SceneLoad::start(
+        SceneId(1),
+        test_map(vec![PathBuf::from("first.gltf"), PathBuf::from("second.gltf")]),
+        &mut world,
+        accept_submit,
+    );
+
+    load.handle(
+        Loaded::Model {
+            scene: SceneId(1),
+            path: PathBuf::from("second.gltf"),
+            result: Ok(model_import_with_cameras(
+                &budget,
+                vec![camera(0, "Second A", Vec3::new(2.0, 0.0, 0.0))],
+            )),
+        },
+        &mut world,
+        accept_submit,
+    );
+    load.handle(
+        Loaded::Model {
+            scene: SceneId(1),
+            path: PathBuf::from("first.gltf"),
+            result: Ok(model_import_with_cameras(
+                &budget,
+                vec![
+                    camera(0, "First A", Vec3::new(1.0, 0.0, 0.0)),
+                    camera(1, "First B", Vec3::new(1.0, 1.0, 0.0)),
+                ],
+            )),
+        },
+        &mut world,
+        accept_submit,
+    );
+
+    let names: Vec<String> = load.views().into_iter().map(|view| view.name).collect();
+    assert_eq!(names, ["First A", "First B", "Second A"]);
+}
+
+#[test]
+fn start_view_comes_first() {
+    let budget = CpuBudget::new(1 << 20);
+    let mut world = World::default();
+    let mut map = test_map(vec![PathBuf::from("a.gltf")]);
+    map.start = Some(MapStart { position: [1.0, 2.0, 3.0], look_at: [1.0, 2.0, 0.0] });
+    let mut load = SceneLoad::start(SceneId(1), map, &mut world, accept_submit);
+
+    load.handle(
+        Loaded::Model {
+            scene: SceneId(1),
+            path: PathBuf::from("a.gltf"),
+            result: Ok(model_import_with_cameras(
+                &budget,
+                vec![camera(0, "Atrium", Vec3::new(0.0, 1.0, 0.0))],
+            )),
+        },
+        &mut world,
+        accept_submit,
+    );
+
+    let views = load.views();
+    assert_eq!(views.len(), 2);
+    assert_eq!(views[0].name, "Start");
+    assert_eq!(views[0].position, Vec3::new(1.0, 2.0, 3.0));
+    assert_eq!(views[0].fov_degrees, None);
+    assert_eq!(views[1].name, "Atrium");
+}
+
+#[test]
+fn duplicate_camera_names_get_suffixes() {
+    let budget = CpuBudget::new(1 << 20);
+    let mut world = World::default();
+    let mut load = SceneLoad::start(
+        SceneId(1),
+        test_map(vec![PathBuf::from("a.gltf"), PathBuf::from("b.gltf")]),
+        &mut world,
+        accept_submit,
+    );
+
+    load.handle(
+        Loaded::Model {
+            scene: SceneId(1),
+            path: PathBuf::from("a.gltf"),
+            result: Ok(model_import_with_cameras(
+                &budget,
+                vec![
+                    camera(0, "Hall", Vec3::new(1.0, 0.0, 0.0)),
+                    camera(1, "Hall", Vec3::new(2.0, 0.0, 0.0)),
+                ],
+            )),
+        },
+        &mut world,
+        accept_submit,
+    );
+    load.handle(
+        Loaded::Model {
+            scene: SceneId(1),
+            path: PathBuf::from("b.gltf"),
+            result: Ok(model_import_with_cameras(
+                &budget,
+                vec![camera(0, "Hall", Vec3::new(3.0, 0.0, 0.0))],
+            )),
+        },
+        &mut world,
+        accept_submit,
+    );
+
+    let names: Vec<String> = load.views().into_iter().map(|view| view.name).collect();
+    assert_eq!(names, ["Hall", "Hall 2", "Hall 3"]);
+}
+
+#[test]
+fn views_are_capped() {
+    let budget = CpuBudget::new(1 << 20);
+    let mut world = World::default();
+    let mut load = SceneLoad::start(
+        SceneId(1),
+        test_map(vec![PathBuf::from("a.gltf")]),
+        &mut world,
+        accept_submit,
+    );
+
+    let cameras = (0..MAX_VIEWS + 10)
+        .map(|index| camera(index, &format!("Cam {index}"), Vec3::new(index as f32, 0.0, 0.0)))
+        .collect();
+    load.handle(
+        Loaded::Model {
+            scene: SceneId(1),
+            path: PathBuf::from("a.gltf"),
+            result: Ok(model_import_with_cameras(&budget, cameras)),
+        },
+        &mut world,
+        accept_submit,
+    );
+
+    assert_eq!(load.views().len(), MAX_VIEWS);
 }

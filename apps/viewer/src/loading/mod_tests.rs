@@ -21,6 +21,7 @@ fn empty_map(name: &str) -> MapFile {
         models: Vec::new(),
         light: None,
         ev100: None,
+        start: None,
     }
 }
 
@@ -108,7 +109,7 @@ fn older_open_result_is_superseded() {
 #[test]
 fn failed_open_keeps_active_scene() {
     let (mut loader, _requests, results) = Loader::for_test(CpuBudget::new(1 << 20));
-    loader.open_test(SceneChanges::default());
+    loader.open_test(SceneChanges::default(), Vec::new());
     let before = loader.status();
 
     let ticket =

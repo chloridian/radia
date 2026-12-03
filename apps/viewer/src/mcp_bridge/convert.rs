@@ -5,7 +5,8 @@ use glam::Vec3;
 use mcp::{
     CategoryMemory, FrameLimit, FrameState, LightState, MapEntry, MapList, MapLoadStatus, MapState,
     MemoryResource, ObjectState, Objects, PassMs, PassResource, Profile, ProfileQuery,
-    RadianceState, Resources, SettingsChange, SettingsState, StatsMs, TextureResource, VramState,
+    RadianceState, Resources, SavedViewState, SettingsChange, SettingsState, StatsMs,
+    TextureResource, VramState,
 };
 use profiler::{FrameRecord, GpuFrame, PassMean, Profiler, Stats, Summary, Vram};
 use render::{
@@ -17,7 +18,20 @@ use world::World;
 use crate::{
     loading::{self, LoadPhase, MapStatus},
     settings::{Settings, SettingsPatch},
+    views::View,
 };
+
+pub fn saved_views(views: &[View]) -> Vec<SavedViewState> {
+    views
+        .iter()
+        .map(|view| SavedViewState {
+            name: view.name.clone(),
+            position: view.position.to_array(),
+            forward: view.forward.to_array(),
+            fov_degrees: view.fov_degrees,
+        })
+        .collect()
+}
 
 pub fn settings_state(settings: &Settings) -> SettingsState {
     let render = &settings.render;

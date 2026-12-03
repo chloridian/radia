@@ -2,12 +2,11 @@ use std::f32::consts::{FRAC_PI_4, FRAC_PI_6, PI, TAU};
 
 use assets::TangentFrame;
 use glam::{Quat, Vec3};
-use mcp::SavedView;
 use render::{Material, Mesh, VertexAttributes};
 use thiserror::Error;
 use world::{MaterialKey, MeshKey, Model, ObjectId, Transform, TransformError, World};
 
-use crate::{navigation::Navigation, scene::Assets};
+use crate::{scene::Assets, views::View};
 
 const SPHERE_SEGMENTS: u32 = 64;
 const SPHERE_RINGS: u32 = 32;
@@ -32,19 +31,22 @@ pub enum TestSceneError {
     ZeroNormal,
 }
 
-pub fn view(view: SavedView) -> (Vec3, Vec3) {
-    let (position, target) = match view {
-        SavedView::Overview => (Vec3::new(0.0, 4.0, 10.0), Vec3::new(0.0, 0.5, -0.5)),
-        SavedView::Materials => (Vec3::new(0.0, 1.6, 5.0), Vec3::new(0.0, 0.45, -0.3)),
-        SavedView::ThinEdges => (Vec3::new(-0.5, 1.5, 3.0), Vec3::new(-1.0, 1.4, -3.1)),
-        SavedView::TowardLight => (Vec3::new(-6.4, 2.0, -5.4), Vec3::new(0.0, 0.45, -0.6)),
-    };
-    (position, target - position)
-}
-
-pub fn overview() -> Navigation {
-    let (position, forward) = view(SavedView::Overview);
-    Navigation::looking_at(position, position + forward)
+pub fn views() -> Vec<View> {
+    let entries = [
+        ("Overview", Vec3::new(0.0, 4.0, 10.0), Vec3::new(0.0, 0.5, -0.5)),
+        ("Materials", Vec3::new(0.0, 1.6, 5.0), Vec3::new(0.0, 0.45, -0.3)),
+        ("Thin edges", Vec3::new(-0.5, 1.5, 3.0), Vec3::new(-1.0, 1.4, -3.1)),
+        ("Toward the light", Vec3::new(-6.4, 2.0, -5.4), Vec3::new(0.0, 0.45, -0.6)),
+    ];
+    entries
+        .into_iter()
+        .map(|(name, position, target)| View {
+            name: name.to_owned(),
+            position,
+            forward: (target - position).normalize_or(Vec3::NEG_Z),
+            fov_degrees: None,
+        })
+        .collect()
 }
 
 pub fn build() -> Result<TestScene, TestSceneError> {

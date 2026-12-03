@@ -38,6 +38,8 @@ pub use source::default_library;
 use tracing::{debug, error, info, warn};
 use world::World;
 
+use crate::views::{self, MAX_VIEWS, View};
+
 const GIB: u64 = 1 << 30;
 const MIN_CPU_BUDGET: u64 = GIB;
 const MAX_CPU_BUDGET: u64 = 8 * GIB;
@@ -114,7 +116,7 @@ struct FileScene {
 
 enum ActiveScene {
     None,
-    Test { open: OpenId, changes: SceneChanges, state: TestSceneState },
+    Test { open: OpenId, changes: SceneChanges, views: Vec<View>, state: TestSceneState },
     File(Box<FileScene>),
 }
 
@@ -213,11 +215,23 @@ impl Loader {
         Some(classify_file_result(&mut self.latest_open, result))
     }
 
-    pub fn open_test(&mut self, changes: SceneChanges) -> OpenId {
+    pub fn open_test(&mut self, changes: SceneChanges, mut views: Vec<View>) -> OpenId {
         self.cancel_active();
         let open = self.next_open_id();
-        self.active = ActiveScene::Test { open, changes, state: TestSceneState::Pending };
+        views.truncate(MAX_VIEWS);
+        self.active = ActiveScene::Test { open, changes, views, state: TestSceneState::Pending };
         open
+    }
+
+    pub fn views(&self) -> Vec<View> {
+        match &self.active {
+            ActiveScene::None => Vec::new(),
+            ActiveScene::Test { views, .. } => views.clone(),
+            ActiveScene::File(scene) => match &scene.load {
+                Some(load) => load.views(),
+                None => scene.file.start.into_iter().map(views::from_map_start).collect(),
+            },
+        }
     }
 
     pub fn open_map(&mut self, file: MapFile, world: &mut World) -> OpenId {

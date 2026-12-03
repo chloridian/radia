@@ -9,8 +9,8 @@ use anyhow::Context;
 use assets::MapFile;
 use glam::{Vec2, Vec3};
 use mcp::{
-    CameraChange, CameraState, Change, MapState, Pending, Read, Reply, Request, SavedView, State,
-    ToolError,
+    CameraChange, CameraState, Change, MapState, Pending, Read, Reply, Request, SavedViewState,
+    State, ToolError,
 };
 use profiler::Profiler;
 use render::{
@@ -48,6 +48,7 @@ use crate::{
     settings::{Settings, SettingsPatch},
     test_scene,
     ui::{EguiOverlay, FrameTarget, Panels, ProfilerWindow, Ui, UiFrame, show_panels},
+    views::{self, View},
 };
 
 const OFF_SCREEN_WIDTH: u32 = 1280;
@@ -127,7 +128,7 @@ impl Viewer {
             instance.create_surface(Arc::clone(&window)).context("creating the window surface")?;
         let library = launch.library.clone().unwrap_or_else(loading::default_library);
         let mut loader = Loader::start(Arc::clone(&wake), library)?;
-        let settings = Settings::default();
+        let mut settings = Settings::default();
         let mut world = World::default();
         let mut launch_open = None;
         if let Some(value) = launch.map.as_deref() {
@@ -141,6 +142,7 @@ impl Viewer {
         } else {
             open_test_scene(&mut loader, &mut world)?;
         }
+        let navigation = initial_view(&loader.views(), &mut settings);
         let render = RenderThread::spawn(
             RenderStart { instance: instance.clone(), surface },
             EguiOverlay::default(),
@@ -161,7 +163,7 @@ impl Viewer {
             last_size: None,
             shown: false,
             input: Input::default(),
-            navigation: test_scene::overview(),
+            navigation,
             last_step: None,
             settings,
             profiler: Profiler::default(),
@@ -674,9 +676,10 @@ impl Viewer {
     }
 
     fn apply_mcp_changes(&mut self, frame: FrameId) {
-        let (navigation, settings) = (&mut self.navigation, &mut self.settings);
+        let (navigation, settings, loader) =
+            (&mut self.navigation, &mut self.settings, &self.loader);
         self.mcp.apply_changes(frame.get(), |change| match change {
-            Change::Camera(camera) => move_camera(navigation, *camera),
+            Change::Camera(camera) => move_camera(navigation, settings, &loader.views(), camera),
             Change::Settings(change) => {
                 let patch = mcp_bridge::settings_patch(settings, change)?;
                 settings.apply(&patch).map_err(|error| error.to_string())
@@ -810,6 +813,7 @@ impl Viewer {
         let reply = match &check.result {
             Ok(()) | Err(ShaderCheckError::Shader(_)) => Ok(build_state(StateInputs {
                 map: self.loader.status().as_ref().map(mcp_bridge::map_status),
+                saved_views: mcp_bridge::saved_views(&self.loader.views()),
                 benchmark: &self.benchmark,
                 navigation: &self.navigation,
                 settings: &self.settings,
@@ -960,10 +964,10 @@ impl Viewer {
                     Some(test_scene.ground),
                 );
                 self.world = test_scene.world;
-                self.loader.open_test(scene_changes)
+                self.loader.open_test(scene_changes, test_scene::views())
             }
         };
-        self.navigation = test_scene::overview();
+        self.navigation = initial_view(&self.loader.views(), &mut self.settings);
         self.last_step = None;
         Some(open)
     }
@@ -1143,7 +1147,9 @@ impl McpHandler<'_> {
             return;
         }
         let device_ready = self.device_generation.is_some() && !self.device_recovering;
+        let views = self.loader.views();
         let result = self.benchmark.start(
+            &views,
             self.navigation,
             self.settings,
             self.profiler.recording(),
@@ -1176,6 +1182,9 @@ impl McpHandler<'_> {
             Err(StartError::DeviceUnavailable) => {
                 pending.reply(Err(ToolError::DeviceLost("no GPU device is ready".to_owned())))
             }
+            Err(StartError::NotEnoughViews) => pending.reply(Err(ToolError::InvalidArguments(
+                "the open map needs at least two saved views for a benchmark".to_owned(),
+            ))),
         }
     }
 
@@ -1239,6 +1248,7 @@ impl McpHandler<'_> {
     fn state(&self) -> State {
         build_state(StateInputs {
             map: self.loader.status().as_ref().map(mcp_bridge::map_status),
+            saved_views: mcp_bridge::saved_views(&self.loader.views()),
             benchmark: self.benchmark,
             navigation: self.navigation,
             settings: self.settings,
@@ -1254,6 +1264,7 @@ impl McpHandler<'_> {
 
 struct StateInputs<'a> {
     map: Option<MapState>,
+    saved_views: Vec<SavedViewState>,
     benchmark: &'a Benchmark,
     navigation: &'a Navigation,
     settings: &'a Settings,
@@ -1281,7 +1292,7 @@ fn build_state(inputs: StateInputs<'_>) -> State {
             fov_degrees: inputs.settings.fov_degrees,
             speed: inputs.navigation.speed(),
         },
-        saved_views: SavedView::ALL,
+        saved_views: inputs.saved_views,
         settings: mcp_bridge::settings_state(inputs.settings),
         capabilities: inputs.capabilities.map(|capabilities| mcp::Capabilities {
             wireframe: capabilities.wireframe,
@@ -1317,11 +1328,21 @@ fn restore_benchmark_state(
     let _ = render;
 }
 
-fn move_camera(navigation: &mut Navigation, camera: CameraChange) -> Result<(), String> {
-    let (position, forward) = match camera {
-        CameraChange::View(view) => test_scene::view(view),
-        CameraChange::Look { position, forward } => {
-            (Vec3::from_array(position), Vec3::from_array(forward))
+fn move_camera(
+    navigation: &mut Navigation,
+    settings: &mut Settings,
+    views: &[View],
+    camera: &CameraChange,
+) -> Result<(), String> {
+    let (position, forward, fov_degrees) = match camera {
+        CameraChange::View(name) => {
+            let Some(view) = views.iter().find(|view| view.name == *name) else {
+                return Err(format!("no saved view is named \"{name}\""));
+            };
+            (view.position, view.forward, view.fov_degrees)
+        }
+        &CameraChange::Look { position, forward } => {
+            (Vec3::from_array(position), Vec3::from_array(forward), None)
         }
     };
     if !position.is_finite() || position.length() > MAX_DISTANCE {
@@ -1332,8 +1353,23 @@ fn move_camera(navigation: &mut Navigation, camera: CameraChange) -> Result<(), 
     if !forward.is_finite() || forward.length_squared() == 0.0 {
         return Err("the direction must be finite and nonzero".to_owned());
     }
+    if let Some(fov_degrees) = fov_degrees {
+        let patch = SettingsPatch { fov_degrees: Some(fov_degrees), ..SettingsPatch::default() };
+        settings.apply(&patch).map_err(|error| error.to_string())?;
+    }
     navigation.look(position, forward);
     Ok(())
+}
+
+fn initial_view(views: &[View], settings: &mut Settings) -> Navigation {
+    let view = views.first().cloned().unwrap_or_else(views::fallback_view);
+    if let Some(fov_degrees) = view.fov_degrees {
+        let patch = SettingsPatch { fov_degrees: Some(fov_degrees), ..SettingsPatch::default() };
+        if let Err(error) = settings.apply(&patch) {
+            warn!(view = %view.name, %error, "the view's field of view wasn't applied");
+        }
+    }
+    view.navigation()
 }
 
 fn open_test_scene(loader: &mut Loader, world: &mut World) -> anyhow::Result<OpenId> {
@@ -1341,7 +1377,7 @@ fn open_test_scene(loader: &mut Loader, world: &mut World) -> anyhow::Result<Ope
     let scene_changes =
         scene::scene_changes(&test_scene.world, test_scene.assets, Some(test_scene.ground));
     *world = test_scene.world;
-    Ok(loader.open_test(scene_changes))
+    Ok(loader.open_test(scene_changes, test_scene::views()))
 }
 
 fn apply_map_settings(settings: &mut Settings, map: Option<&MapFile>) {

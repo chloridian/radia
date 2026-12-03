@@ -17,6 +17,7 @@ const MAP_EXTENSION: &str = "map";
 const MAP_FORMAT_VERSION: u32 = 1;
 const MAX_MODELS: usize = 256;
 const MAX_MAP_BYTES: u64 = 1 << 20;
+const MAX_START_DISTANCE: f64 = 10_000.0;
 
 #[derive(Debug, Error)]
 pub enum MapError {
@@ -36,6 +37,8 @@ pub enum MapError {
     MissingFolder { path: PathBuf, source: io::Error },
     #[error("map {} names model \"{model}\": {rule}", path.display())]
     ModelPath { path: PathBuf, model: String, rule: PathRule },
+    #[error("map {} has a bad start view: {problem}", path.display())]
+    BadStart { path: PathBuf, problem: &'static str },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +49,7 @@ pub struct MapFile {
     pub models: Vec<PathBuf>,
     pub light: Option<MapLight>,
     pub ev100: Option<f32>,
+    pub start: Option<MapStart>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -56,6 +60,13 @@ pub struct MapLight {
     pub color: [f32; 3],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MapStart {
+    pub position: [f32; 3],
+    pub look_at: [f32; 3],
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawMap {
@@ -63,6 +74,7 @@ struct RawMap {
     models: Vec<String>,
     light: Option<MapLight>,
     ev100: Option<f32>,
+    start: Option<MapStart>,
 }
 
 pub fn read_map(path: &Path) -> Result<MapFile, MapError> {
@@ -84,6 +96,11 @@ pub fn read_map(path: &Path) -> Result<MapFile, MapError> {
     if raw.models.len() > MAX_MODELS {
         return Err(MapError::TooManyModels { path, count: raw.models.len() });
     }
+    if let Some(start) = raw.start
+        && let Err(problem) = validate_start(start)
+    {
+        return Err(MapError::BadStart { path, problem });
+    }
     let folder = map_folder(&path, &name)?;
     let mut models = Vec::with_capacity(raw.models.len());
     for model in raw.models {
@@ -92,7 +109,29 @@ pub fn read_map(path: &Path) -> Result<MapFile, MapError> {
             Err(rule) => return Err(MapError::ModelPath { path, model, rule }),
         }
     }
-    Ok(MapFile { name, path: shown, folder, models, light: raw.light, ev100: raw.ev100 })
+    Ok(MapFile {
+        name,
+        path: shown,
+        folder,
+        models,
+        light: raw.light,
+        ev100: raw.ev100,
+        start: raw.start,
+    })
+}
+
+fn validate_start(start: MapStart) -> Result<(), &'static str> {
+    if !start.position.iter().chain(&start.look_at).all(|value| value.is_finite()) {
+        return Err("a start value isn't finite");
+    }
+    let [x, y, z] = start.position.map(f64::from);
+    if (x * x + y * y + z * z).sqrt() > MAX_START_DISTANCE {
+        return Err("the start position is more than 10 km from the origin");
+    }
+    if start.position == start.look_at {
+        return Err("the start position and look_at are the same");
+    }
+    Ok(())
 }
 
 fn map_name(path: &Path) -> Option<&str> {
@@ -137,7 +176,8 @@ mod tests {
         "version": 1,
         "models": ["sponza.gltf", "sponza_curtains.gltf"],
         "light": { "illuminance": 100000, "direction": [0.3, -1.0, 0.2], "color": [1, 1, 1] },
-        "ev100": 14
+        "ev100": 14,
+        "start": { "position": [0, 1.7, 5], "look_at": [0, 1.7, 0] }
     }"#;
 
     type ErrorCheck = fn(&MapError) -> bool;
@@ -165,6 +205,7 @@ mod tests {
                 color: [1.0, 1.0, 1.0],
             }),
             ev100: Some(14.0),
+            start: Some(MapStart { position: [0.0, 1.7, 5.0], look_at: [0.0, 1.7, 0.0] }),
         };
         assert_eq!(read_map(&path).expect("reading the map failed"), expected);
     }
@@ -177,6 +218,7 @@ mod tests {
         assert_eq!(map.models, Vec::<PathBuf>::new());
         assert_eq!(map.light, None);
         assert_eq!(map.ev100, None);
+        assert_eq!(map.start, None);
     }
 
     #[test]
@@ -184,7 +226,7 @@ mod tests {
         let too_many: Vec<String> =
             (0..=MAX_MODELS).map(|index| format!("m{index}.gltf")).collect();
         let too_many = format!(r#"{{"version": 1, "models": {too_many:?}}}"#);
-        let cases: [(&str, ErrorCheck); 7] = [
+        let cases: [(&str, ErrorCheck); 10] = [
             ("not json", |error| matches!(error, MapError::Json { .. })),
             (r#"{"version": 1, "models": [], "extra": 1}"#, |error| {
                 matches!(error, MapError::Json { .. })
@@ -204,6 +246,18 @@ mod tests {
             (r#"{"version": 1, "models": ["../x.gltf"]}"#, |error| {
                 matches!(error, MapError::ModelPath { rule: PathRule::Parent, .. })
             }),
+            (
+                r#"{"version": 1, "models": [], "start": {"position": [1e40, 0, 0], "look_at": [0, 0, 0]}}"#,
+                |error| matches!(error, MapError::BadStart { .. }),
+            ),
+            (
+                r#"{"version": 1, "models": [], "start": {"position": [10001, 0, 0], "look_at": [0, 0, 0]}}"#,
+                |error| matches!(error, MapError::BadStart { .. }),
+            ),
+            (
+                r#"{"version": 1, "models": [], "start": {"position": [1, 2, 3], "look_at": [1, 2, 3]}}"#,
+                |error| matches!(error, MapError::BadStart { .. }),
+            ),
         ];
         let dir = TempDir::new();
         for (index, (contents, expected)) in cases.into_iter().enumerate() {

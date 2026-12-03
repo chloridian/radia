@@ -25,8 +25,8 @@ use crate::{
     request::{
         CameraChange, CaptureArgs, CaptureTarget, Change, ChangeId, ChangeStatus,
         CompareCapturesArgs, LogLevel, LogQuery, MAX_READ_PIXELS, MapTarget, PAGE_LIMIT,
-        PROFILE_FRAMES, Page, ProfileQuery, Read, ReadPixelsArgs, Reply, Request, SavedView,
-        SettingsChange, ToolError,
+        PROFILE_FRAMES, Page, ProfileQuery, Read, ReadPixelsArgs, Reply, Request, SettingsChange,
+        ToolError,
     },
 };
 
@@ -35,6 +35,7 @@ const DEFAULT_LIMIT: Duration = Duration::from_secs(10);
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
 const DEFAULT_PROFILE_FRAMES: u32 = 120;
 const MAX_TEXTURE_NAME: usize = 128;
+const MAX_VIEW_NAME: usize = 128;
 const MAX_MAP_NAME: usize = 128;
 const MAX_MAP_PATH: usize = 1024;
 
@@ -65,8 +66,10 @@ struct GetChangeArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SetCameraArgs {
-    #[schemars(description = "A saved view. Use this or position and forward, not both.")]
-    view: Option<SavedView>,
+    #[schemars(
+        description = "Name of a saved view from get_state. Use this or position and forward, not both."
+    )]
+    view: Option<String>,
     #[schemars(description = "Position in meters, at most 10 km from the origin.")]
     position: Option<[f32; 3]>,
     #[schemars(description = "Direction to look in. Can't be zero; pitch is limited to 89°.")]
@@ -144,7 +147,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Gets the current frame, build type, camera, settings, saved views, GPU capabilities, device status, benchmark status and draw errors. In dev builds, set check_shaders to run an immediate shader check first."
+        description = "Gets the current frame, build type, camera, settings, the open map's saved views, GPU capabilities, device status, benchmark status and draw errors. In dev builds, set check_shaders to run an immediate shader check first."
     )]
     async fn get_state(
         &self,
@@ -167,7 +170,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Moves the camera to a saved view, or to a position looking in a direction. Stops any camera movement. Returns the change ID and the first frame that uses it."
+        description = "Moves the camera to one of the open map's saved views by name, or to a position looking in a direction. Stops any camera movement. Returns the change ID and the first frame that uses it."
     )]
     async fn set_camera(
         &self,
@@ -175,7 +178,14 @@ impl Tools {
         cancel: CancellationToken,
     ) -> Result<CallToolResult, ErrorData> {
         let camera = match (args.view, args.position, args.forward) {
-            (Some(view), None, None) => CameraChange::View(view),
+            (Some(view), None, None) => {
+                if view.is_empty() || view.len() > MAX_VIEW_NAME {
+                    return Ok(failed(&ToolError::InvalidArguments(
+                        "view name must be non-empty and at most 128 bytes".to_owned(),
+                    )));
+                }
+                CameraChange::View(view)
+            }
             (None, Some(position), Some(forward)) => CameraChange::Look { position, forward },
             _ => {
                 return Ok(failed(&ToolError::InvalidArguments(
@@ -394,7 +404,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Starts an automated benchmark at 1920x1080 with panels hidden, vsync off and no frame limit. Draws 300 warmup frames and 1800 measured frames along a deterministic path through the saved views. Returns immediately; poll get_benchmark for status and results."
+        description = "Starts an automated benchmark at 1920x1080 with panels hidden, vsync off and no frame limit. Draws 300 warmup frames and 1800 measured frames along a deterministic path through the open map's saved views. Returns immediately; poll get_benchmark for status and results."
     )]
     async fn start_benchmark(
         &self,

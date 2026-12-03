@@ -13,6 +13,7 @@ mod settings;
 mod test_scene;
 mod ui;
 mod viewer;
+mod views;
 
 use std::{env, path::PathBuf, process::ExitCode, sync::Arc};
 
