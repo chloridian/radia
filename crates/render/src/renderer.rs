@@ -472,10 +472,19 @@ impl Renderer {
 
         let tone_map_group = OnceCell::new();
         let copy_group = OnceCell::new();
-        let limits = GraphLimits { max_dimension: gpu.device.limits().max_texture_dimension_2d };
+        let limits = GraphLimits {
+            max_dimension: gpu.device.limits().max_texture_dimension_2d,
+            max_array_layers: gpu.device.limits().max_texture_array_layers,
+        };
         let mut graph = Graph::new(limits);
-        let desc =
-            |format, width, height| TextureDesc { width, height, format, samples: 1, mips: 1 };
+        let desc = |format, width, height| TextureDesc {
+            width,
+            height,
+            format,
+            samples: 1,
+            mips: 1,
+            layers: 1,
+        };
         let (width, height) = (size.width.get(), size.height.get());
         let scene_format =
             if debug_view == DebugView::Brightness { BRIGHTNESS } else { SCENE_COLOR };
@@ -508,7 +517,11 @@ impl Renderer {
                         texture: scene_color,
                         load: ColorLoad::Clear(background(settings, debug_view)),
                     }],
-                    depth: Some(DepthTarget { texture: depth, load: DepthLoad::Clear(0.0) }),
+                    depth: Some(DepthTarget {
+                        texture: depth,
+                        load: DepthLoad::Clear(0.0),
+                        layer: 0,
+                    }),
                     reads: &[],
                 },
                 move |pass, _| {

@@ -3,10 +3,10 @@ use render::{
     ColorLoad, ColorTarget, DepthLoad, DepthTarget, Graph, GraphLimits, RenderPassDesc, TextureDesc,
 };
 
-const LIMITS: GraphLimits = GraphLimits { max_dimension: 8192 };
+const LIMITS: GraphLimits = GraphLimits { max_dimension: 8192, max_array_layers: 256 };
 
 fn desc(format: wgpu::TextureFormat) -> TextureDesc {
-    TextureDesc { width: 1920, height: 1080, format, samples: 1, mips: 1 }
+    TextureDesc { width: 1920, height: 1080, format, samples: 1, mips: 1, layers: 1 }
 }
 
 #[divan::bench(args = [4, 40, 256])]
@@ -22,7 +22,7 @@ fn build_and_plan(bencher: Bencher, passes: usize) {
                     texture: previous,
                     load: ColorLoad::Clear(wgpu::Color::BLACK),
                 }],
-                depth: Some(DepthTarget { texture: depth, load: DepthLoad::Clear(0.0) }),
+                depth: Some(DepthTarget { texture: depth, load: DepthLoad::Clear(0.0), layer: 0 }),
                 reads: &[],
             },
             |_, _| {},

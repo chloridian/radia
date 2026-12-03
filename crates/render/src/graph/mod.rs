@@ -18,7 +18,8 @@ pub const MAX_TEXTURES: usize = 1024;
 
 static NEXT_GRAPH: AtomicU32 = AtomicU32::new(1);
 
-type RecordPass<'a> = Box<dyn FnOnce(&mut PassEncoder<'_>, &PassResources<'_>) + 'a>;
+type RecordRender<'a> = Box<dyn FnOnce(&mut PassEncoder<'_>, &PassResources<'_>) + 'a>;
+type RecordCompute<'a> = Box<dyn FnOnce(&mut wgpu::ComputePass<'_>, &PassResources<'_>) + 'a>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TextureDesc {
@@ -27,6 +28,7 @@ pub struct TextureDesc {
     pub format: wgpu::TextureFormat,
     pub samples: u32,
     pub mips: u32,
+    pub layers: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -57,6 +59,7 @@ pub enum DepthLoad {
 pub struct DepthTarget {
     pub texture: TextureId,
     pub load: DepthLoad,
+    pub layer: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -67,9 +70,17 @@ pub struct RenderPassDesc<'d> {
     pub reads: &'d [TextureId],
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ComputePassDesc<'d> {
+    pub marker: GpuMarker,
+    pub reads: &'d [TextureId],
+    pub writes: &'d [TextureId],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GraphLimits {
     pub max_dimension: u32,
+    pub max_array_layers: u32,
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -101,6 +112,7 @@ pub enum GraphError {
 pub struct PassResources<'r> {
     pub device: &'r wgpu::Device,
     views: &'r [Option<wgpu::TextureView>],
+    textures: &'r [Option<wgpu::Texture>],
     graph: u32,
 }
 
@@ -110,6 +122,13 @@ impl PassResources<'_> {
             return None;
         }
         self.views.get(texture.index as usize)?.as_ref()
+    }
+
+    pub fn texture(&self, texture: TextureId) -> Option<&wgpu::Texture> {
+        if texture.graph != self.graph {
+            return None;
+        }
+        self.textures.get(texture.index as usize)?.as_ref()
     }
 }
 
@@ -177,13 +196,16 @@ struct TextureNode {
     kind: TextureKind,
 }
 
+enum PassKind<'a> {
+    Render { color: Vec<ColorTarget>, depth: Option<DepthTarget>, record: RecordRender<'a> },
+    Compute { writes: Vec<TextureId>, record: RecordCompute<'a> },
+}
+
 struct PassNode<'a> {
     marker: GpuMarker,
     level: u8,
-    color: Vec<ColorTarget>,
-    depth: Option<DepthTarget>,
     reads: Vec<TextureId>,
-    record: RecordPass<'a>,
+    kind: PassKind<'a>,
 }
 
 struct GroupNode {
@@ -249,10 +271,29 @@ impl<'a> Graph<'a> {
         self.passes.push(PassNode {
             marker: desc.marker,
             level: self.level,
-            color: desc.color.to_vec(),
-            depth: desc.depth,
             reads: desc.reads.to_vec(),
-            record: Box::new(record),
+            kind: PassKind::Render {
+                color: desc.color.to_vec(),
+                depth: desc.depth,
+                record: Box::new(record),
+            },
+        });
+    }
+
+    pub fn compute(
+        &mut self,
+        desc: ComputePassDesc<'_>,
+        record: impl FnOnce(&mut wgpu::ComputePass<'_>, &PassResources<'_>) + 'a,
+    ) {
+        if self.passes.len() >= MAX_PASSES {
+            self.fail(GraphError::TooManyPasses);
+            return;
+        }
+        self.passes.push(PassNode {
+            marker: desc.marker,
+            level: self.level,
+            reads: desc.reads.to_vec(),
+            kind: PassKind::Compute { writes: desc.writes.to_vec(), record: Box::new(record) },
         });
     }
 
@@ -297,7 +338,11 @@ impl<'a> Graph<'a> {
         else {
             return Err(CaptureError::UnknownTexture { name: name.to_owned() });
         };
-        if node.kind != TextureKind::Temporary || node.desc.samples != 1 || node.desc.mips != 1 {
+        if node.kind != TextureKind::Temporary
+            || node.desc.samples != 1
+            || node.desc.mips != 1
+            || node.desc.layers != 1
+        {
             return Err(CaptureError::NotCopyable { name: node.name });
         }
         let Some(last_write_pass) = plan.last_writes.get(texture_index).copied().flatten() else {
@@ -334,7 +379,10 @@ impl<'a> Graph<'a> {
                 samples: node.desc.samples,
                 mips: node.desc.mips,
                 slot: plan.texture_slots.get(index).copied().flatten(),
-                copyable: node.kind == TextureKind::Temporary && node.desc.samples == 1,
+                copyable: node.kind == TextureKind::Temporary
+                    && node.desc.samples == 1
+                    && node.desc.mips == 1
+                    && node.desc.layers == 1,
             })
             .collect();
         let name_of = |id: TextureId| {
@@ -344,11 +392,19 @@ impl<'a> Graph<'a> {
             .passes
             .iter()
             .map(|pass| {
-                let mut writes: Vec<&'static str> =
-                    pass.color.iter().map(|target| name_of(target.texture)).collect();
-                if let Some(depth) = pass.depth {
-                    writes.push(name_of(depth.texture));
-                }
+                let writes = match &pass.kind {
+                    PassKind::Render { color, depth, .. } => {
+                        let mut writes: Vec<&'static str> =
+                            color.iter().map(|target| name_of(target.texture)).collect();
+                        if let Some(depth) = depth {
+                            writes.push(name_of(depth.texture));
+                        }
+                        writes
+                    }
+                    PassKind::Compute { writes, .. } => {
+                        writes.iter().map(|&id| name_of(id)).collect()
+                    }
+                };
                 let reads = pass.reads.iter().map(|&id| name_of(id)).collect();
                 GraphPassInfo {
                     name: pass.marker.name,
@@ -379,7 +435,16 @@ impl<'a> Graph<'a> {
                     .map(|pooled| pooled.view.clone()),
             })
             .collect();
-        let resources = PassResources { device, views: &views, graph: self.id };
+        let textures: Vec<Option<wgpu::Texture>> = (0..self.textures.len())
+            .map(|index| match self.textures[index].kind {
+                TextureKind::Output => None,
+                TextureKind::Temporary => plan.texture_slots[index]
+                    .and_then(|slot| slot_views.get(slot))
+                    .map(|pooled| pooled.texture.clone()),
+            })
+            .collect();
+        let resources =
+            PassResources { device, views: &views, textures: &textures, graph: self.id };
         let mut groups = self.groups;
         groups.sort_by_key(|group| (group.first, group.level));
         let mut open: Vec<usize> = Vec::new();
@@ -396,25 +461,70 @@ impl<'a> Graph<'a> {
                     queries.group(group.name, group.level);
                 }
             }
-            let color: Vec<Option<wgpu::RenderPassColorAttachment<'_>>> =
-                pass.color.iter().map(|target| color_attachment(target, &resources)).collect();
-            let depth = pass.depth.and_then(|target| depth_attachment(target, &resources));
-            let timestamp_writes =
-                queries.as_deref_mut().and_then(|queries| queries.pass(pass.marker, pass.level));
-            let timed = timestamp_writes.is_some();
-            let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(pass.marker.name),
-                color_attachments: &color,
-                depth_stencil_attachment: depth,
-                timestamp_writes,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            let mut pass_encoder = PassEncoder::new(render_pass);
-            (pass.record)(&mut pass_encoder, &resources);
-            let stats = pass_encoder.finish();
-            if timed && let Some(queries) = queries.as_deref_mut() {
-                queries.stats(stats);
+            match pass.kind {
+                PassKind::Render { color, depth, record } => {
+                    let color: Vec<Option<wgpu::RenderPassColorAttachment<'_>>> =
+                        color.iter().map(|target| color_attachment(target, &resources)).collect();
+                    let depth_layer_view = depth.and_then(|target| {
+                        let desc = self.textures.get(target.texture.index as usize)?.desc;
+                        if target.layer > 0 || desc.layers > 1 {
+                            let texture = resources.texture(target.texture)?;
+                            Some(texture.create_view(&wgpu::TextureViewDescriptor {
+                                dimension: Some(wgpu::TextureViewDimension::D2),
+                                base_array_layer: target.layer,
+                                array_layer_count: Some(1),
+                                base_mip_level: 0,
+                                mip_level_count: Some(1),
+                                ..wgpu::TextureViewDescriptor::default()
+                            }))
+                        } else {
+                            None
+                        }
+                    });
+                    let depth = depth.and_then(|target| {
+                        let view = match &depth_layer_view {
+                            Some(view) => view,
+                            None => resources.view(target.texture)?,
+                        };
+                        Some(depth_attachment(target, view))
+                    });
+                    let timestamp_writes = queries
+                        .as_deref_mut()
+                        .and_then(|queries| queries.pass(pass.marker, pass.level));
+                    let timed = timestamp_writes.is_some();
+                    let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some(pass.marker.name),
+                        color_attachments: &color,
+                        depth_stencil_attachment: depth,
+                        timestamp_writes,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    let mut pass_encoder = PassEncoder::new(render_pass);
+                    record(&mut pass_encoder, &resources);
+                    let stats = pass_encoder.finish();
+                    if timed && let Some(queries) = queries.as_deref_mut() {
+                        queries.stats(stats);
+                    }
+                }
+                PassKind::Compute { record, .. } => {
+                    let timestamp_writes = queries
+                        .as_deref_mut()
+                        .and_then(|queries| queries.pass(pass.marker, pass.level))
+                        .map(|writes| wgpu::ComputePassTimestampWrites {
+                            query_set: writes.query_set,
+                            beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+                            end_of_pass_write_index: writes.end_of_pass_write_index,
+                        });
+                    {
+                        let mut compute_pass =
+                            encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                                label: Some(pass.marker.name),
+                                timestamp_writes,
+                            });
+                        record(&mut compute_pass, &resources);
+                    }
+                }
             }
             if let Some(copy) = &capture
                 && copy.last_write_pass == index
@@ -462,53 +572,85 @@ impl<'a> Graph<'a> {
         let mut lifetimes: Vec<Option<(usize, usize)>> = vec![None; count];
         let mut last_writes: Vec<Option<usize>> = vec![None; count];
         for (index, pass) in self.passes.iter().enumerate() {
-            let targets = self.check_pass(pass)?;
-            for &read in &pass.reads {
-                let texture = self.node(read);
-                if !written[read.index as usize] {
-                    return Err(GraphError::ReadBeforeWrite {
-                        pass: pass.marker.name,
-                        texture: texture.name,
-                    });
+            match &pass.kind {
+                PassKind::Render { color, depth, .. } => {
+                    let targets =
+                        self.check_render_pass(pass.marker.name, color, *depth, &pass.reads)?;
+                    for &read in &pass.reads {
+                        let texture = self.node(read);
+                        if !written[read.index as usize] {
+                            return Err(GraphError::ReadBeforeWrite {
+                                pass: pass.marker.name,
+                                texture: texture.name,
+                            });
+                        }
+                        if targets.contains(&read.index) {
+                            return Err(GraphError::ReadAndWrite {
+                                pass: pass.marker.name,
+                                texture: texture.name,
+                            });
+                        }
+                        if texture.desc.samples != 1
+                            || texture.desc.format.is_depth_stencil_format()
+                        {
+                            return Err(GraphError::WrongUse {
+                                pass: pass.marker.name,
+                                texture: texture.name,
+                            });
+                        }
+                        usage[read.index as usize] |= wgpu::TextureUsages::TEXTURE_BINDING;
+                        extend(&mut lifetimes[read.index as usize], index);
+                    }
+                    let loads = color
+                        .iter()
+                        .filter(|target| matches!(target.load, ColorLoad::Load))
+                        .map(|target| target.texture)
+                        .chain(
+                            depth
+                                .filter(|depth| matches!(depth.load, DepthLoad::Load))
+                                .map(|depth| depth.texture),
+                        );
+                    for loaded in loads {
+                        if !written[loaded.index as usize] {
+                            return Err(GraphError::ReadBeforeWrite {
+                                pass: pass.marker.name,
+                                texture: self.node(loaded).name,
+                            });
+                        }
+                    }
+                    for &target in &targets {
+                        written[target as usize] = true;
+                        usage[target as usize] |= wgpu::TextureUsages::RENDER_ATTACHMENT;
+                        extend(&mut lifetimes[target as usize], index);
+                        last_writes[target as usize] = Some(index);
+                    }
                 }
-                if targets.contains(&read.index) {
-                    return Err(GraphError::ReadAndWrite {
-                        pass: pass.marker.name,
-                        texture: texture.name,
-                    });
+                PassKind::Compute { writes, .. } => {
+                    let targets = self.check_compute_pass(pass.marker.name, writes, &pass.reads)?;
+                    for &read in &pass.reads {
+                        let texture = self.node(read);
+                        if !written[read.index as usize] {
+                            return Err(GraphError::ReadBeforeWrite {
+                                pass: pass.marker.name,
+                                texture: texture.name,
+                            });
+                        }
+                        if targets.contains(&read.index) {
+                            return Err(GraphError::ReadAndWrite {
+                                pass: pass.marker.name,
+                                texture: texture.name,
+                            });
+                        }
+                        usage[read.index as usize] |= wgpu::TextureUsages::TEXTURE_BINDING;
+                        extend(&mut lifetimes[read.index as usize], index);
+                    }
+                    for &target in &targets {
+                        written[target as usize] = true;
+                        usage[target as usize] |= wgpu::TextureUsages::STORAGE_BINDING;
+                        extend(&mut lifetimes[target as usize], index);
+                        last_writes[target as usize] = Some(index);
+                    }
                 }
-                if texture.desc.samples != 1 || texture.desc.format.is_depth_stencil_format() {
-                    return Err(GraphError::WrongUse {
-                        pass: pass.marker.name,
-                        texture: texture.name,
-                    });
-                }
-                usage[read.index as usize] |= wgpu::TextureUsages::TEXTURE_BINDING;
-                extend(&mut lifetimes[read.index as usize], index);
-            }
-            let loads = pass
-                .color
-                .iter()
-                .filter(|target| matches!(target.load, ColorLoad::Load))
-                .map(|target| target.texture)
-                .chain(
-                    pass.depth
-                        .filter(|depth| matches!(depth.load, DepthLoad::Load))
-                        .map(|depth| depth.texture),
-                );
-            for loaded in loads {
-                if !written[loaded.index as usize] {
-                    return Err(GraphError::ReadBeforeWrite {
-                        pass: pass.marker.name,
-                        texture: self.node(loaded).name,
-                    });
-                }
-            }
-            for &target in &targets {
-                written[target as usize] = true;
-                usage[target as usize] |= wgpu::TextureUsages::RENDER_ATTACHMENT;
-                extend(&mut lifetimes[target as usize], index);
-                last_writes[target as usize] = Some(index);
             }
         }
         Ok(Analysis { usage, lifetimes, last_writes })
@@ -543,48 +685,48 @@ impl<'a> Graph<'a> {
         let max = self.limits.max_dimension;
         (1..=max).contains(&desc.width)
             && (1..=max).contains(&desc.height)
-            && matches!(desc.samples, 1 | 4)
+            && (1..=self.limits.max_array_layers).contains(&desc.layers)
             && desc.mips >= 1
             && desc.mips <= max_mip_levels(desc.width, desc.height)
-            && (desc.samples == 1 || desc.mips == 1)
+            && (desc.samples == 1 || (desc.samples == 4 && desc.mips == 1 && desc.layers == 1))
     }
 
-    fn check_pass(&self, pass: &PassNode<'_>) -> Result<Vec<u32>, GraphError> {
-        let ids = pass
-            .color
+    fn check_render_pass(
+        &self,
+        pass_name: &'static str,
+        color: &[ColorTarget],
+        depth: Option<DepthTarget>,
+        reads: &[TextureId],
+    ) -> Result<Vec<u32>, GraphError> {
+        let ids = color
             .iter()
             .map(|target| target.texture)
-            .chain(pass.depth.map(|depth| depth.texture))
-            .chain(pass.reads.iter().copied());
+            .chain(depth.map(|depth| depth.texture))
+            .chain(reads.iter().copied());
         for id in ids {
             if !self.owns(id) {
-                return Err(GraphError::ForeignTexture { pass: pass.marker.name });
+                return Err(GraphError::ForeignTexture { pass: pass_name });
             }
         }
-        let mut targets: Vec<u32> = Vec::with_capacity(pass.color.len() + 1);
-        for target in &pass.color {
+        let mut targets: Vec<u32> = Vec::with_capacity(color.len() + 1);
+        for target in color {
             let texture = self.node(target.texture);
             if texture.desc.format.is_depth_stencil_format() {
-                return Err(GraphError::WrongUse { pass: pass.marker.name, texture: texture.name });
+                return Err(GraphError::WrongUse { pass: pass_name, texture: texture.name });
             }
             if targets.contains(&target.texture.index) {
-                return Err(GraphError::DuplicateTarget {
-                    pass: pass.marker.name,
-                    texture: texture.name,
-                });
+                return Err(GraphError::DuplicateTarget { pass: pass_name, texture: texture.name });
             }
             targets.push(target.texture.index);
         }
-        if let Some(depth) = pass.depth {
+        if let Some(depth) = depth {
             let texture = self.node(depth.texture);
-            if !texture.desc.format.is_depth_stencil_format() {
-                return Err(GraphError::WrongUse { pass: pass.marker.name, texture: texture.name });
+            if !texture.desc.format.is_depth_stencil_format() || depth.layer >= texture.desc.layers
+            {
+                return Err(GraphError::WrongUse { pass: pass_name, texture: texture.name });
             }
             if targets.contains(&depth.texture.index) {
-                return Err(GraphError::DuplicateTarget {
-                    pass: pass.marker.name,
-                    texture: texture.name,
-                });
+                return Err(GraphError::DuplicateTarget { pass: pass_name, texture: texture.name });
             }
             targets.push(depth.texture.index);
         }
@@ -593,10 +735,38 @@ impl<'a> Graph<'a> {
             (desc.width, desc.height, desc.samples)
         });
         let Some(first) = shapes.next() else {
-            return Err(GraphError::NoTargets { pass: pass.marker.name });
+            return Err(GraphError::NoTargets { pass: pass_name });
         };
         if shapes.any(|shape| shape != first) {
-            return Err(GraphError::MismatchedTargets { pass: pass.marker.name });
+            return Err(GraphError::MismatchedTargets { pass: pass_name });
+        }
+        Ok(targets)
+    }
+
+    fn check_compute_pass(
+        &self,
+        pass_name: &'static str,
+        writes: &[TextureId],
+        reads: &[TextureId],
+    ) -> Result<Vec<u32>, GraphError> {
+        for &id in writes.iter().chain(reads.iter()) {
+            if !self.owns(id) {
+                return Err(GraphError::ForeignTexture { pass: pass_name });
+            }
+        }
+        let mut targets: Vec<u32> = Vec::with_capacity(writes.len());
+        for &id in writes {
+            let texture = self.node(id);
+            if texture.kind != TextureKind::Temporary
+                || texture.desc.samples != 1
+                || texture.desc.format.is_depth_stencil_format()
+            {
+                return Err(GraphError::WrongUse { pass: pass_name, texture: texture.name });
+            }
+            if targets.contains(&id.index) {
+                return Err(GraphError::DuplicateTarget { pass: pass_name, texture: texture.name });
+            }
+            targets.push(id.index);
         }
         Ok(targets)
     }
@@ -657,10 +827,9 @@ fn color_attachment<'r>(
 
 fn depth_attachment<'r>(
     target: DepthTarget,
-    resources: &'r PassResources<'r>,
-) -> Option<wgpu::RenderPassDepthStencilAttachment<'r>> {
-    let view = resources.view(target.texture)?;
-    Some(wgpu::RenderPassDepthStencilAttachment {
+    view: &'r wgpu::TextureView,
+) -> wgpu::RenderPassDepthStencilAttachment<'r> {
+    wgpu::RenderPassDepthStencilAttachment {
         view,
         depth_ops: Some(wgpu::Operations {
             load: match target.load {
@@ -670,7 +839,7 @@ fn depth_attachment<'r>(
             store: wgpu::StoreOp::Store,
         }),
         stencil_ops: None,
-    })
+    }
 }
 
 fn max_mip_levels(width: u32, height: u32) -> u32 {

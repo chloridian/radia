@@ -97,9 +97,11 @@ impl TexturePool {
             });
         }
         self.free_unused(memory, submissions.last_submitted(), |pooled| {
-            let size = (pooled.slot.desc.width, pooled.slot.desc.height);
+            let size = (pooled.slot.desc.width, pooled.slot.desc.height, pooled.slot.desc.layers);
             frame - pooled.last_used >= UNUSED_FRAMES
-                || !slots.iter().any(|slot| (slot.desc.width, slot.desc.height) == size)
+                || !slots
+                    .iter()
+                    .any(|slot| (slot.desc.width, slot.desc.height, slot.desc.layers) == size)
         });
         Ok(views)
     }
@@ -183,7 +185,11 @@ fn create(
     let scope = ErrorScope::push(device);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(name),
-        size: wgpu::Extent3d { width: desc.width, height: desc.height, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: desc.width,
+            height: desc.height,
+            depth_or_array_layers: desc.layers,
+        },
         mip_level_count: desc.mips,
         sample_count: desc.samples,
         dimension: wgpu::TextureDimension::D2,
@@ -202,10 +208,14 @@ fn create(
 fn estimated_bytes(slot: &SlotDesc) -> u64 {
     let desc = slot.desc;
     let texel = u64::from(desc.format.block_copy_size(None).unwrap_or(FALLBACK_TEXEL_BYTES));
-    let base = u64::from(desc.width) * u64::from(desc.height) * texel * u64::from(desc.samples);
+    let base = u64::from(desc.width)
+        .saturating_mul(u64::from(desc.height))
+        .saturating_mul(texel)
+        .saturating_mul(u64::from(desc.samples))
+        .saturating_mul(u64::from(desc.layers));
     mip_chain_bytes(base, desc.mips)
 }
 
 fn mip_chain_bytes(base: u64, mips: u32) -> u64 {
-    if mips > 1 { base / 3 * 4 } else { base }
+    if mips > 1 { (base / 3).saturating_mul(4) } else { base }
 }

@@ -34,9 +34,9 @@ pub use frame::{
 #[cfg(debug_assertions)]
 pub use frame::{ShaderCheck, ShaderCheckError};
 pub use graph::{
-    ColorLoad, ColorTarget, DepthLoad, DepthTarget, Graph, GraphError, GraphLimits, MAX_PASSES,
-    MAX_TEXTURES, PassResources, Plan, RenderPassDesc, SlotDesc, TextureDesc,
-    TextureId as GraphTextureId,
+    ColorLoad, ColorTarget, ComputePassDesc, DepthLoad, DepthTarget, Graph, GraphError,
+    GraphLimits, MAX_PASSES, MAX_TEXTURES, PassResources, Plan, RenderPassDesc, SlotDesc,
+    TextureDesc, TextureId as GraphTextureId,
 };
 pub use memory::{MemoryCategory, MemoryError, Reservation};
 pub use overlay::{Overlay, OverlayError, OverlayGpu};
