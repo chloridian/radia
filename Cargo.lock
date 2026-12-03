@@ -130,6 +130,8 @@ name = "assets"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tracing",
 ]

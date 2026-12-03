@@ -433,8 +433,8 @@ mod tests {
     fn evict_removes_only_old_temporary_files() {
         let dir = TempDir::new();
         let cache = dir.cache();
-        let old = cache.assets.join(format!("{}.tex.tmp-1-1", key(1)));
-        let fresh = cache.assets.join(format!("{}.tex.tmp-1-2", key(2)));
+        let old = cache.assets.join(format!("{}.tex_c.tmp-1-1", key(1)));
+        let fresh = cache.assets.join(format!("{}.tex_c.tmp-1-2", key(2)));
         for (path, age) in [(&old, 2 * 60 * 60), (&fresh, 60)] {
             fs::write(path, b"partial").expect("writing a temporary file failed");
             set_age(path, Duration::from_secs(age));
@@ -442,5 +442,16 @@ mod tests {
         cache.evict(u64::MAX, &HashSet::new()).expect("evicting failed");
         assert!(!old.exists());
         assert!(fresh.exists());
+    }
+
+    #[test]
+    fn evict_ignores_files_with_other_extensions() {
+        let dir = TempDir::new();
+        let cache = dir.cache();
+        let old_extension = cache.assets.join(format!("{}.tex", key(1)));
+        fs::write(&old_extension, b"product").expect("writing the file failed");
+        let report = cache.evict(0, &HashSet::new()).expect("evicting failed");
+        assert_eq!(report, EvictReport::default());
+        assert!(old_extension.exists());
     }
 }

@@ -36,9 +36,9 @@ impl ProductKind {
 
     fn extension(self) -> &'static str {
         match self {
-            Self::Texture => "tex",
-            Self::Model => "mdl",
-            Self::Material => "mat",
+            Self::Texture => "tex_c",
+            Self::Model => "mdl_c",
+            Self::Material => "mat_c",
         }
     }
 
@@ -142,35 +142,12 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> CacheError {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs, process,
-        sync::atomic::{AtomicU64, Ordering},
-    };
-
     use super::*;
-
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
-    pub(super) struct TempDir(pub(super) PathBuf);
+    pub(super) use crate::test_dir::TempDir;
 
     impl TempDir {
-        pub(super) fn new() -> Self {
-            let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-            let path = env::temp_dir().join(format!("radia-assets-cache-{}-{id}", process::id()));
-            fs::create_dir_all(&path).expect("creating temp dir failed");
-            Self(path)
-        }
-
         pub(super) fn cache(&self) -> Cache {
             Cache::open(self.0.join("cache")).expect("opening the cache failed")
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            if let Err(error) = fs::remove_dir_all(&self.0) {
-                assert_eq!(error.kind(), io::ErrorKind::NotFound);
-            }
         }
     }
 

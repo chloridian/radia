@@ -49,16 +49,16 @@ mod tests {
     #[test]
     fn write_atomic_leaves_no_temporary_file() {
         let dir = TempDir::new();
-        let path = dir.0.join("product.tex");
+        let path = dir.0.join("product.tex_c");
         write_atomic(&path, &[b"head", b"body"]).expect("writing failed");
-        assert_eq!(names(&dir.0), [OsString::from("product.tex")]);
+        assert_eq!(names(&dir.0), [OsString::from("product.tex_c")]);
         assert_eq!(fs::read(&path).expect("reading failed"), b"headbody");
     }
 
     #[test]
     fn write_atomic_replaces_existing_file() {
         let dir = TempDir::new();
-        let path = dir.0.join("product.tex");
+        let path = dir.0.join("product.tex_c");
         write_atomic(&path, &[b"first"]).expect("first write failed");
         write_atomic(&path, &[b"second"]).expect("second write failed");
         assert_eq!(fs::read(&path).expect("reading failed"), b"second");
