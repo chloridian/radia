@@ -145,7 +145,7 @@ impl ApplicationHandler<AppEvent> for App {
         if !matches!(self.state, State::Starting) {
             return;
         }
-        match Viewer::start(event_loop, self.wake(), Arc::clone(&self.logs), self.launch) {
+        match Viewer::start(event_loop, self.wake(), Arc::clone(&self.logs), &self.launch) {
             Ok(viewer) => self.state = State::Running(Box::new(viewer)),
             Err(error) => self.fail(event_loop, &format!("{error:#}")),
         }

@@ -4,10 +4,10 @@ mod cancel;
 mod gltf;
 mod import;
 mod le_bytes;
+mod map;
 mod material;
 mod model;
 mod paths;
-mod scene;
 #[cfg(test)]
 mod test_dir;
 #[cfg(test)]
@@ -25,6 +25,7 @@ pub use gltf::{
     NodeProblem, PrimitiveProblem, SceneProblem, read_gltf,
 };
 pub use import::{ImportError, ImportNote, Importer, ModelImport, TextureImport};
+pub use map::{Library, LibraryError, LibraryMap, MapError, MapFile, MapLight, read_map};
 pub use material::{
     AlphaMode, Image, ImageProblem, MIN_ROUGHNESS, Material, MaterialTextures, TextureJob,
     TexturePlan, plan_textures,
@@ -35,9 +36,6 @@ pub use model::{
     compile_model,
 };
 pub use paths::PathRule;
-pub use scene::{
-    Library, LibraryError, LibraryScene, SceneError, SceneFile, SceneLight, read_scene,
-};
 pub use texture::{
     Bake, BlockFormat, Channel, ChannelSource, CompiledLevel, CompiledTexture, DecodedImage,
     ImageHeader, MipChain, MipLevel, NormalLengths, ProcessedNormal, SampleDepth,

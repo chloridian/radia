@@ -4,6 +4,7 @@ use std::fs;
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::System::{
     ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+    SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
     Threading::GetCurrentProcess,
 };
 
@@ -27,6 +28,32 @@ pub struct Allocated {
 pub struct OsBudget {
     pub usage: u64,
     pub budget: u64,
+}
+
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn physical_memory() -> Option<u64> {
+    let mut status = MEMORYSTATUSEX {
+        dwLength: u32::try_from(size_of::<MEMORYSTATUSEX>()).ok()?,
+        ..MEMORYSTATUSEX::default()
+    };
+    let read = unsafe { GlobalMemoryStatusEx(&mut status) };
+    (read != 0).then_some(status.ullTotalPhys)
+}
+
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn physical_memory() -> Option<u64> {
+    let info = fs::read_to_string("/proc/meminfo").ok()?;
+    let line = info.lines().find_map(|line| line.strip_prefix("MemTotal:"))?;
+    let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    kib.checked_mul(BYTES_PER_KIB)
+}
+
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn physical_memory() -> Option<u64> {
+    None
 }
 
 #[cfg(target_os = "windows")]

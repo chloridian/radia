@@ -8,6 +8,7 @@ use crate::{
     camera::Camera,
     capture::{CaptureRequest, CaptureResult},
     device::{AdapterSummary, Capabilities, DeviceGeneration},
+    memory::MIB,
     overlay::{Overlay, OverlayError},
     profiler_window::{ProfilerWindowOutcome, ProfilerWindowUpdate},
     resources::ResourcesSnapshot,
@@ -143,6 +144,10 @@ pub enum FrameOutcome {
 pub struct UploadProgress {
     pub pending_bytes: u64,
     pub uploaded_through: Option<FrameId>,
+}
+
+impl UploadProgress {
+    pub const MAX_PENDING_BYTES: u64 = 256 * MIB;
 }
 
 #[derive(Debug)]

@@ -19,7 +19,6 @@ use crate::{
 };
 
 const UPLOAD_BYTES_PER_FRAME: u64 = 64 * MIB;
-const MAX_PENDING_UPLOAD_BYTES: u64 = 256 * MIB;
 const MIN_OBJECT_CAPACITY: usize = 256;
 
 #[repr(C)]
@@ -304,12 +303,12 @@ impl GpuScene {
             && !self.uploads.is_empty()
             && pending
                 .checked_add(incoming_bytes)
-                .is_none_or(|total| total > MAX_PENDING_UPLOAD_BYTES)
+                .is_none_or(|total| total > UploadProgress::MAX_PENDING_BYTES)
         {
             return Err(SceneError::UploadsFull {
                 pending,
                 bytes: incoming_bytes,
-                limit: MAX_PENDING_UPLOAD_BYTES,
+                limit: UploadProgress::MAX_PENDING_BYTES,
             });
         }
 
@@ -773,20 +772,12 @@ fn incoming_upload_bytes(
     changes: &SceneChanges,
     max_texture_dimension: u32,
 ) -> Result<u64, SceneError> {
-    let mut total = 0u64;
-    for (_, mesh) in &changes.meshes {
-        let positions = bytemuck::cast_slice::<_, u8>(&mesh.positions).len() as u64;
-        let attributes = bytemuck::cast_slice::<_, u8>(&mesh.attributes).len() as u64;
-        let indices = bytemuck::cast_slice::<_, u8>(&mesh.indices).len() as u64;
-        total = total.saturating_add(positions).saturating_add(attributes).saturating_add(indices);
-    }
     for (id, texture) in &changes.textures {
-        let Some(bytes) = texture.checked_bytes(max_texture_dimension) else {
+        if texture.checked_bytes(max_texture_dimension).is_none() {
             return Err(SceneError::Texture { texture: id.0 });
-        };
-        total = total.saturating_add(bytes);
+        }
     }
-    Ok(total)
+    Ok(changes.upload_bytes())
 }
 
 fn grown_capacity(needed: usize, max_binding_bytes: u64, stride: usize) -> usize {

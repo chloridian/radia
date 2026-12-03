@@ -80,6 +80,26 @@ pub struct SceneChanges {
     pub objects: Vec<SceneObject>,
 }
 
+impl SceneChanges {
+    #[must_use]
+    pub fn upload_bytes(&self) -> u64 {
+        let mut total = 0u64;
+        for (_, mesh) in &self.meshes {
+            let positions = bytemuck::cast_slice::<_, u8>(&mesh.positions).len() as u64;
+            let attributes = bytemuck::cast_slice::<_, u8>(&mesh.attributes).len() as u64;
+            let indices = bytemuck::cast_slice::<_, u8>(&mesh.indices).len() as u64;
+            total =
+                total.saturating_add(positions).saturating_add(attributes).saturating_add(indices);
+        }
+        for (_, texture) in &self.textures {
+            for level in &texture.levels {
+                total = total.saturating_add(level.blocks.len() as u64);
+            }
+        }
+        total
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SceneUpdate {
     Replace(SceneChanges),

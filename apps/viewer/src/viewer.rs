@@ -6,16 +6,17 @@ use std::{
 };
 
 use anyhow::Context;
+use assets::{MapFile, read_map};
 use glam::{Vec2, Vec3};
 use mcp::{
     CameraChange, CameraState, Change, Pending, Read, Reply, Request, SavedView, State, ToolError,
 };
 use profiler::Profiler;
 use render::{
-    AdapterSummary, Begin, Camera, Capabilities, CloseOutcome, DeviceGeneration, Frame, FrameDone,
-    FrameId, FrameOutcome, FromRender, NotReady, Output, ProfilerWindowUpdate, Ready, RenderStart,
-    RenderThread, ResourcesSnapshot, SceneChanges, SceneUpdate, SendFailure, SurfaceReply,
-    SurfaceSize, ThreadExit, ToRender, WakeMain,
+    AdapterSummary, Begin, Camera, Capabilities, CloseOutcome, DeviceGeneration, DirectionalLight,
+    Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output, ProfilerWindowUpdate,
+    Ready, RenderStart, RenderThread, ResourcesSnapshot, SendFailure, SurfaceReply, SurfaceSize,
+    ThreadExit, ToRender, WakeMain,
 };
 #[cfg(debug_assertions)]
 use render::{ShaderCheck, ShaderCheckError};
@@ -36,6 +37,7 @@ use crate::{
     captures::Captures,
     frames::FrameClock,
     input::{Command, Input},
+    loading::{self, Loader, MapSource},
     logs::LogBuffer,
     mcp_bridge::{self, McpBridge},
     navigation::Navigation,
@@ -48,20 +50,12 @@ use crate::{
 const OFF_SCREEN_WIDTH: u32 = 1280;
 const OFF_SCREEN_HEIGHT: u32 = 720;
 const RENDER_CLOSE_LIMIT: Duration = Duration::from_secs(2);
+const LOADING_OFF_SCREEN_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
 
 #[derive(Clone, Copy)]
 enum Idle {
     RenderThread(Instant),
     FrameLimit(Instant),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SceneState {
-    Pending,
-    Loading(FrameId),
-    Uploading(FrameId),
-    Loaded,
-    Failed,
 }
 
 #[cfg(debug_assertions)]
@@ -88,8 +82,8 @@ pub struct Viewer {
     profiler_window: ProfilerWindow,
     profiler_error: Option<String>,
     world: World,
-    scene_changes: SceneChanges,
-    scene_state: SceneState,
+    loader: Loader,
+    last_off_screen_begin: Option<Instant>,
     needs_device_frame: bool,
     draw_error: Option<String>,
     idle: Idle,
@@ -116,7 +110,7 @@ impl Viewer {
         event_loop: &ActiveEventLoop,
         wake: WakeMain,
         logs: Arc<LogBuffer>,
-        launch: Launch,
+        launch: &Launch,
     ) -> anyhow::Result<Self> {
         let attributes = Window::default_attributes()
             .with_title("Radia")
@@ -126,9 +120,20 @@ impl Viewer {
         let instance = render::create_instance(Box::new(event_loop.owned_display_handle()));
         let surface =
             instance.create_surface(Arc::clone(&window)).context("creating the window surface")?;
-        let test_scene = test_scene::build().context("building the test scene")?;
-        let scene_changes =
-            scene::scene_changes(&test_scene.world, test_scene.assets, Some(test_scene.ground));
+        let mut loader = Loader::start(Arc::clone(&wake))?;
+        let mut settings = Settings::default();
+        let mut world = World::default();
+        let opened_map = open_launch_map(launch);
+        if let Some(file) = opened_map {
+            apply_map_settings(&mut settings, &file);
+            loader.open_map(file, &mut world);
+        } else {
+            let test_scene = test_scene::build().context("building the test scene")?;
+            let scene_changes =
+                scene::scene_changes(&test_scene.world, test_scene.assets, Some(test_scene.ground));
+            world = test_scene.world;
+            loader.open_test(scene_changes);
+        }
         let render = RenderThread::spawn(
             RenderStart { instance: instance.clone(), surface },
             EguiOverlay::default(),
@@ -151,13 +156,13 @@ impl Viewer {
             input: Input::default(),
             navigation: test_scene::overview(),
             last_step: None,
-            settings: Settings::default(),
+            settings,
             profiler: Profiler::default(),
             profiler_window: ProfilerWindow::default(),
             profiler_error: None,
-            world: test_scene.world,
-            scene_changes,
-            scene_state: SceneState::Pending,
+            world,
+            loader,
+            last_off_screen_begin: None,
             needs_device_frame: false,
             draw_error: None,
             idle: Idle::FrameLimit(Instant::now()),
@@ -187,6 +192,7 @@ impl Viewer {
         }
         #[cfg(debug_assertions)]
         self.fail_state_checks(ToolError::Closed);
+        self.loader.cancel_active();
         self.captures.cancel_pending();
         self.mcp.close();
         let render_limit =
@@ -195,6 +201,8 @@ impl Viewer {
         self.profiler_window.clear_retiring();
         let capture_limit = deadline.saturating_duration_since(Instant::now());
         let capture_outcome = self.captures.close(capture_limit);
+        let loader_limit = deadline.saturating_duration_since(Instant::now());
+        self.loader.close(loader_limit);
         let outcome = if render_outcome == CloseOutcome::TimedOut
             || capture_outcome == CloseOutcome::TimedOut
         {
@@ -207,8 +215,17 @@ impl Viewer {
 
     pub fn wake_at(&self) -> Option<Instant> {
         let frame = self.target().and_then(|(output, _)| {
-            if output == Output::OffScreen && !self.needs_off_screen_frame() {
-                None
+            if output == Output::OffScreen {
+                if !self.needs_off_screen_frame()
+                    || self.frames.is_waiting()
+                    || self.device_generation.is_none()
+                {
+                    return None;
+                }
+                match (self.frames.wake_at(), self.loading_off_screen_wake_at()) {
+                    (Some(clock), Some(loading)) => Some(clock.max(loading)),
+                    (clock, loading) => clock.or(loading),
+                }
             } else {
                 self.frames.wake_at()
             }
@@ -304,11 +321,17 @@ impl Viewer {
                 if !self.needs_off_screen_frame() {
                     return Ok(());
                 }
+                if self.loading_off_screen_wake_at().is_some_and(|at| now < at) {
+                    return Ok(());
+                }
             }
         }
         let Some((frame, generation)) = self.frames.begin(now) else {
             return Ok(());
         };
+        if output == Output::OffScreen {
+            self.last_off_screen_begin = Some(now);
+        }
         self.output = output;
         self.waited(Instant::now());
         let vsync = self.settings.vsync;
@@ -320,6 +343,7 @@ impl Viewer {
     pub fn pump(&mut self, now: Instant) -> Result<(), String> {
         #[cfg(debug_assertions)]
         self.check_shader_check_timeouts(now);
+        self.loader.pump(&mut self.world);
         while let Some(message) = self.render.receive() {
             match message {
                 FromRender::DeviceReady { generation, adapter, capabilities } => {
@@ -341,9 +365,7 @@ impl Viewer {
                     self.capabilities = Some(capabilities);
                     self.frames.device_ready(generation);
                     self.needs_device_frame = true;
-                    if self.scene_state == SceneState::Loaded {
-                        self.scene_state = SceneState::Pending;
-                    }
+                    self.loader.device_ready(recovered, &mut self.world);
                     if let Some((lost_generation, pending)) = self.pending_device_loss.take() {
                         pending.reply(Ok(Reply::DeviceLossSimulated(lost_generation.get())));
                     }
@@ -377,11 +399,7 @@ impl Viewer {
                     if let Some(saved) = self.benchmark.fail("the GPU device was lost".to_owned()) {
                         self.restore_benchmark(saved);
                     }
-                    if matches!(self.scene_state, SceneState::Loading(_) | SceneState::Uploading(_))
-                    {
-                        error!("the GPU device was lost while loading the scene");
-                        self.scene_state = SceneState::Failed;
-                    }
+                    self.loader.device_recovering();
                     if let Some((_, pending)) = self.pending_device_loss.take() {
                         pending.reply(Ok(Reply::DeviceLossSimulated(generation.get())));
                     }
@@ -510,12 +528,7 @@ impl Viewer {
         } else {
             self.captures.take_gpu_request(ready.frame)
         };
-        let scene = if self.scene_state == SceneState::Pending {
-            self.scene_state = SceneState::Loading(ready.frame);
-            Some(SceneUpdate::Replace(self.scene_changes.clone()))
-        } else {
-            None
-        };
+        let scene = self.loader.next_update(ready.frame);
         self.needs_device_frame = false;
         let frame = Frame {
             frame: ready.frame,
@@ -578,25 +591,7 @@ impl Viewer {
 
     fn frame_done(&mut self, done: FrameDone, now: Instant) {
         trace!(frame = done.frame.get(), outcome = ?done.outcome, "frame done");
-        match done.scene {
-            Some(Ok(())) => {
-                if self.scene_state == SceneState::Loading(done.frame) {
-                    info!(frame = done.frame.get(), "scene accepted");
-                    self.scene_state = SceneState::Uploading(done.frame);
-                }
-            }
-            Some(Err(error)) => {
-                error!(frame = done.frame.get(), "the scene failed to load: {error}");
-                self.scene_state = SceneState::Failed;
-            }
-            None => {}
-        }
-        if let SceneState::Uploading(frame) = self.scene_state
-            && done.uploads.uploaded_through >= Some(frame)
-        {
-            info!(frame = done.frame.get(), "scene loaded");
-            self.scene_state = SceneState::Loaded;
-        }
+        self.loader.frame_done(done.frame, done.scene.as_ref(), done.uploads);
         self.ui.overlay_done(done.overlay);
         let device_lost = done.outcome == FrameOutcome::NotShown(NotReady::DeviceLost);
         if let Some(error) = self.profiler_window.done(done.frame, done.profiler_window)
@@ -737,14 +732,19 @@ impl Viewer {
         SurfaceSize::new(size.width, size.height).map(|size| (Output::Window, size))
     }
 
+    fn needs_immediate_off_screen_frame(&self) -> bool {
+        self.mcp.has_changes() || self.needs_device_frame || self.captures.needs_frame()
+    }
+
     fn needs_off_screen_frame(&self) -> bool {
-        self.mcp.has_changes()
-            || matches!(
-                self.scene_state,
-                SceneState::Pending | SceneState::Loading(_) | SceneState::Uploading(_)
-            )
-            || self.needs_device_frame
-            || self.captures.needs_frame()
+        self.needs_immediate_off_screen_frame() || self.loader.needs_frame()
+    }
+
+    fn loading_off_screen_wake_at(&self) -> Option<Instant> {
+        if self.needs_immediate_off_screen_frame() || !self.loader.needs_frame() {
+            return None;
+        }
+        self.last_off_screen_begin.and_then(|last| last.checked_add(LOADING_OFF_SCREEN_INTERVAL))
     }
 
     fn show(&mut self) {
@@ -1171,4 +1171,52 @@ fn move_camera(navigation: &mut Navigation, camera: CameraChange) -> Result<(), 
     }
     navigation.look(position, forward);
     Ok(())
+}
+
+fn open_launch_map(launch: &Launch) -> Option<MapFile> {
+    let value = launch.map.as_deref()?;
+    let library = launch.library.clone().unwrap_or_else(loading::default_library);
+    let source = match loading::resolve(value, &library) {
+        Ok(source) => source,
+        Err(error) => {
+            error!(map = %value, %error, "failed to resolve map");
+            return None;
+        }
+    };
+    let MapSource::File(path) = source else {
+        return None;
+    };
+    match read_map(&path) {
+        Ok(file) => Some(file),
+        Err(error) => {
+            error!(path = %path.display(), %error, "failed to open map");
+            None
+        }
+    }
+}
+
+fn apply_map_settings(settings: &mut Settings, map: &MapFile) {
+    let light = map.light.and_then(|light| {
+        let direction = Vec3::from_array(light.direction);
+        if !direction.is_finite() {
+            warn!(map = %map.name, "skipped map light with non-finite direction");
+            return None;
+        }
+        let Some(to_light) = (-direction).try_normalize() else {
+            warn!(map = %map.name, "skipped map light with zero direction");
+            return None;
+        };
+        Some(DirectionalLight {
+            to_light,
+            color: Vec3::from_array(light.color),
+            illuminance: light.illuminance,
+        })
+    });
+    if light.is_none() && map.ev100.is_none() {
+        return;
+    }
+    let patch = SettingsPatch { ev100: map.ev100, light, ..SettingsPatch::default() };
+    if let Err(error) = settings.apply(&patch) {
+        warn!(map = %map.name, %error, "the map's settings weren't applied");
+    }
 }

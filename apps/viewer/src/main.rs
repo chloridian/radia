@@ -4,6 +4,7 @@ mod captures;
 mod fatal;
 mod frames;
 mod input;
+mod loading;
 mod logs;
 mod mcp_bridge;
 mod navigation;
@@ -13,7 +14,7 @@ mod test_scene;
 mod ui;
 mod viewer;
 
-use std::{env, process::ExitCode, sync::Arc};
+use std::{env, path::PathBuf, process::ExitCode, sync::Arc};
 
 use tracing::warn;
 use winit::event_loop::EventLoop;
@@ -25,32 +26,60 @@ use crate::{
 
 const MCP_FLAG: &str = "--mcp";
 const HEADLESS_FLAG: &str = "--headless";
+const MAP_FLAG: &str = "--map";
+const LIBRARY_FLAG: &str = "--library";
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Launch {
     pub mcp: bool,
     pub headless: bool,
+    pub map: Option<String>,
+    pub library: Option<PathBuf>,
 }
 
 impl Launch {
     fn from_args() -> Self {
-        let flag = |name: &str| env::args_os().skip(1).any(|arg| arg == name);
-        let headless = flag(HEADLESS_FLAG);
+        let mut headless = false;
+        let mut mcp_flag = false;
+        let mut map = None;
+        let mut library = None;
+        let mut args = env::args_os().skip(1);
+        while let Some(arg) = args.next() {
+            if arg == HEADLESS_FLAG {
+                headless = true;
+            } else if arg == MCP_FLAG {
+                mcp_flag = true;
+            } else if arg == MAP_FLAG {
+                match args.next() {
+                    Some(value) => match value.into_string() {
+                        Ok(value) => map = Some(value),
+                        Err(_) => warn!("{MAP_FLAG} value isn't valid UTF-8, so it was ignored"),
+                    },
+                    None => warn!("{MAP_FLAG} needs a value, so it was ignored"),
+                }
+            } else if arg == LIBRARY_FLAG {
+                match args.next() {
+                    Some(value) => library = Some(PathBuf::from(value)),
+                    None => warn!("{LIBRARY_FLAG} needs a value, so it was ignored"),
+                }
+            }
+        }
         if headless && !cfg!(debug_assertions) {
             warn!("{HEADLESS_FLAG} only works in dev builds, so it was ignored");
         }
         let headless = headless && cfg!(debug_assertions);
-        let mcp = cfg!(debug_assertions) || flag(MCP_FLAG);
-        Self { mcp, headless }
+        let mcp = cfg!(debug_assertions) || mcp_flag;
+        Self { mcp, headless, map, library }
     }
 }
 
 fn main() -> ExitCode {
     let logs = logs::init();
     let launch = Launch::from_args();
+    let headless = launch.headless;
     match run(logs, launch) {
         Ok(code) => code,
-        Err(error) if launch.headless => {
+        Err(error) if headless => {
             tracing::error!("{error:#}");
             ExitCode::FAILURE
         }

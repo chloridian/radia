@@ -18,7 +18,7 @@ pub use gpu::{
 };
 pub use hierarchy::{Node, hierarchy};
 pub use history::{FrameRecord, HISTORY_FRAMES, History};
-pub use memory::{Allocated, OsBudget, Vram};
+pub use memory::{Allocated, OsBudget, Vram, physical_memory};
 pub use recorder::{Profiler, RenderProfile};
 pub use summary::{FRAME_BUDGET, PassMean, Stats, Summary};
 pub use workers::WorkerSpan;
