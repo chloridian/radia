@@ -30,7 +30,7 @@ use crate::{
     memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, Submissions},
     pipelines::{self, BRIGHTNESS, DEPTH, DISPLAY, DrawPipelines, Layouts, Pipelines, SCENE_COLOR},
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
-    scene::{GpuScene, SceneData, SceneError, TextureDefaults},
+    scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
     settings::{DebugView, RENDER_SIDE, RenderSettings, RenderSize},
     shader::{ShaderError, Sources},
     timing::FrameQueries,
@@ -230,22 +230,38 @@ impl Renderer {
         (&mut self.memory, self.submissions.last_submitted())
     }
 
-    pub(crate) fn load_scene(&mut self, gpu: &Gpu, scene: &SceneData) -> Result<(), SceneError> {
-        profiler::scope!("Renderer.LoadScene");
+    pub(crate) fn update_scene(
+        &mut self,
+        gpu: &Gpu,
+        update: SceneUpdate,
+    ) -> Result<(), SceneError> {
+        profiler::scope!("Renderer.UpdateScene");
         self.memory.completed(self.submissions.completed());
-        if let Some(old) = self.scene.take() {
-            old.release(&mut self.memory, self.submissions.last_submitted());
-        }
-        let loaded = GpuScene::upload(
+        let changes = match update {
+            SceneUpdate::Replace(changes) => {
+                if let Some(old) = self.scene.take() {
+                    old.release(&mut self.memory, self.submissions.last_submitted());
+                }
+                changes
+            }
+            SceneUpdate::Add(changes) => changes,
+        };
+        let scene = match &mut self.scene {
+            Some(scene) => scene,
+            None => {
+                let created =
+                    GpuScene::new(gpu, &mut self.memory, &self.layouts, &self.texture_defaults)?;
+                self.scene.insert(created)
+            }
+        };
+        scene.apply(
             gpu,
             &mut self.memory,
             &mut self.submissions,
             &self.layouts,
             &self.texture_defaults,
-            scene,
-        )?;
-        self.scene = Some(loaded);
-        Ok(())
+            changes,
+        )
     }
 
     pub(crate) fn prepare(&mut self, gpu: &Gpu) {

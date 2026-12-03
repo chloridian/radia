@@ -14,8 +14,8 @@ use profiler::Profiler;
 use render::{
     AdapterSummary, Begin, Camera, Capabilities, CloseOutcome, DeviceGeneration, Frame, FrameDone,
     FrameId, FrameOutcome, FromRender, NotReady, Output, ProfilerWindowUpdate, Ready, RenderStart,
-    RenderThread, ResourcesSnapshot, SceneData, SendFailure, SurfaceReply, SurfaceSize, ThreadExit,
-    ToRender, WakeMain,
+    RenderThread, ResourcesSnapshot, SceneChanges, SceneUpdate, SendFailure, SurfaceReply,
+    SurfaceSize, ThreadExit, ToRender, WakeMain,
 };
 #[cfg(debug_assertions)]
 use render::{ShaderCheck, ShaderCheckError};
@@ -87,7 +87,7 @@ pub struct Viewer {
     profiler_window: ProfilerWindow,
     profiler_error: Option<String>,
     world: World,
-    scene_data: Arc<SceneData>,
+    scene_changes: SceneChanges,
     scene_state: SceneState,
     needs_device_frame: bool,
     draw_error: Option<String>,
@@ -126,8 +126,8 @@ impl Viewer {
         let surface =
             instance.create_surface(Arc::clone(&window)).context("creating the window surface")?;
         let test_scene = test_scene::build().context("building the test scene")?;
-        let scene =
-            scene::scene_data(&test_scene.world, test_scene.assets, Some(test_scene.ground));
+        let scene_changes =
+            scene::scene_changes(&test_scene.world, test_scene.assets, Some(test_scene.ground));
         let render = RenderThread::spawn(
             RenderStart { instance: instance.clone(), surface },
             EguiOverlay::default(),
@@ -155,7 +155,7 @@ impl Viewer {
             profiler_window: ProfilerWindow::default(),
             profiler_error: None,
             world: test_scene.world,
-            scene_data: Arc::new(scene),
+            scene_changes,
             scene_state: SceneState::Pending,
             needs_device_frame: false,
             draw_error: None,
@@ -510,7 +510,7 @@ impl Viewer {
         };
         let scene = if self.scene_state == SceneState::Pending {
             self.scene_state = SceneState::Loading(ready.frame);
-            Some(Arc::clone(&self.scene_data))
+            Some(SceneUpdate::Replace(self.scene_changes.clone()))
         } else {
             None
         };
@@ -528,7 +528,7 @@ impl Viewer {
             capture,
         };
         self.profiler.sent(ready.frame.into(), profiler::end_frame(), now);
-        let sent = self.send(ToRender::Frame(frame));
+        let sent = self.send(ToRender::Frame(Box::new(frame)));
         self.idle();
         sent
     }

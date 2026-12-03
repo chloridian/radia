@@ -427,7 +427,7 @@ impl<O: Overlay> RenderLoop<O> {
     fn handle(&mut self, message: ToRender<O>) -> Result<(), Stop> {
         match message {
             ToRender::Begin(begin) => self.begin(begin),
-            ToRender::Frame(frame) => self.draw(frame),
+            ToRender::Frame(frame) => self.draw(*frame),
             ToRender::Skip { frame, generation } => self.skip(frame, generation),
             ToRender::Surface(reply) => self.surface_arrived(reply),
             ToRender::SimulateDeviceLoss => self.simulate_device_loss(),
@@ -551,6 +551,7 @@ impl<O: Overlay> RenderLoop<O> {
                 .map(Target::Window),
             None => active.off_screen_target(frame.size),
         };
+        let scene_update = frame.scene.take();
         let target = match target {
             Ok(target) => target,
             Err(reason) => {
@@ -558,7 +559,7 @@ impl<O: Overlay> RenderLoop<O> {
                 let scene = if reason == NotReady::DeviceLost {
                     None
                 } else {
-                    frame.scene.as_ref().map(|scene| active.renderer.load_scene(&active.gpu, scene))
+                    scene_update.map(|update| active.renderer.update_scene(&active.gpu, update))
                 };
                 let capture = frame.capture.as_ref().map(|request| CaptureResult {
                     id: request.id,
@@ -581,12 +582,15 @@ impl<O: Overlay> RenderLoop<O> {
         });
         let (rendered, window_image) = {
             profiler::scope!("RenderLoop", rendering);
+            let scene =
+                scene_update.map(|update| active.renderer.update_scene(&active.gpu, update));
             let texture = target.texture();
             render_frame(
                 active,
                 &mut self.overlay,
                 &mut self.profiler_window,
                 &frame,
+                scene,
                 texture,
                 window_frame.as_ref(),
                 window_image,
@@ -978,13 +982,13 @@ fn render_frame<O: Overlay>(
     overlay_host: &mut OverlayHost<O>,
     profiler_window: &mut ProfilerWindow<O>,
     frame: &Frame<O>,
+    scene: Option<Result<(), SceneError>>,
     texture: &wgpu::Texture,
     window_frame: Option<&ProfilerWindowFrame<O::Frame>>,
     window_image: Option<Image>,
     window_error: &mut Option<ProfilerWindowError>,
 ) -> (Rendered, Option<Image>) {
     let mut overlay = overlay_host.record(&frame.overlay).err();
-    let scene = frame.scene.as_ref().map(|scene| active.renderer.load_scene(&active.gpu, scene));
     active.renderer.prepare(&active.gpu);
     let target = DrawTarget { texture, camera: &frame.camera, settings: &frame.settings };
     let mut queries = active.timer.as_mut().and_then(GpuTimer::begin);

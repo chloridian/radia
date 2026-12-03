@@ -1,4 +1,4 @@
-use std::{fmt, num::NonZeroU32, sync::Arc, time::Instant};
+use std::{fmt, num::NonZeroU32, time::Instant};
 
 use profiler::{RenderFrame, RenderProfile};
 #[cfg(debug_assertions)]
@@ -11,7 +11,7 @@ use crate::{
     overlay::{Overlay, OverlayError},
     profiler_window::{ProfilerWindowOutcome, ProfilerWindowUpdate},
     resources::ResourcesSnapshot,
-    scene::{SceneData, SceneError},
+    scene::{SceneError, SceneUpdate},
     settings::RenderSettings,
 };
 
@@ -87,7 +87,7 @@ pub struct Frame<O: Overlay> {
     pub vsync: bool,
     pub camera: Camera,
     pub settings: RenderSettings,
-    pub scene: Option<Arc<SceneData>>,
+    pub scene: Option<SceneUpdate>,
     pub overlay: O::Frame,
     pub profiler_window: ProfilerWindowUpdate<O::Frame>,
     pub capture: Option<CaptureRequest>,
@@ -100,7 +100,7 @@ pub struct SurfaceReply {
 
 pub enum ToRender<O: Overlay> {
     Begin(Begin),
-    Frame(Frame<O>),
+    Frame(Box<Frame<O>>),
     Skip {
         frame: FrameId,
         generation: DeviceGeneration,

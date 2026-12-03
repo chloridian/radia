@@ -1,4 +1,4 @@
-use render::{Material, Mesh, SceneData, SceneObject};
+use render::{Material, MaterialId, Mesh, MeshId, SceneChanges, SceneObject};
 use world::{ObjectId, World};
 
 pub struct Assets {
@@ -6,24 +6,28 @@ pub struct Assets {
     pub materials: Vec<Material>,
 }
 
-pub fn scene_data(world: &World, assets: Assets, ground: Option<ObjectId>) -> SceneData {
+pub fn scene_changes(world: &World, assets: Assets, ground: Option<ObjectId>) -> SceneChanges {
     let snapshot = world.snapshot();
-    let ground = ground
-        .and_then(|ground| snapshot.iter().position(|object| object.id == ground))
-        .map(|index| u32::try_from(index).unwrap_or(u32::MAX));
+    let meshes = assets
+        .meshes
+        .into_iter()
+        .enumerate()
+        .map(|(index, mesh)| (MeshId(u32::try_from(index).unwrap_or(u32::MAX)), mesh))
+        .collect();
+    let materials = assets
+        .materials
+        .into_iter()
+        .enumerate()
+        .map(|(index, material)| (MaterialId(u32::try_from(index).unwrap_or(u32::MAX)), material))
+        .collect();
     let objects = snapshot
         .iter()
         .map(|object| SceneObject {
             transform: object.transform.matrix(),
-            mesh: object.model.mesh.get(),
-            material: object.model.material.get(),
+            mesh: MeshId(object.model.mesh.get()),
+            material: MaterialId(object.model.material.get()),
+            ground: Some(object.id) == ground,
         })
         .collect();
-    SceneData {
-        meshes: assets.meshes,
-        textures: Vec::new(),
-        materials: assets.materials,
-        objects,
-        ground,
-    }
+    SceneChanges { meshes, textures: Vec::new(), materials, objects }
 }

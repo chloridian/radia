@@ -34,7 +34,8 @@ pub use frame::{
 pub use frame::{ShaderCheck, ShaderCheckError};
 pub use graph::{
     ColorLoad, ColorTarget, DepthLoad, DepthTarget, Graph, GraphError, GraphLimits, MAX_PASSES,
-    MAX_TEXTURES, PassResources, Plan, RenderPassDesc, SlotDesc, TextureDesc, TextureId,
+    MAX_TEXTURES, PassResources, Plan, RenderPassDesc, SlotDesc, TextureDesc,
+    TextureId as GraphTextureId,
 };
 pub use memory::{MemoryCategory, MemoryError, Reservation};
 pub use overlay::{Overlay, OverlayError, OverlayGpu};
@@ -47,8 +48,8 @@ pub use resources::{
     ResourcesSnapshot,
 };
 pub use scene::{
-    Material, Mesh, SceneData, SceneError, SceneObject, Texture, TextureFormat, TextureLevel,
-    VertexAttributes,
+    Material, MaterialId, Mesh, MeshId, SceneChanges, SceneError, SceneObject, SceneUpdate,
+    Texture, TextureFormat, TextureId, TextureLevel, VertexAttributes,
 };
 pub use settings::{
     DebugView, DirectionalLight, RENDER_SIDE, Radiance, RenderSettings, RenderSize, ToneMapper,

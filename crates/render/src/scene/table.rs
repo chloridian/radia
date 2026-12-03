@@ -63,12 +63,12 @@ impl TextureDefaults {
         &self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        views: &[wgpu::TextureView],
+        views: &[(u32, &wgpu::TextureView)],
     ) -> wgpu::BindGroup {
         let mut slots = vec![&self.white_view; TEXTURE_SLOTS as usize];
-        for (index, view) in views.iter().enumerate() {
-            if let Some(slot) = slots.get_mut(index.saturating_add(1)) {
-                *slot = view;
+        for &(slot, view) in views {
+            if let Some(entry) = slots.get_mut(slot as usize) {
+                *entry = view;
             }
         }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
