@@ -23,7 +23,7 @@ const BLOCK: u32 = 4;
 const LANCZOS_LOBES: f64 = 3.0;
 const MAX_ADDED_ALPHA_SQUARED: f32 = 0.18;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextureKind {
     BaseColor,
     Normal,

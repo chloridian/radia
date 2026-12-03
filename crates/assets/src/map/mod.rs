@@ -1,3 +1,4 @@
+mod compiled;
 mod library;
 mod recent;
 
@@ -8,6 +9,10 @@ use std::{
     path::{self, Path, PathBuf},
 };
 
+pub use compiled::{
+    CompiledMap, CompiledMapError, CompiledView, CompiledWorld, CompiledWorldNode,
+    MAP_COMPILER_VERSION, NodeMaterial, NodeObject, NodeTexture, WorldNodeRef,
+};
 pub use library::{Library, LibraryError, LibraryMap};
 pub use recent::{MAX_RECENT_MAPS, RecentMap, RecentMaps};
 use serde::Deserialize;

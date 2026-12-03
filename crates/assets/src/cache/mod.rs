@@ -29,16 +29,23 @@ pub enum ProductKind {
     Texture,
     Model,
     Material,
+    Map,
+    World,
+    WorldNode,
 }
 
 impl ProductKind {
-    const ALL: [Self; 3] = [Self::Texture, Self::Model, Self::Material];
+    const ALL: [Self; 6] =
+        [Self::Texture, Self::Model, Self::Material, Self::Map, Self::World, Self::WorldNode];
 
     fn extension(self) -> &'static str {
         match self {
             Self::Texture => "tex_c",
             Self::Model => "mdl_c",
             Self::Material => "mat_c",
+            Self::Map => "map_c",
+            Self::World => "wrld_c",
+            Self::WorldNode => "wnod_c",
         }
     }
 
@@ -47,6 +54,9 @@ impl ProductKind {
             Self::Texture => 1,
             Self::Model => 2,
             Self::Material => 3,
+            Self::Map => 4,
+            Self::World => 5,
+            Self::WorldNode => 6,
         }
     }
 }
@@ -58,6 +68,14 @@ pub struct ContentHash([u8; 32]);
 pub struct ProductKey([u8; 32]);
 
 impl ProductKey {
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     pub fn derive(sources: &[ContentHash], importer_version: u32, settings: &[u8]) -> Self {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&(sources.len() as u64).to_le_bytes());

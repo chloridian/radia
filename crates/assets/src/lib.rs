@@ -26,8 +26,9 @@ pub use gltf::{
 };
 pub use import::{ImportError, ImportNote, Importer, ModelImport, TextureImport};
 pub use map::{
-    Library, LibraryError, LibraryMap, MAX_RECENT_MAPS, MapError, MapFile, MapLight, MapStart,
-    RecentMap, RecentMaps, read_map,
+    CompiledMap, CompiledMapError, CompiledView, CompiledWorld, CompiledWorldNode, Library,
+    LibraryError, LibraryMap, MAP_COMPILER_VERSION, MAX_RECENT_MAPS, MapError, MapFile, MapLight,
+    MapStart, NodeMaterial, NodeObject, NodeTexture, RecentMap, RecentMaps, WorldNodeRef, read_map,
 };
 pub use material::{
     AlphaMode, Image, ImageProblem, MIN_ROUGHNESS, Material, MaterialTextures, TextureJob,
