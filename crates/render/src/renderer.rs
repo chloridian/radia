@@ -1,0 +1,789 @@
+use std::{
+    cell::OnceCell,
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
+use profiler::{Allocated, OsBudget, Vram};
+use thiserror::Error;
+use tracing::{error, info};
+
+#[cfg(debug_assertions)]
+use crate::frame::ShaderCheckError;
+#[cfg(debug_assertions)]
+use crate::shader::{Reload, Reloader};
+#[cfg(debug_assertions)]
+use crate::thread::WakeMain;
+use crate::{
+    budget,
+    camera::Camera,
+    capture::{CaptureError, CaptureRequest, CaptureResult, CaptureSlot},
+    device::Gpu,
+    frame::{FrameId, SurfaceSize},
+    graph::{
+        ColorLoad, ColorTarget, DepthLoad, DepthTarget, Graph, GraphError, GraphLimits, PoolError,
+        PooledTextureId, PooledView, RenderPassDesc, TextureDesc, TexturePool,
+    },
+    memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, Submissions},
+    pipelines::{self, BRIGHTNESS, DEPTH, DISPLAY, DrawPipelines, Layouts, Pipelines, SCENE_COLOR},
+    resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
+    scene::{GpuScene, SceneData, SceneError},
+    settings::{DebugView, RENDER_SIDE, RenderSettings, RenderSize},
+    shader::{ShaderError, Sources},
+    timing::FrameQueries,
+};
+
+const VRAM_INTERVAL: Duration = Duration::from_millis(500);
+const FALLBACK_CLEAR: wgpu::Color = wgpu::Color { r: 0.012, g: 0.013, b: 0.016, a: 1.0 };
+const HALF_MAX: f32 = 65504.0;
+const LUMA_WEIGHTS: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
+const FULLSCREEN_VERTICES: u32 = 3;
+const VIEWER_LOOP: &str = "ViewerLoop";
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct FrameUniforms {
+    view_projection: [[f32; 4]; 4],
+    camera_position: [f32; 3],
+    exposure: f32,
+    to_light: [f32; 3],
+    debug_view: u32,
+    light: [f32; 3],
+    tone_mapper: u32,
+    ambient: [f32; 3],
+    reserved: f32,
+}
+
+#[derive(Debug, Error)]
+enum DrawError {
+    #[error(transparent)]
+    Shaders(#[from] ShaderError),
+    #[error("the frame's render graph is invalid: {0}")]
+    Graph(#[from] GraphError),
+    #[error(transparent)]
+    Targets(#[from] PoolError),
+}
+
+pub(crate) struct DrawTarget<'t> {
+    pub(crate) texture: &'t wgpu::Texture,
+    pub(crate) camera: &'t Camera,
+    pub(crate) settings: &'t RenderSettings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GraphKey {
+    render_size: SurfaceSize,
+    window_size: SurfaceSize,
+    window_format: wgpu::TextureFormat,
+    debug_view: DebugView,
+    wireframe: bool,
+}
+
+#[derive(Clone, Copy)]
+struct VramSample {
+    read_at: Instant,
+    os: Option<OsBudget>,
+    allocated: Option<Allocated>,
+}
+
+pub(crate) struct Renderer {
+    layouts: Layouts,
+    pipelines: Result<Pipelines, ShaderError>,
+    uniforms: wgpu::Buffer,
+    frame_group: wgpu::BindGroup,
+    sampler: wgpu::Sampler,
+    pool: TexturePool,
+    tone_map_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    copy_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    memory: GpuMemory,
+    submissions: Submissions,
+    scene: Option<GpuScene>,
+    vram: Option<VramSample>,
+    graph_cache: Option<(GraphKey, Arc<GraphSnapshot>)>,
+    capture: CaptureSlot,
+    draw_error: Option<String>,
+    shader_error: Option<String>,
+    #[cfg(debug_assertions)]
+    working_sources: Option<Sources>,
+    #[cfg(debug_assertions)]
+    reloader: Reloader,
+    #[cfg(debug_assertions)]
+    shader_reload_paused: bool,
+}
+
+impl Renderer {
+    pub(crate) fn new(
+        gpu: &Gpu,
+        #[cfg(debug_assertions)] last_working: Option<Sources>,
+        #[cfg(debug_assertions)] wake: WakeMain,
+    ) -> Self {
+        let layouts = Layouts::new(&gpu.device);
+        let wireframe = gpu.capabilities.wireframe;
+        #[cfg(debug_assertions)]
+        let sources = match last_working {
+            Some(sources) => Ok(sources),
+            None => Sources::load(),
+        };
+        #[cfg(not(debug_assertions))]
+        let sources = Sources::load();
+        let pipelines = sources
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|sources| pipelines::build(&gpu.device, &layouts, wireframe, sources));
+        #[cfg(debug_assertions)]
+        let working_sources = if pipelines.is_ok() { sources.as_ref().ok().cloned() } else { None };
+        #[cfg(debug_assertions)]
+        let reloader = Reloader::spawn(
+            gpu.device.clone(),
+            layouts.clone(),
+            wireframe,
+            sources.ok().map(|sources| (sources, pipelines.as_ref().err().cloned())),
+            wake,
+        );
+        let uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame uniforms"),
+            size: size_of::<FrameUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let frame_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("frame"),
+            layout: &layouts.frame,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }],
+        });
+        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("copy"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..wgpu::SamplerDescriptor::default()
+        });
+        let mut renderer = Self {
+            layouts,
+            pipelines,
+            uniforms,
+            frame_group,
+            sampler,
+            pool: TexturePool::default(),
+            tone_map_groups: HashMap::new(),
+            copy_groups: HashMap::new(),
+            memory: GpuMemory::default(),
+            submissions: Submissions::default(),
+            scene: None,
+            vram: None,
+            graph_cache: None,
+            capture: CaptureSlot::default(),
+            draw_error: None,
+            shader_error: None,
+            #[cfg(debug_assertions)]
+            working_sources,
+            #[cfg(debug_assertions)]
+            reloader,
+            #[cfg(debug_assertions)]
+            shader_reload_paused: false,
+        };
+        if let Err(error) = &renderer.pipelines {
+            report(&mut renderer.shader_error, error.to_string());
+        }
+        renderer
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn working_sources(&self) -> Option<Sources> {
+        self.working_sources.clone()
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn set_shader_reload_paused(&mut self, paused: bool) {
+        self.shader_reload_paused = paused;
+        self.reloader.set_paused(paused);
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn start_shader_check(&mut self) -> Option<Result<(), ShaderCheckError>> {
+        self.reloader.start_check()
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn has_pending_shader_check(&self) -> bool {
+        self.reloader.has_pending_check()
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn poll_shader_check(&mut self) -> Option<Result<(), ShaderCheckError>> {
+        let result = self.reloader.poll_check()?;
+        self.take_reloads();
+        Some(result)
+    }
+
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.draw_error.as_deref().or(self.shader_error.as_deref())
+    }
+
+    pub(crate) fn memory_mut(&mut self) -> (&mut GpuMemory, GpuSerial) {
+        (&mut self.memory, self.submissions.last_submitted())
+    }
+
+    pub(crate) fn load_scene(&mut self, gpu: &Gpu, scene: &SceneData) -> Result<(), SceneError> {
+        profiler::scope!("Renderer.LoadScene");
+        self.memory.completed(self.submissions.completed());
+        if let Some(old) = self.scene.take() {
+            old.release(&mut self.memory, self.submissions.last_submitted());
+        }
+        let loaded = GpuScene::upload(
+            gpu,
+            &mut self.memory,
+            &mut self.submissions,
+            &self.layouts.scene,
+            scene,
+        )?;
+        self.scene = Some(loaded);
+        Ok(())
+    }
+
+    pub(crate) fn prepare(&mut self, gpu: &Gpu) {
+        self.memory.completed(self.submissions.completed());
+        self.read_vram(gpu);
+        #[cfg(debug_assertions)]
+        if !self.shader_reload_paused {
+            self.take_reloads();
+        }
+    }
+
+    pub(crate) fn vram(&self) -> Vram {
+        let (allocator, os) =
+            self.vram.map_or((None, None), |sample| (sample.allocated, sample.os));
+        Vram { estimated: self.memory.total(), allocator, os }
+    }
+
+    pub(crate) fn resources(&self) -> ResourcesSnapshot {
+        let graph = self
+            .graph_cache
+            .as_ref()
+            .filter(|_| self.pipelines.is_ok())
+            .map(|(_, snapshot)| Arc::clone(snapshot))
+            .unwrap_or_default();
+        let categories = MemoryCategory::ALL.map(|category| CategoryUsage {
+            category,
+            used_bytes: self.memory.used(category),
+            limit_bytes: category.limit(),
+        });
+        let memory = MemorySnapshot {
+            total_bytes: self.memory.total(),
+            limit_bytes: self.memory.limit(),
+            categories,
+            pooled_textures: self.pool.count(),
+            vram: self.vram(),
+        };
+        ResourcesSnapshot { graph, memory }
+    }
+
+    pub(crate) fn has_pending_capture(&self) -> bool {
+        self.capture.is_busy()
+    }
+
+    pub(crate) fn poll_capture(&mut self) -> Option<CaptureResult> {
+        self.capture.poll(&mut self.memory, self.submissions.last_submitted())
+    }
+
+    pub(crate) fn cancel_capture_on_loss(&mut self) -> Option<CaptureResult> {
+        self.capture.cancel_on_loss(&mut self.memory)
+    }
+
+    pub(crate) fn discard_prepared_capture(&mut self) -> bool {
+        self.capture.discard_prepared(&mut self.memory)
+    }
+
+    pub(crate) fn record(
+        &mut self,
+        gpu: &Gpu,
+        target: &DrawTarget<'_>,
+        frame: FrameId,
+        queries: Option<&mut FrameQueries>,
+        capture: Option<&CaptureRequest>,
+    ) -> (wgpu::CommandEncoder, Option<CaptureResult>) {
+        profiler::scope!("Renderer.Record");
+        let view = target.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        let (encode_capture, mut immediate_capture) = match capture {
+            Some(request) if self.capture.is_busy() => {
+                (None, Some(CaptureResult { id: request.id, result: Err(CaptureError::Busy) }))
+            }
+            Some(request) if cfg!(debug_assertions) && self.pipelines.is_err() => {
+                let error = if request.allow_stale_shaders {
+                    CaptureError::NoWorkingShaders
+                } else if let Some(message) = &self.shader_error {
+                    CaptureError::ShaderError(message.clone())
+                } else {
+                    CaptureError::NoWorkingShaders
+                };
+                (None, Some(CaptureResult { id: request.id, result: Err(error) }))
+            }
+            Some(request)
+                if cfg!(debug_assertions)
+                    && !request.allow_stale_shaders
+                    && self.shader_error.is_some() =>
+            {
+                let message = self.shader_error.clone().unwrap_or_default();
+                (
+                    None,
+                    Some(CaptureResult {
+                        id: request.id,
+                        result: Err(CaptureError::ShaderError(message)),
+                    }),
+                )
+            }
+            other => (other, None),
+        };
+        match self.encode(gpu, &mut encoder, &view, target, frame, queries, encode_capture) {
+            Ok(capture_result) => {
+                self.draw_error = None;
+                if capture_result.is_some() {
+                    immediate_capture = capture_result;
+                }
+            }
+            Err(DrawError::Shaders(error)) => {
+                self.draw_error = None;
+                report(&mut self.shader_error, error.to_string());
+                clear(&mut encoder, &view);
+                if let Some(request) = encode_capture {
+                    immediate_capture = Some(CaptureResult {
+                        id: request.id,
+                        result: Err(CaptureError::NoWorkingShaders),
+                    });
+                }
+            }
+            Err(error) => {
+                report(&mut self.draw_error, error.to_string());
+                clear(&mut encoder, &view);
+                if let Some(request) = encode_capture {
+                    let capture_error = match error {
+                        DrawError::Targets(PoolError::Memory(memory)) => {
+                            CaptureError::Memory(memory)
+                        }
+                        other => CaptureError::BufferCreate(other.to_string()),
+                    };
+                    immediate_capture =
+                        Some(CaptureResult { id: request.id, result: Err(capture_error) });
+                }
+            }
+        }
+        (encoder, immediate_capture)
+    }
+
+    pub(crate) fn submit(
+        &mut self,
+        gpu: &Gpu,
+        encoders: impl IntoIterator<Item = wgpu::CommandEncoder>,
+    ) -> wgpu::SubmissionIndex {
+        let commands = encoders.into_iter().map(wgpu::CommandEncoder::finish);
+        let (_, index) = self.submissions.submit(&gpu.queue, commands);
+        self.capture.begin_map();
+        index
+    }
+
+    fn encode(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        output_view: &wgpu::TextureView,
+        target: &DrawTarget<'_>,
+        frame: FrameId,
+        queries: Option<&mut FrameQueries>,
+        capture: Option<&CaptureRequest>,
+    ) -> Result<Option<CaptureResult>, DrawError> {
+        let pipelines = self.pipelines.as_ref().map_err(Clone::clone)?;
+        let settings = target.settings;
+        let window = SurfaceSize::new(target.texture.width(), target.texture.height())
+            .ok_or(GraphError::Unsupported { texture: "window" })?;
+        let size = render_size(settings.render_size, window);
+        let requested_view =
+            capture.and_then(|request| request.debug_view).unwrap_or(settings.debug_view);
+        let debug_view = match (requested_view, &pipelines.wireframe) {
+            (DebugView::Wireframe, None) => DebugView::Lit,
+            (view, _) => view,
+        };
+        let aspect = size.width.get() as f32 / size.height.get() as f32;
+        let uniforms = frame_uniforms(target.camera, settings, debug_view, aspect);
+        gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+
+        let tone_map_group = OnceCell::new();
+        let copy_group = OnceCell::new();
+        let limits = GraphLimits { max_dimension: gpu.device.limits().max_texture_dimension_2d };
+        let mut graph = Graph::new(limits);
+        let desc =
+            |format, width, height| TextureDesc { width, height, format, samples: 1, mips: 1 };
+        let (width, height) = (size.width.get(), size.height.get());
+        let scene_format =
+            if debug_view == DebugView::Brightness { BRIGHTNESS } else { SCENE_COLOR };
+        let scene_color = graph.texture("scene color", desc(scene_format, width, height));
+        let depth = graph.texture("depth", desc(DEPTH, width, height));
+        let display = graph.texture("display", desc(DISPLAY, width, height));
+        let output = graph.output(
+            "window",
+            desc(target.texture.format(), window.width.get(), window.height.get()),
+        );
+        let copy = pipelines
+            .copy_for(target.texture.format())
+            .ok_or(GraphError::WrongUse { pass: "FinalBlit", texture: "window" })?;
+
+        let scene = self.scene.as_ref();
+        let frame_group = &self.frame_group;
+        let scene_pipelines = match (debug_view, &pipelines.wireframe) {
+            (DebugView::Brightness, _) => pipelines.brightness.as_draw(),
+            (DebugView::Wireframe, Some(wireframe)) => DrawPipelines::uniform(wireframe),
+            _ => pipelines.lit.as_draw(),
+        };
+        let tone_map_cell = &tone_map_group;
+        let copy_cell = &copy_group;
+        let viewport = letterbox(size, window);
+        graph.group(VIEWER_LOOP, |graph| {
+            graph.render(
+                RenderPassDesc {
+                    marker: profiler::marker!("DrawOpaqueObjects", opaque),
+                    color: &[ColorTarget {
+                        texture: scene_color,
+                        load: ColorLoad::Clear(background(settings, debug_view)),
+                    }],
+                    depth: Some(DepthTarget { texture: depth, load: DepthLoad::Clear(0.0) }),
+                    reads: &[],
+                },
+                move |pass, _| {
+                    if let Some(scene) = scene {
+                        pass.set_bind_group(0, frame_group);
+                        scene.draw(pass, scene_pipelines, settings.show_ground);
+                    }
+                },
+            );
+            graph.render(
+                RenderPassDesc {
+                    marker: profiler::marker!("ToneMap", post_processing),
+                    color: &[ColorTarget {
+                        texture: display,
+                        load: ColorLoad::Clear(wgpu::Color::BLACK),
+                    }],
+                    depth: None,
+                    reads: &[scene_color],
+                },
+                move |pass, _| {
+                    let Some(group) = tone_map_cell.get() else {
+                        return;
+                    };
+                    pass.set_pipeline(&pipelines.tone_map);
+                    pass.set_bind_group(0, frame_group);
+                    pass.set_bind_group(1, group);
+                    pass.draw(0..FULLSCREEN_VERTICES, 0..1);
+                },
+            );
+            graph.render(
+                RenderPassDesc {
+                    marker: profiler::marker!("FinalBlit", others),
+                    color: &[ColorTarget {
+                        texture: output,
+                        load: ColorLoad::Clear(wgpu::Color::BLACK),
+                    }],
+                    depth: None,
+                    reads: &[display],
+                },
+                move |pass, _| {
+                    let Some(group) = copy_cell.get() else {
+                        return;
+                    };
+                    pass.set_viewport(viewport);
+                    pass.set_pipeline(copy);
+                    pass.set_bind_group(0, group);
+                    pass.draw(0..FULLSCREEN_VERTICES, 0..1);
+                },
+            );
+        });
+
+        let plan = graph.plan()?;
+        let acquired = self.pool.acquire(gpu, &mut self.memory, &self.submissions, plan.slots());
+        for id in self.pool.drain_freed() {
+            self.tone_map_groups.remove(&id);
+            self.copy_groups.remove(&id);
+        }
+        let views = acquired?;
+        if let Some(pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot)) {
+            let group = cached_tone_map_group(
+                &mut self.tone_map_groups,
+                &gpu.device,
+                &self.layouts.tone_map,
+                pooled,
+            );
+            tone_map_group.get_or_init(|| group);
+        }
+        if let Some(pooled) = plan.slot(display).and_then(|slot| views.get(slot)) {
+            let group = cached_copy_group(
+                &mut self.copy_groups,
+                &gpu.device,
+                &self.layouts.copy,
+                &self.sampler,
+                pooled,
+            );
+            copy_group.get_or_init(|| group);
+        }
+        let key = GraphKey {
+            render_size: size,
+            window_size: window,
+            window_format: target.texture.format(),
+            debug_view,
+            wireframe: pipelines.wireframe.is_some(),
+        };
+        if self.graph_cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
+            let (textures, passes) = graph.describe(&plan);
+            let snapshot =
+                Arc::new(GraphSnapshot { textures, passes, pipelines: pipelines.names() });
+            self.graph_cache = Some((key, snapshot));
+        }
+        let mut capture_result = None;
+        let (stale_shaders, shader_error) = if cfg!(debug_assertions) {
+            (self.shader_error.is_some(), self.shader_error.clone())
+        } else {
+            (false, None)
+        };
+        let capture_copy = match capture {
+            Some(request) => match graph.capture_target(&plan, request.target.texture_name()) {
+                Ok(info) => {
+                    match self.capture.prepare(
+                        gpu,
+                        &mut self.memory,
+                        request.id,
+                        frame,
+                        info,
+                        stale_shaders,
+                        shader_error,
+                    ) {
+                        Ok(copy) => Some(copy),
+                        Err(error) => {
+                            capture_result =
+                                Some(CaptureResult { id: request.id, result: Err(error) });
+                            None
+                        }
+                    }
+                }
+                Err(error) => {
+                    capture_result = Some(CaptureResult { id: request.id, result: Err(error) });
+                    None
+                }
+            },
+            None => None,
+        };
+        graph.record(&plan, &gpu.device, encoder, &views, output_view, queries, capture_copy);
+        Ok(capture_result)
+    }
+
+    fn read_vram(&mut self, gpu: &Gpu) {
+        let now = Instant::now();
+        if self.vram.is_some_and(|sample| now.duration_since(sample.read_at) < VRAM_INTERVAL) {
+            return;
+        }
+        let first = self.vram.is_none();
+        let os = budget::device_local(&gpu.device);
+        let allocated = gpu.device.generate_allocator_report().map(|report| Allocated {
+            allocated: report.total_allocated_bytes,
+            reserved: report.total_reserved_bytes,
+        });
+        self.vram = Some(VramSample { read_at: now, os, allocated });
+        self.memory.set_device_limit(os.map(|budget| budget.budget));
+        if first {
+            match os {
+                Some(budget) => info!(
+                    usage_mib = budget.usage / MIB,
+                    budget_mib = budget.budget / MIB,
+                    limit_mib = self.memory.limit() / MIB,
+                    "GPU memory"
+                ),
+                None => {
+                    info!(limit_mib = self.memory.limit() / MIB, "GPU memory available is unknown")
+                }
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn take_reloads(&mut self) {
+        if let Some(reload) = self.reloader.take() {
+            match reload {
+                Reload::Built(pipelines, sources) => {
+                    self.pipelines = Ok(pipelines);
+                    self.working_sources = Some(sources);
+                    self.shader_error = None;
+                    info!("shaders reloaded");
+                }
+                Reload::Failed(error) => {
+                    report(&mut self.shader_error, error.to_string());
+                    if self.pipelines.is_err() {
+                        self.pipelines = Err(error);
+                    }
+                }
+                Reload::Cleared => self.shader_error = None,
+            }
+        }
+    }
+}
+
+fn cached_tone_map_group(
+    groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    pooled: &PooledView,
+) -> wgpu::BindGroup {
+    groups
+        .entry(pooled.id)
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("tone map"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&pooled.view),
+                }],
+            })
+        })
+        .clone()
+}
+
+fn cached_copy_group(
+    groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    pooled: &PooledView,
+) -> wgpu::BindGroup {
+    groups
+        .entry(pooled.id)
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("copy"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&pooled.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                ],
+            })
+        })
+        .clone()
+}
+
+fn report(slot: &mut Option<String>, message: String) {
+    if slot.as_ref() != Some(&message) {
+        error!("{message}");
+        *slot = Some(message);
+    }
+}
+
+fn render_size(setting: RenderSize, window: SurfaceSize) -> SurfaceSize {
+    match setting {
+        RenderSize::Window => window,
+        RenderSize::Fixed(size) => {
+            let (min, max) = (*RENDER_SIDE.start(), *RENDER_SIDE.end());
+            SurfaceSize::new(size.width.get().clamp(min, max), size.height.get().clamp(min, max))
+                .unwrap_or(window)
+        }
+    }
+}
+
+fn letterbox(size: SurfaceSize, window: SurfaceSize) -> [f32; 4] {
+    let (width, height) = (size.width.get() as f32, size.height.get() as f32);
+    let (window_width, window_height) = (window.width.get() as f32, window.height.get() as f32);
+    let scale = (window_width / width).min(window_height / height);
+    let shown_width = (width * scale).min(window_width);
+    let shown_height = (height * scale).min(window_height);
+    let x = ((window_width - shown_width) * 0.5).max(0.0);
+    let y = ((window_height - shown_height) * 0.5).max(0.0);
+    let shown_width = shown_width.min(window_width - x);
+    let shown_height = shown_height.min(window_height - y);
+    [x, y, shown_width, shown_height]
+}
+
+fn frame_uniforms(
+    camera: &Camera,
+    settings: &RenderSettings,
+    debug_view: DebugView,
+    aspect: f32,
+) -> FrameUniforms {
+    let light = settings.light;
+    FrameUniforms {
+        view_projection: camera.view_projection(aspect).to_cols_array_2d(),
+        camera_position: camera.position.to_array(),
+        exposure: settings.exposure(),
+        to_light: light.to_light.to_array(),
+        debug_view: debug_view.shader_value(),
+        light: (light.color * light.illuminance).to_array(),
+        tone_mapper: settings.tone_mapper.shader_value(),
+        ambient: settings.ambient.value().to_array(),
+        reserved: 0.0,
+    }
+}
+
+fn background(settings: &RenderSettings, debug_view: DebugView) -> wgpu::Color {
+    let radiance = settings.background.value();
+    match debug_view {
+        DebugView::Lit => {
+            let exposed = (radiance * settings.exposure()).clamp(Vec3::ZERO, Vec3::splat(HALF_MAX));
+            wgpu::Color { r: exposed.x.into(), g: exposed.y.into(), b: exposed.z.into(), a: 1.0 }
+        }
+        DebugView::Brightness => {
+            let luminance = radiance.dot(LUMA_WEIGHTS);
+            wgpu::Color { r: luminance.into(), g: 0.0, b: 0.0, a: 1.0 }
+        }
+        _ => wgpu::Color::BLACK,
+    }
+}
+
+fn clear(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("clear"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(FALLBACK_CLEAR),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letterbox_stays_within_window_bounds() {
+        let cases = [
+            ((3, 3), (1000, 1000)),
+            ((7, 3), (1000, 1000)),
+            ((1280, 720), (1366, 768)),
+            ((1920, 1080), (1919, 1079)),
+            ((1024, 768), (1023, 767)),
+            ((1, 4096), (1001, 1001)),
+            ((4096, 1), (1001, 1001)),
+        ];
+        for ((w, h), (ww, wh)) in cases {
+            let size = SurfaceSize::new(w, h).unwrap();
+            let window = SurfaceSize::new(ww, wh).unwrap();
+            let [x, y, width, height] = letterbox(size, window);
+            assert!(x >= 0.0 && y >= 0.0, "negative origin for {w}x{h} in {ww}x{wh}");
+            assert!(width > 0.0 && height > 0.0, "empty viewport for {w}x{h} in {ww}x{wh}");
+            assert!(x + width <= ww as f32, "width overflow for {w}x{h} in {ww}x{wh}");
+            assert!(y + height <= wh as f32, "height overflow for {w}x{h} in {ww}x{wh}");
+        }
+    }
+}

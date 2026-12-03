@@ -1,0 +1,27 @@
+[package]
+name = "render"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+bytemuck.workspace = true
+futures-executor.workspace = true
+glam.workspace = true
+profiler.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+divan.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+ash.workspace = true
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "main"
+harness = false

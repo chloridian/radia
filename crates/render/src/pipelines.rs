@@ -1,0 +1,277 @@
+use crate::{
+    device::ErrorScope,
+    pass::Pipeline,
+    scene::Vertex,
+    shader::{self, Program, ShaderError, Sources},
+};
+
+pub(crate) const SCENE_COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) const BRIGHTNESS: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DISPLAY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub(crate) const WINDOW_FORMATS: [wgpu::TextureFormat; 2] =
+    [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm];
+
+#[derive(Clone)]
+pub(crate) struct Layouts {
+    pub(crate) frame: wgpu::BindGroupLayout,
+    pub(crate) scene: wgpu::BindGroupLayout,
+    pub(crate) tone_map: wgpu::BindGroupLayout,
+    pub(crate) copy: wgpu::BindGroupLayout,
+}
+
+impl Layouts {
+    pub(crate) fn new(device: &wgpu::Device) -> Self {
+        let uniform = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let storage = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let texture = |filterable| wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries,
+            })
+        };
+        Self {
+            frame: layout("frame", &[uniform]),
+            scene: layout("scene", &[storage(0), storage(1)]),
+            tone_map: layout("tone map", &[texture(false)]),
+            copy: layout(
+                "copy",
+                &[
+                    texture(true),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            ),
+        }
+    }
+}
+
+pub(crate) struct FacePipelines {
+    normal: Pipeline,
+    mirrored: Pipeline,
+}
+
+impl FacePipelines {
+    pub(crate) fn as_draw(&self) -> DrawPipelines<'_> {
+        DrawPipelines { normal: &self.normal, mirrored: &self.mirrored }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DrawPipelines<'p> {
+    pub(crate) normal: &'p Pipeline,
+    pub(crate) mirrored: &'p Pipeline,
+}
+
+impl<'p> DrawPipelines<'p> {
+    pub(crate) fn uniform(pipeline: &'p Pipeline) -> Self {
+        Self { normal: pipeline, mirrored: pipeline }
+    }
+}
+
+pub(crate) struct Pipelines {
+    pub(crate) lit: FacePipelines,
+    pub(crate) brightness: FacePipelines,
+    pub(crate) wireframe: Option<Pipeline>,
+    pub(crate) tone_map: Pipeline,
+    pub(crate) copy: [Pipeline; 2],
+}
+
+impl Pipelines {
+    pub(crate) fn copy_for(&self, format: wgpu::TextureFormat) -> Option<&Pipeline> {
+        WINDOW_FORMATS
+            .iter()
+            .position(|candidate| *candidate == format)
+            .map(|index| &self.copy[index])
+    }
+
+    pub(crate) fn names(&self) -> Vec<&'static str> {
+        let mut names = vec![
+            "lit",
+            "lit_mirrored",
+            "brightness",
+            "brightness_mirrored",
+            "tone_map",
+            "copy_bgra8",
+            "copy_rgba8",
+        ];
+        if self.wireframe.is_some() {
+            names.push("wireframe");
+        }
+        names
+    }
+}
+
+pub(crate) fn build(
+    device: &wgpu::Device,
+    layouts: &Layouts,
+    wireframe: bool,
+    sources: &Sources,
+) -> Result<Pipelines, ShaderError> {
+    let opaque = compile(device, sources, &shader::OPAQUE)?;
+    let tone_map = compile(device, sources, &shader::TONE_MAP)?;
+    let copy = compile(device, sources, &shader::COPY)?;
+    let scope = ErrorScope::push(device);
+    let opaque_layout =
+        pipeline_layout(device, "opaque", &[Some(&layouts.frame), Some(&layouts.scene)]);
+    let tone_map_layout =
+        pipeline_layout(device, "tone map", &[Some(&layouts.frame), Some(&layouts.tone_map)]);
+    let copy_layout = pipeline_layout(device, "copy", &[Some(&layouts.copy)]);
+    let scene = |label, entry, format: wgpu::TextureFormat, front_face, polygon_mode| {
+        let cull_mode =
+            if polygon_mode == wgpu::PolygonMode::Line { None } else { Some(wgpu::Face::Back) };
+        Pipeline::new(
+            device,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&opaque_layout),
+                vertex: wgpu::VertexState {
+                    module: &opaque,
+                    entry_point: Some("vs_opaque"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x2],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face,
+                    cull_mode,
+                    unclipped_depth: false,
+                    polygon_mode,
+                    conservative: false,
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &opaque,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(format.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            },
+        )
+    };
+    let fullscreen = |label, layout, module, entry, format: wgpu::TextureFormat| {
+        Pipeline::new(
+            device,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_fullscreen"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(format.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            },
+        )
+    };
+    let fill = wgpu::PolygonMode::Fill;
+    let pipelines = Pipelines {
+        lit: FacePipelines {
+            normal: scene("lit", "fs_lit", SCENE_COLOR, wgpu::FrontFace::Ccw, fill),
+            mirrored: scene("lit mirrored", "fs_lit", SCENE_COLOR, wgpu::FrontFace::Cw, fill),
+        },
+        brightness: FacePipelines {
+            normal: scene("brightness", "fs_brightness", BRIGHTNESS, wgpu::FrontFace::Ccw, fill),
+            mirrored: scene(
+                "brightness mirrored",
+                "fs_brightness",
+                BRIGHTNESS,
+                wgpu::FrontFace::Cw,
+                fill,
+            ),
+        },
+        wireframe: wireframe.then(|| {
+            scene(
+                "wireframe",
+                "fs_wireframe",
+                SCENE_COLOR,
+                wgpu::FrontFace::Ccw,
+                wgpu::PolygonMode::Line,
+            )
+        }),
+        tone_map: fullscreen("tone map", &tone_map_layout, &tone_map, "fs_tone_map", DISPLAY),
+        copy: WINDOW_FORMATS
+            .map(|format| fullscreen("copy", &copy_layout, &copy, "fs_copy", format)),
+    };
+    if let Some(error) = scope.pop() {
+        return Err(ShaderError::pipeline("pipelines", &error.to_string()));
+    }
+    Ok(pipelines)
+}
+
+fn compile(
+    device: &wgpu::Device,
+    sources: &Sources,
+    program: &Program,
+) -> Result<wgpu::ShaderModule, ShaderError> {
+    sources.program(program).compile(device)
+}
+
+fn pipeline_layout(
+    device: &wgpu::Device,
+    label: &'static str,
+    groups: &[Option<&wgpu::BindGroupLayout>],
+) -> wgpu::PipelineLayout {
+    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: groups,
+        immediate_size: 0,
+    })
+}
