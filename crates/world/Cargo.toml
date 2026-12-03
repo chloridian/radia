@@ -1,0 +1,13 @@
+[package]
+name = "world"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+glam.workspace = true
+hecs.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
