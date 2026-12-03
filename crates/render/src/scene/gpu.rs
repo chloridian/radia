@@ -71,13 +71,15 @@ struct Draws {
 }
 
 struct PackedMeshes {
-    vertex_bytes: Vec<u8>,
+    position_bytes: Vec<u8>,
+    attribute_bytes: Vec<u8>,
     index_bytes: Vec<u8>,
     ranges: Vec<(Range<u32>, i32)>,
 }
 
 pub(crate) struct GpuScene {
-    vertices: wgpu::Buffer,
+    positions: wgpu::Buffer,
+    attributes: wgpu::Buffer,
     indices: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     draws: Draws,
@@ -114,7 +116,8 @@ impl GpuScene {
         show_ground: bool,
     ) {
         pass.set_bind_group(1, &self.bind_group);
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_vertex_buffer(0, self.positions.slice(..));
+        pass.set_vertex_buffer(1, self.attributes.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         let groups =
             [(pipelines.normal, &self.draws.normal), (pipelines.mirrored, &self.draws.mirrored)];
@@ -155,8 +158,10 @@ impl GpuScene {
                 mapped_at_creation: false,
             })
         };
-        let vertices =
-            buffer("scene vertices", meshes.vertex_bytes.len(), wgpu::BufferUsages::VERTEX);
+        let positions =
+            buffer("scene positions", meshes.position_bytes.len(), wgpu::BufferUsages::VERTEX);
+        let attributes =
+            buffer("scene attributes", meshes.attribute_bytes.len(), wgpu::BufferUsages::VERTEX);
         let indices = buffer("scene indices", meshes.index_bytes.len(), wgpu::BufferUsages::INDEX);
         let instance_bytes: &[u8] = bytemuck::cast_slice(&instances);
         let material_bytes: &[u8] = bytemuck::cast_slice(&materials);
@@ -180,7 +185,8 @@ impl GpuScene {
             return Err((SceneError::Gpu(error.to_string()), reservation));
         }
         let uploads = [
-            (&vertices, meshes.vertex_bytes.as_slice()),
+            (&positions, meshes.position_bytes.as_slice()),
+            (&attributes, meshes.attribute_bytes.as_slice()),
             (&indices, meshes.index_bytes.as_slice()),
             (&instance_buffer, instance_bytes),
             (&material_buffer, material_bytes),
@@ -190,26 +196,28 @@ impl GpuScene {
                 return Err((error, reservation));
             }
         }
-        Ok(Self { vertices, indices, bind_group, draws, reservation })
+        Ok(Self { positions, attributes, indices, bind_group, draws, reservation })
     }
 }
 
 fn pack_meshes(meshes: &[Mesh], sizes: SceneSizes) -> PackedMeshes {
-    let mut vertex_bytes = Vec::with_capacity(sizes.vertices as usize);
+    let mut position_bytes = Vec::with_capacity(sizes.positions as usize);
+    let mut attribute_bytes = Vec::with_capacity(sizes.attributes as usize);
     let mut index_bytes = Vec::with_capacity(sizes.indices as usize);
     let mut ranges = Vec::with_capacity(meshes.len());
     let mut first_index = 0u32;
     let mut base_vertex = 0i32;
     for mesh in meshes {
-        vertex_bytes.extend_from_slice(bytemuck::cast_slice(&mesh.vertices));
+        position_bytes.extend_from_slice(bytemuck::cast_slice(&mesh.positions));
+        attribute_bytes.extend_from_slice(bytemuck::cast_slice(&mesh.attributes));
         index_bytes.extend_from_slice(bytemuck::cast_slice(&mesh.indices));
         let count = u32::try_from(mesh.indices.len()).unwrap_or(u32::MAX);
         ranges.push((first_index..first_index.saturating_add(count), base_vertex));
         first_index = first_index.saturating_add(count);
         base_vertex =
-            base_vertex.saturating_add(i32::try_from(mesh.vertices.len()).unwrap_or(i32::MAX));
+            base_vertex.saturating_add(i32::try_from(mesh.positions.len()).unwrap_or(i32::MAX));
     }
-    PackedMeshes { vertex_bytes, index_bytes, ranges }
+    PackedMeshes { position_bytes, attribute_bytes, index_bytes, ranges }
 }
 
 fn build_draws(scene: &SceneData, ranges: &[(Range<u32>, i32)]) -> Draws {

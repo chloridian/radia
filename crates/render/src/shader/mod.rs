@@ -1,5 +1,7 @@
 #[cfg(debug_assertions)]
 mod files;
+#[cfg(test)]
+mod frame_decode_tests;
 #[cfg(debug_assertions)]
 mod reload;
 

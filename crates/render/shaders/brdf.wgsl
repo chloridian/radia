@@ -1,4 +1,3 @@
-const PI: f32 = 3.14159265358979;
 const BRDF_EPSILON: f32 = 1e-7;
 const MIN_N_DOT_V: f32 = 1e-4;
 const DIELECTRIC_F0: f32 = 0.04;

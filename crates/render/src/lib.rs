@@ -46,7 +46,7 @@ pub use resources::{
     CategoryUsage, GraphPassInfo, GraphSnapshot, GraphTextureInfo, MemorySnapshot,
     ResourcesSnapshot,
 };
-pub use scene::{Material, Mesh, SceneData, SceneError, SceneObject, Vertex};
+pub use scene::{Material, Mesh, SceneData, SceneError, SceneObject, VertexAttributes};
 pub use settings::{
     DebugView, DirectionalLight, RENDER_SIDE, Radiance, RenderSettings, RenderSize, ToneMapper,
 };

@@ -1,7 +1,7 @@
 mod gpu;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Affine3A, Vec2, Vec3};
+use glam::{Affine3A, Vec3};
 pub(crate) use gpu::GpuScene;
 use gpu::{GpuInstance, GpuMaterial};
 use thiserror::Error;
@@ -9,27 +9,20 @@ use thiserror::Error;
 use crate::memory::MemoryError;
 
 const INDICES_PER_TRIANGLE: usize = 3;
+const NORMAL_FIELD_BITS: u32 = 11;
+const NORMAL_FIELD_MASK: u32 = (1 << NORMAL_FIELD_BITS) - 1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
-pub struct Vertex {
-    position: [f32; 3],
-    normal: [i16; 2],
-}
-
-impl Vertex {
-    pub fn new(position: Vec3, normal: Vec3) -> Self {
-        Self { position: position.to_array(), normal: encode_octahedral(normal) }
-    }
-
-    fn is_finite(&self) -> bool {
-        self.position.iter().all(|value| value.is_finite())
-    }
+pub struct VertexAttributes {
+    pub frame: u32,
+    pub uv: [f32; 2],
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mesh {
-    pub vertices: Vec<Vertex>,
+    pub positions: Vec<[f32; 3]>,
+    pub attributes: Vec<VertexAttributes>,
     pub indices: Vec<u32>,
 }
 
@@ -77,13 +70,24 @@ impl SceneData {
             if mesh.indices.is_empty() || mesh.indices.len() % INDICES_PER_TRIANGLE != 0 {
                 return Err(SceneError::Triangles { mesh: index });
             }
-            if mesh.indices.iter().any(|&vertex| vertex as usize >= mesh.vertices.len()) {
+            if mesh.attributes.len() != mesh.positions.len() {
+                return Err(SceneError::AttributeCount { mesh: index });
+            }
+            if mesh.indices.iter().any(|&vertex| vertex as usize >= mesh.positions.len()) {
                 return Err(SceneError::IndexOutOfRange { mesh: index });
             }
-            if !mesh.vertices.iter().all(Vertex::is_finite) {
+            if !mesh.positions.iter().all(|position| position.iter().all(|value| value.is_finite()))
+                || !mesh
+                    .attributes
+                    .iter()
+                    .all(|attribute| attribute.uv.iter().all(|value| value.is_finite()))
+            {
                 return Err(SceneError::NonFinite { mesh: index });
             }
-            vertex_count = vertex_count.saturating_add(mesh.vertices.len());
+            if !mesh.attributes.iter().all(|attribute| is_valid_frame(attribute.frame)) {
+                return Err(SceneError::Frame { mesh: index });
+            }
+            vertex_count = vertex_count.saturating_add(mesh.positions.len());
             index_count = index_count.saturating_add(mesh.indices.len());
         }
         if let Some(material) = self.materials.iter().position(|material| !material.is_valid()) {
@@ -104,16 +108,22 @@ impl SceneData {
             return Err(SceneError::MissingGround);
         }
         if i32::try_from(vertex_count).is_err() {
-            return Err(SceneError::TooLarge { buffer: "vertex" });
+            return Err(SceneError::TooLarge { buffer: "position" });
         }
         if u32::try_from(index_count).is_err() {
             return Err(SceneError::TooLarge { buffer: "index" });
         }
         let sizes = SceneSizes {
-            vertices: buffer_size(
+            positions: buffer_size(
                 vertex_count,
-                size_of::<Vertex>(),
-                "vertex",
+                size_of::<[f32; 3]>(),
+                "position",
+                limits.max_buffer_size,
+            )?,
+            attributes: buffer_size(
+                vertex_count,
+                size_of::<VertexAttributes>(),
+                "attribute",
                 limits.max_buffer_size,
             )?,
             indices: buffer_size(index_count, size_of::<u32>(), "index", limits.max_buffer_size)?,
@@ -140,10 +150,14 @@ pub enum SceneError {
     Empty,
     #[error("mesh {mesh} has no triangles or an incomplete triangle")]
     Triangles { mesh: usize },
+    #[error("mesh {mesh} has a different number of positions and attributes")]
+    AttributeCount { mesh: usize },
     #[error("mesh {mesh} uses a vertex it doesn't have")]
     IndexOutOfRange { mesh: usize },
-    #[error("mesh {mesh} has a position that isn't finite")]
+    #[error("mesh {mesh} has a position or UV that isn't finite")]
     NonFinite { mesh: usize },
+    #[error("mesh {mesh} has an invalid tangent frame")]
+    Frame { mesh: usize },
     #[error("material {material} has a value out of range")]
     Material { material: usize },
     #[error("object {object} uses a mesh or material that doesn't exist")]
@@ -164,7 +178,8 @@ pub enum SceneError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SceneSizes {
-    pub(crate) vertices: u64,
+    pub(crate) positions: u64,
+    pub(crate) attributes: u64,
     pub(crate) indices: u64,
     instances: u64,
     materials: u64,
@@ -172,8 +187,13 @@ pub(crate) struct SceneSizes {
 
 impl SceneSizes {
     pub(crate) fn total(&self) -> u64 {
-        self.vertices + self.indices + self.instances + self.materials
+        self.positions + self.attributes + self.indices + self.instances + self.materials
     }
+}
+
+fn is_valid_frame(bits: u32) -> bool {
+    bits & NORMAL_FIELD_MASK != NORMAL_FIELD_MASK
+        && (bits >> NORMAL_FIELD_BITS) & NORMAL_FIELD_MASK != NORMAL_FIELD_MASK
 }
 
 fn buffer_size(
@@ -189,20 +209,6 @@ fn buffer_size(
         .ok_or(SceneError::TooLarge { buffer })
 }
 
-fn encode_octahedral(normal: Vec3) -> [i16; 2] {
-    let normal = normal.try_normalize().unwrap_or(Vec3::Z);
-    let projected =
-        Vec2::new(normal.x, normal.y) / (normal.x.abs() + normal.y.abs() + normal.z.abs());
-    let folded = if normal.z < 0.0 {
-        (Vec2::ONE - Vec2::new(projected.y.abs(), projected.x.abs()))
-            * Vec2::new(projected.x.signum(), projected.y.signum())
-    } else {
-        projected
-    };
-    let quantize = |value: f32| (value.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
-    [quantize(folded.x), quantize(folded.y)]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,12 +216,10 @@ mod tests {
     type Case = (fn(&mut SceneData), fn(&SceneError) -> bool);
 
     fn triangle() -> Mesh {
+        let attribute = VertexAttributes { frame: 0x001ffbff, uv: [0.0, 0.0] };
         Mesh {
-            vertices: vec![
-                Vertex::new(Vec3::ZERO, Vec3::Z),
-                Vertex::new(Vec3::X, Vec3::Z),
-                Vertex::new(Vec3::Y, Vec3::Z),
-            ],
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            attributes: vec![attribute; 3],
             indices: vec![0, 1, 2],
         }
     }
@@ -235,18 +239,34 @@ mod tests {
 
     #[test]
     fn invalid_scenes_are_rejected() {
-        let cases: [Case; 7] = [
+        let cases: [Case; 10] = [
             (
                 |scene| scene.meshes[0].indices.push(0),
                 |error| matches!(error, SceneError::Triangles { .. }),
+            ),
+            (
+                |scene| {
+                    scene.meshes[0]
+                        .attributes
+                        .push(VertexAttributes { frame: 0x001ffbff, uv: [0.0, 0.0] });
+                },
+                |error| matches!(error, SceneError::AttributeCount { .. }),
             ),
             (
                 |scene| scene.meshes[0].indices[2] = 3,
                 |error| matches!(error, SceneError::IndexOutOfRange { .. }),
             ),
             (
-                |scene| scene.meshes[0].vertices[0] = Vertex::new(Vec3::NAN, Vec3::Z),
+                |scene| scene.meshes[0].positions[0] = [f32::NAN, 0.0, 0.0],
                 |error| matches!(error, SceneError::NonFinite { .. }),
+            ),
+            (
+                |scene| scene.meshes[0].attributes[0].uv[1] = f32::INFINITY,
+                |error| matches!(error, SceneError::NonFinite { .. }),
+            ),
+            (
+                |scene| scene.meshes[0].attributes[0].frame = 2047,
+                |error| matches!(error, SceneError::Frame { .. }),
             ),
             (
                 |scene| scene.materials[0].roughness = 0.0,

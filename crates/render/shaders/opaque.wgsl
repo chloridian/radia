@@ -18,7 +18,7 @@ struct Material {
 
 struct VertexIn {
     @location(0) position: vec3f,
-    @location(1) normal: vec2f,
+    @location(1) frame: u32,
 }
 
 struct VertexOut {
@@ -34,14 +34,6 @@ const DEPTH_VIEW_RANGE: f32 = 10000.0;
 @group(1) @binding(0) var<storage, read> instances: array<Instance>;
 @group(1) @binding(1) var<storage, read> materials: array<Material>;
 
-fn decode_octahedral(encoded: vec2f) -> vec3f {
-    var normal = vec3f(encoded, 1.0 - abs(encoded.x) - abs(encoded.y));
-    let fold = max(-normal.z, 0.0);
-    normal.x += select(fold, -fold, normal.x >= 0.0);
-    normal.y += select(fold, -fold, normal.y >= 0.0);
-    return safe_normalize(normal, vec3f(0.0, 0.0, 1.0));
-}
-
 @vertex
 fn vs_opaque(vertex: VertexIn, @builtin(instance_index) index: u32) -> VertexOut {
     let instance = instances[index];
@@ -55,7 +47,7 @@ fn vs_opaque(vertex: VertexIn, @builtin(instance_index) index: u32) -> VertexOut
     var out: VertexOut;
     out.clip = frame.view_projection * vec4f(world, 1.0);
     out.world = world;
-    out.normal = cofactor * decode_octahedral(vertex.normal) * select(1.0, -1.0, mirrored);
+    out.normal = cofactor * decode_tangent_frame(vertex.frame).normal * select(1.0, -1.0, mirrored);
     out.material = instance.material;
     return out;
 }

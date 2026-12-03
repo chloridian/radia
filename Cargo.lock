@@ -2305,6 +2305,7 @@ name = "radia"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "assets",
  "egui",
  "egui-wgpu",
  "egui-winit",

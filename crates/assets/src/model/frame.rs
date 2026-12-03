@@ -22,7 +22,7 @@ impl TangentFrame {
         self.0
     }
 
-    pub(crate) fn encode(normal: [f32; 3], tangent: [f32; 4]) -> Option<Self> {
+    pub fn encode(normal: [f32; 3], tangent: [f32; 4]) -> Option<Self> {
         let normal = Vec3::from_array(normal);
         let length = normal.length();
         if length < MIN_NORMAL_LENGTH {
