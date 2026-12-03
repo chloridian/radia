@@ -494,11 +494,9 @@ impl GpuScene {
         let budget = UPLOAD_BYTES_PER_FRAME
             .saturating_sub(object_bytes)
             .min(memory.available(MemoryCategory::SceneUploads));
-        let before = self.uploads.pending_bytes();
-        let (writes, finished) = self.uploads.plan(budget);
-        let planned_bytes = before.saturating_sub(self.uploads.pending_bytes());
-        let data_staging = if planned_bytes > 0 {
-            match memory.reserve("scene upload", MemoryCategory::SceneUploads, planned_bytes) {
+        let plan = self.uploads.plan(budget);
+        let data_staging = if plan.bytes > 0 {
+            match memory.reserve("scene upload", MemoryCategory::SceneUploads, plan.bytes) {
                 Ok(staging) => Some(staging),
                 Err(_) => {
                     if let Some((_, staging, _)) = object_write {
@@ -512,7 +510,7 @@ impl GpuScene {
         };
 
         let wrote_objects = object_write.is_some();
-        if wrote_objects || !writes.is_empty() {
+        if wrote_objects || !plan.writes.is_empty() {
             let scope = ErrorScope::push(&gpu.device);
             if let Some((gpu_materials, _, _)) = &object_write {
                 let target = self.grown.as_ref().unwrap_or(&self.buffers);
@@ -531,7 +529,7 @@ impl GpuScene {
                     );
                 }
             }
-            for write in &writes {
+            for write in &plan.writes {
                 self.write_part(gpu, write);
             }
             let (serial, _) = submissions.submit(&gpu.queue, []);
@@ -547,6 +545,16 @@ impl GpuScene {
             }
             if let Some(error) = scope_error {
                 warn!(%error, "failed to upload scene data");
+                if wrote_objects {
+                    if let Some(grown) = self.grown.take() {
+                        memory.release_after(grown.reservation, serial);
+                    }
+                    self.objects_dirty = false;
+                }
+                for key in self.uploads.discard(&plan) {
+                    self.abort_item(key);
+                }
+                advance_updates(&mut self.updates, &mut self.uploaded_through, self.objects_dirty);
                 return self.progress();
             }
             if wrote_objects {
@@ -559,16 +567,12 @@ impl GpuScene {
             }
         }
 
-        for key in finished {
+        self.uploads.commit(&plan);
+        for key in plan.finished {
             self.finish_item(key);
         }
 
-        if !self.objects_dirty {
-            while let Some(&(frame, 0)) = self.updates.front() {
-                self.updates.pop_front();
-                self.uploaded_through = Some(frame);
-            }
-        }
+        advance_updates(&mut self.updates, &mut self.uploaded_through, self.objects_dirty);
         self.progress()
     }
 
@@ -719,11 +723,22 @@ impl GpuScene {
                 self.pending_textures.remove(&position).map(|pending| pending.frame)
             }
         };
-        if let Some(frame) = frame
-            && let Some((_, remaining)) =
-                self.updates.iter_mut().find(|(update_frame, _)| *update_frame == frame)
-        {
-            *remaining = remaining.saturating_sub(1);
+        if let Some(frame) = frame {
+            decrement_update(&mut self.updates, frame);
+        }
+    }
+
+    fn abort_item(&mut self, key: usize) {
+        let frame = match decode_key(key) {
+            UploadTarget::Mesh(position) => {
+                self.pending_meshes.remove(&position).map(|pending| pending.frame)
+            }
+            UploadTarget::Texture(position) => {
+                self.pending_textures.remove(&position).map(|pending| pending.frame)
+            }
+        };
+        if let Some(frame) = frame {
+            decrement_update(&mut self.updates, frame);
         }
     }
 
@@ -946,4 +961,58 @@ fn create_scene_bind_group(
             wgpu::BindGroupEntry { binding: 1, resource: materials.as_entire_binding() },
         ],
     })
+}
+
+fn decrement_update(updates: &mut VecDeque<(FrameId, usize)>, frame: FrameId) {
+    if let Some((_, remaining)) =
+        updates.iter_mut().find(|(update_frame, _)| *update_frame == frame)
+    {
+        *remaining = remaining.saturating_sub(1);
+    }
+}
+
+fn advance_updates(
+    updates: &mut VecDeque<(FrameId, usize)>,
+    uploaded_through: &mut Option<FrameId>,
+    objects_dirty: bool,
+) {
+    if !objects_dirty {
+        while let Some(&(frame, 0)) = updates.front() {
+            updates.pop_front();
+            *uploaded_through = Some(frame);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advance_updates_stops_at_incomplete_or_dirty_frame() {
+        let frame1 = FrameId::FIRST;
+        let frame2 = frame1.next();
+        let frame3 = frame2.next();
+        let mut updates = VecDeque::from([(frame1, 1), (frame2, 2), (frame3, 0)]);
+        let mut uploaded_through = None;
+
+        decrement_update(&mut updates, frame1);
+        advance_updates(&mut updates, &mut uploaded_through, true);
+        assert_eq!(uploaded_through, None);
+        assert_eq!(updates.len(), 3);
+
+        advance_updates(&mut updates, &mut uploaded_through, false);
+        assert_eq!(uploaded_through, Some(frame1));
+        assert_eq!(updates, VecDeque::from([(frame2, 2), (frame3, 0)]));
+
+        decrement_update(&mut updates, frame2);
+        advance_updates(&mut updates, &mut uploaded_through, false);
+        assert_eq!(uploaded_through, Some(frame1));
+        assert_eq!(updates, VecDeque::from([(frame2, 1), (frame3, 0)]));
+
+        decrement_update(&mut updates, frame2);
+        advance_updates(&mut updates, &mut uploaded_through, false);
+        assert_eq!(uploaded_through, Some(frame3));
+        assert!(updates.is_empty());
+    }
 }

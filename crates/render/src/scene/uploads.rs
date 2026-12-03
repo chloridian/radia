@@ -1,4 +1,7 @@
-use std::{collections::VecDeque, ops::Range};
+use std::{
+    collections::{HashSet, VecDeque},
+    ops::Range,
+};
 
 const COPY_ALIGNMENT: u64 = 4;
 
@@ -16,6 +19,70 @@ impl UploadShape {
                 .iter()
                 .map(|level| level.bytes_per_row.saturating_mul(u64::from(level.rows)))
                 .fold(0u64, u64::saturating_add),
+        }
+    }
+
+    fn plan_next(
+        &self,
+        cursor: &mut Cursor,
+        remaining: &mut u64,
+        budget: u64,
+    ) -> Option<(Part, u64)> {
+        match (self, cursor) {
+            (Self::Buffers(sizes), Cursor::Buffers { buffer, offset }) => {
+                while let Some(&size) = sizes.get(*buffer) {
+                    if *offset >= size {
+                        *buffer = buffer.saturating_add(1);
+                        *offset = 0;
+                        continue;
+                    }
+                    let left = size.saturating_sub(*offset);
+                    let take = (budget.min(left) / COPY_ALIGNMENT).saturating_mul(COPY_ALIGNMENT);
+                    if take == 0 {
+                        return None;
+                    }
+                    let start = *offset;
+                    let end = start.saturating_add(take);
+                    *offset = end;
+                    *remaining = remaining.saturating_sub(take);
+                    let index = *buffer;
+                    if *offset >= size {
+                        *buffer = buffer.saturating_add(1);
+                        *offset = 0;
+                    }
+                    return Some((Part::Buffer { buffer: index, range: start..end }, take));
+                }
+                None
+            }
+            (Self::Texture(levels), Cursor::Texture { level, row }) => {
+                while let Some(desc) = levels.get(*level) {
+                    if *row >= desc.rows || desc.bytes_per_row == 0 {
+                        *level = level.saturating_add(1);
+                        *row = 0;
+                        continue;
+                    }
+                    let left_rows = desc.rows.saturating_sub(*row);
+                    let fit_rows = u32::try_from(budget / desc.bytes_per_row)
+                        .unwrap_or(left_rows)
+                        .min(left_rows);
+                    if fit_rows == 0 {
+                        return None;
+                    }
+                    let bytes = u64::from(fit_rows).saturating_mul(desc.bytes_per_row);
+                    let start = *row;
+                    let end = start.saturating_add(fit_rows);
+                    *row = end;
+                    *remaining = remaining.saturating_sub(bytes);
+                    let index = *level;
+                    if *row >= desc.rows {
+                        *level = level.saturating_add(1);
+                        *row = 0;
+                    }
+                    return Some((Part::TextureRows { level: index, rows: start..end }, bytes));
+                }
+                None
+            }
+            _ => None,
         }
     }
 }
@@ -38,6 +105,16 @@ pub(crate) struct PlannedWrite {
     pub(crate) part: Part,
 }
 
+#[derive(Default)]
+pub(crate) struct UploadPlan {
+    pub(crate) writes: Vec<PlannedWrite>,
+    pub(crate) finished: Vec<usize>,
+    pub(crate) bytes: u64,
+    pop_count: usize,
+    front_update: Option<(Cursor, u64)>,
+}
+
+#[derive(Clone, Copy)]
 enum Cursor {
     Buffers { buffer: usize, offset: u64 },
     Texture { level: usize, row: u32 },
@@ -58,65 +135,6 @@ impl Entry {
             UploadShape::Texture(_) => Cursor::Texture { level: 0, row: 0 },
         };
         Self { key, shape, cursor, remaining }
-    }
-
-    fn plan_next(&mut self, budget: u64) -> Option<(Part, u64)> {
-        match (&self.shape, &mut self.cursor) {
-            (UploadShape::Buffers(sizes), Cursor::Buffers { buffer, offset }) => {
-                while let Some(&size) = sizes.get(*buffer) {
-                    if *offset >= size {
-                        *buffer = buffer.saturating_add(1);
-                        *offset = 0;
-                        continue;
-                    }
-                    let left = size.saturating_sub(*offset);
-                    let take = (budget.min(left) / COPY_ALIGNMENT).saturating_mul(COPY_ALIGNMENT);
-                    if take == 0 {
-                        return None;
-                    }
-                    let start = *offset;
-                    let end = start.saturating_add(take);
-                    *offset = end;
-                    self.remaining = self.remaining.saturating_sub(take);
-                    let index = *buffer;
-                    if *offset >= size {
-                        *buffer = buffer.saturating_add(1);
-                        *offset = 0;
-                    }
-                    return Some((Part::Buffer { buffer: index, range: start..end }, take));
-                }
-                None
-            }
-            (UploadShape::Texture(levels), Cursor::Texture { level, row }) => {
-                while let Some(desc) = levels.get(*level) {
-                    if *row >= desc.rows || desc.bytes_per_row == 0 {
-                        *level = level.saturating_add(1);
-                        *row = 0;
-                        continue;
-                    }
-                    let left_rows = desc.rows.saturating_sub(*row);
-                    let fit_rows = u32::try_from(budget / desc.bytes_per_row)
-                        .unwrap_or(left_rows)
-                        .min(left_rows);
-                    if fit_rows == 0 {
-                        return None;
-                    }
-                    let bytes = u64::from(fit_rows).saturating_mul(desc.bytes_per_row);
-                    let start = *row;
-                    let end = start.saturating_add(fit_rows);
-                    *row = end;
-                    self.remaining = self.remaining.saturating_sub(bytes);
-                    let index = *level;
-                    if *row >= desc.rows {
-                        *level = level.saturating_add(1);
-                        *row = 0;
-                    }
-                    return Some((Part::TextureRows { level: index, rows: start..end }, bytes));
-                }
-                None
-            }
-            _ => None,
-        }
     }
 
     fn is_done(&self) -> bool {
@@ -145,34 +163,86 @@ impl UploadQueue {
         self.entries.is_empty()
     }
 
-    pub(crate) fn plan(&mut self, budget: u64) -> (Vec<PlannedWrite>, Vec<usize>) {
+    pub(crate) fn plan(&self, budget: u64) -> UploadPlan {
         if budget == 0 {
-            return (Vec::new(), Vec::new());
+            return UploadPlan::default();
         }
         let mut remaining_budget = budget;
         let mut writes = Vec::new();
         let mut finished = Vec::new();
-        while let Some(entry) = self.entries.front_mut() {
+        let mut bytes = 0u64;
+        let mut pop_count = 0usize;
+        let mut front_update = None;
+
+        for entry in &self.entries {
             if entry.is_done() {
-                if let Some(done) = self.entries.pop_front() {
-                    finished.push(done.key);
-                }
+                finished.push(entry.key);
+                pop_count = pop_count.saturating_add(1);
                 continue;
             }
-            let Some((part, bytes)) = entry.plan_next(remaining_budget) else {
+            let mut cursor = entry.cursor;
+            let mut remaining = entry.remaining;
+            let mut touched = false;
+            while remaining > 0 {
+                let Some((part, part_bytes)) =
+                    entry.shape.plan_next(&mut cursor, &mut remaining, remaining_budget)
+                else {
+                    break;
+                };
+                touched = true;
+                writes.push(PlannedWrite { item: entry.key, part });
+                remaining_budget = remaining_budget.saturating_sub(part_bytes);
+                bytes = bytes.saturating_add(part_bytes);
+            }
+            if remaining == 0 {
+                finished.push(entry.key);
+                pop_count = pop_count.saturating_add(1);
+            } else {
+                if touched {
+                    front_update = Some((cursor, remaining));
+                }
                 break;
-            };
-            let item = entry.key;
-            writes.push(PlannedWrite { item, part });
-            remaining_budget = remaining_budget.saturating_sub(bytes);
-            self.pending_bytes = self.pending_bytes.saturating_sub(bytes);
-            if entry.is_done()
-                && let Some(done) = self.entries.pop_front()
-            {
-                finished.push(done.key);
             }
         }
-        (writes, finished)
+
+        UploadPlan { writes, finished, bytes, pop_count, front_update }
+    }
+
+    pub(crate) fn commit(&mut self, plan: &UploadPlan) {
+        for _ in 0..plan.pop_count {
+            self.entries.pop_front();
+        }
+        if let Some((cursor, remaining)) = plan.front_update
+            && let Some(entry) = self.entries.front_mut()
+        {
+            entry.cursor = cursor;
+            entry.remaining = remaining;
+        }
+        self.pending_bytes = self.pending_bytes.saturating_sub(plan.bytes);
+    }
+
+    pub(crate) fn discard(&mut self, plan: &UploadPlan) -> Vec<usize> {
+        let mut keys = Vec::new();
+        let mut seen = HashSet::new();
+        for key in plan.writes.iter().map(|write| write.item).chain(plan.finished.iter().copied()) {
+            if seen.insert(key) {
+                keys.push(key);
+            }
+        }
+        if seen.is_empty() {
+            return keys;
+        }
+        let mut removed_bytes = 0u64;
+        self.entries.retain(|entry| {
+            if seen.contains(&entry.key) {
+                removed_bytes = removed_bytes.saturating_add(entry.remaining);
+                false
+            } else {
+                true
+            }
+        });
+        self.pending_bytes = self.pending_bytes.saturating_sub(removed_bytes);
+        keys
     }
 }
 
@@ -192,9 +262,10 @@ mod tests {
         let mut all_finished = Vec::new();
         while !queue.is_empty() {
             calls += 1;
-            let (writes, finished) = queue.plan(64);
+            let plan = queue.plan(64);
+            queue.commit(&plan);
             let mut frame_bytes = 0u64;
-            for write in writes {
+            for write in plan.writes {
                 assert_eq!(write.item, 7);
                 let Part::Buffer { buffer, range } = write.part else {
                     panic!("expected buffer part");
@@ -209,8 +280,9 @@ mod tests {
                     *byte += 1;
                 }
             }
+            assert_eq!(frame_bytes, plan.bytes);
             assert!(frame_bytes <= 64);
-            all_finished.extend(finished);
+            all_finished.extend(plan.finished);
         }
         assert_eq!(calls, 5);
         assert_eq!(all_finished, vec![7]);
@@ -225,20 +297,24 @@ mod tests {
         let mut queue = UploadQueue::default();
         queue.push(3, UploadShape::Texture(vec![LevelShape { bytes_per_row: 32, rows: 4 }]));
 
-        let (writes, finished) = queue.plan(70);
+        let plan = queue.plan(70);
+        queue.commit(&plan);
         assert_eq!(
-            writes,
+            plan.writes,
             vec![PlannedWrite { item: 3, part: Part::TextureRows { level: 0, rows: 0..2 } }]
         );
-        assert!(finished.is_empty());
+        assert!(plan.finished.is_empty());
+        assert_eq!(plan.bytes, 64);
         assert_eq!(queue.pending_bytes(), 64);
 
-        let (writes, finished) = queue.plan(70);
+        let plan = queue.plan(70);
+        queue.commit(&plan);
         assert_eq!(
-            writes,
+            plan.writes,
             vec![PlannedWrite { item: 3, part: Part::TextureRows { level: 0, rows: 2..4 } }]
         );
-        assert_eq!(finished, vec![3]);
+        assert_eq!(plan.finished, vec![3]);
+        assert_eq!(plan.bytes, 64);
         assert_eq!(queue.pending_bytes(), 0);
         assert!(queue.is_empty());
     }
@@ -249,9 +325,10 @@ mod tests {
         queue.push(10, UploadShape::Buffers([16, 0, 8]));
         queue.push(20, UploadShape::Buffers([12, 12, 12]));
 
-        let (writes, finished) = queue.plan(40);
+        let plan = queue.plan(40);
+        queue.commit(&plan);
         assert_eq!(
-            writes,
+            plan.writes,
             vec![
                 PlannedWrite { item: 10, part: Part::Buffer { buffer: 0, range: 0..16 } },
                 PlannedWrite { item: 10, part: Part::Buffer { buffer: 2, range: 0..8 } },
@@ -259,17 +336,18 @@ mod tests {
                 PlannedWrite { item: 20, part: Part::Buffer { buffer: 1, range: 0..4 } },
             ]
         );
-        assert_eq!(finished, vec![10]);
+        assert_eq!(plan.finished, vec![10]);
 
-        let (writes, finished) = queue.plan(100);
+        let plan = queue.plan(100);
+        queue.commit(&plan);
         assert_eq!(
-            writes,
+            plan.writes,
             vec![
                 PlannedWrite { item: 20, part: Part::Buffer { buffer: 1, range: 4..12 } },
                 PlannedWrite { item: 20, part: Part::Buffer { buffer: 2, range: 0..12 } },
             ]
         );
-        assert_eq!(finished, vec![20]);
+        assert_eq!(plan.finished, vec![20]);
         assert!(queue.is_empty());
     }
 
@@ -281,10 +359,61 @@ mod tests {
             queue.push(1, UploadShape::Texture(vec![LevelShape { bytes_per_row, rows: 2 }]));
             queue.push(2, UploadShape::Buffers([4, 4, 4]));
 
-            let (writes, finished) = queue.plan(budget);
-            assert!(writes.is_empty());
-            assert!(finished.is_empty());
+            let plan = queue.plan(budget);
+            queue.commit(&plan);
+            assert!(plan.writes.is_empty());
+            assert!(plan.finished.is_empty());
+            assert_eq!(plan.bytes, 0);
             assert_eq!(queue.pending_bytes(), bytes_per_row * 2 + 12);
         }
+    }
+
+    #[test]
+    fn plan_leaves_queue_unchanged_until_commit() {
+        let mut queue = UploadQueue::default();
+        queue.push(1, UploadShape::Buffers([16, 0, 8]));
+        queue.push(2, UploadShape::Buffers([12, 12, 12]));
+
+        let first = queue.plan(40);
+        assert_eq!(queue.pending_bytes(), 60);
+        assert!(!queue.is_empty());
+
+        let second = queue.plan(40);
+        assert_eq!(second.writes, first.writes);
+        assert_eq!(second.finished, first.finished);
+        assert_eq!(second.bytes, first.bytes);
+        assert_eq!(queue.pending_bytes(), 60);
+
+        queue.commit(&first);
+        assert_eq!(queue.pending_bytes(), 20);
+    }
+
+    #[test]
+    fn discard_removes_touched_items_and_keeps_later_items() {
+        let mut queue = UploadQueue::default();
+        queue.push(1, UploadShape::Buffers([64, 64, 64]));
+        queue.push(2, UploadShape::Buffers([16, 16, 16]));
+
+        let plan = queue.plan(80);
+        assert!(!plan.writes.is_empty());
+        assert!(plan.finished.is_empty());
+
+        let discarded = queue.discard(&plan);
+        assert_eq!(discarded, vec![1]);
+        assert_eq!(queue.pending_bytes(), 48);
+
+        let next = queue.plan(100);
+        queue.commit(&next);
+        assert_eq!(
+            next.writes,
+            vec![
+                PlannedWrite { item: 2, part: Part::Buffer { buffer: 0, range: 0..16 } },
+                PlannedWrite { item: 2, part: Part::Buffer { buffer: 1, range: 0..16 } },
+                PlannedWrite { item: 2, part: Part::Buffer { buffer: 2, range: 0..16 } },
+            ]
+        );
+        assert_eq!(next.finished, vec![2]);
+        assert_eq!(queue.pending_bytes(), 0);
+        assert!(queue.is_empty());
     }
 }
