@@ -22,11 +22,9 @@ use std::{
 };
 
 use anyhow::Context;
-#[cfg(test)]
-use assets::CancelToken;
 use assets::{
-    AssetWorkers, Cache, CloseOutcome, CpuBudget, Importer, LibraryMap, Loaded, MapFile, RecentMap,
-    SceneId, Wake,
+    AssetWorkers, Cache, CancelToken, CloseOutcome, CpuBudget, Importer, Job, LibraryMap, Loaded,
+    MapFile, RecentMap, SceneId, Wake,
 };
 #[cfg(test)]
 use files::FileRequest;
@@ -41,6 +39,7 @@ use world::World;
 use crate::views::{self, MAX_VIEWS, View};
 
 const GIB: u64 = 1 << 30;
+const DISK_CACHE_BUDGET_BYTES: u64 = 16 * GIB;
 const MIN_CPU_BUDGET: u64 = GIB;
 const MAX_CPU_BUDGET: u64 = 8 * GIB;
 const DEFAULT_CPU_BUDGET: u64 = 2 * GIB;
@@ -131,6 +130,7 @@ pub struct Loader {
     next_open: u64,
     next_ticket: u64,
     latest_open: Option<Ticket>,
+    evicted_on_startup: bool,
     active: ActiveScene,
 }
 
@@ -174,6 +174,7 @@ impl Loader {
             next_open: 1,
             next_ticket: 1,
             latest_open: None,
+            evicted_on_startup: false,
             active: ActiveScene::None,
         })
     }
@@ -196,6 +197,7 @@ impl Loader {
             next_open: 1,
             next_ticket: 1,
             latest_open: None,
+            evicted_on_startup: false,
             active: ActiveScene::None,
         };
         (loader, request_rx, result_tx)
@@ -406,6 +408,7 @@ impl Loader {
                 }
             }
         }
+        self.maybe_evict_startup();
     }
 
     pub fn device_recovering(&mut self) {
@@ -526,6 +529,39 @@ impl Loader {
             && let Some(load) = &mut scene.load
         {
             load.handle(loaded, world, |id, cancel, job| self.workers.submit(id, cancel, job));
+            if scene.replace == ReplaceState::Accepted {
+                load.check_done(scene.last_progress);
+            }
+        }
+        self.maybe_evict_startup();
+    }
+
+    fn maybe_evict_startup(&mut self) {
+        if self.evicted_on_startup {
+            return;
+        }
+        let ActiveScene::File(scene) = &self.active else {
+            return;
+        };
+        if scene.replace != ReplaceState::Accepted {
+            return;
+        }
+        let Some(load) = &scene.load else {
+            return;
+        };
+        if !load.is_done(scene.last_progress) {
+            return;
+        }
+        self.evicted_on_startup = true;
+        let keep = load.kept_products().clone();
+        let scene_id = load.id();
+        let cancel = CancelToken::new();
+        if let Err(error) = self.workers.submit(
+            scene_id,
+            &cancel,
+            Job::EvictCache { budget_bytes: DISK_CACHE_BUDGET_BYTES, keep },
+        ) {
+            warn!(%error, "failed to submit startup cache eviction");
         }
     }
 

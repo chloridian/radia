@@ -1,8 +1,8 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     io,
     panic::{self, AssertUnwindSafe},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -16,8 +16,10 @@ use thiserror::Error;
 use tracing::{debug, error};
 
 use crate::{
+    cache::{ProductKey, ProductKind},
     cancel::CancelToken,
-    import::{ImportError, Importer, ModelImport, TextureImport},
+    import::{ImportError, Importer, LoadedCompiledMap, ModelImport, TextureImport},
+    map::{CompiledMap, CompiledWorld, CompiledWorldNode, MapFile},
     material::TextureJob,
 };
 
@@ -29,16 +31,52 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SceneId(pub u64);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Job {
-    Model { path: PathBuf, folder: PathBuf },
+    Model {
+        path: PathBuf,
+        folder: PathBuf,
+    },
     Texture(TextureJob),
+    CompiledMap {
+        file: MapFile,
+    },
+    CachedTexture {
+        key: ProductKey,
+    },
+    SaveCompiledMap {
+        file: MapFile,
+        map: CompiledMap,
+        world: CompiledWorld,
+        nodes: Vec<(ProductKey, CompiledWorldNode)>,
+    },
+    EvictCache {
+        budget_bytes: u64,
+        keep: HashSet<(ProductKind, ProductKey)>,
+    },
 }
 
 #[derive(Debug)]
 pub enum Loaded {
-    Model { scene: SceneId, path: PathBuf, result: Result<ModelImport, ImportError> },
-    Texture { scene: SceneId, job: TextureJob, result: Result<TextureImport, ImportError> },
+    Model {
+        scene: SceneId,
+        path: PathBuf,
+        result: Result<ModelImport, ImportError>,
+    },
+    Texture {
+        scene: SceneId,
+        job: TextureJob,
+        result: Result<TextureImport, ImportError>,
+    },
+    CompiledMap {
+        scene: SceneId,
+        result: Result<Option<LoadedCompiledMap>, ImportError>,
+    },
+    CachedTexture {
+        scene: SceneId,
+        key: ProductKey,
+        result: Result<Option<TextureImport>, ImportError>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -226,14 +264,14 @@ fn run_worker(shared: &Shared, handoff: &SyncSender<Loaded>, exit: SyncSender<()
         if cancel.is_canceled() {
             continue;
         }
-        let path = job_path(&job).to_owned();
+        let label = job_label(&job);
         let loaded = match panic::catch_unwind(AssertUnwindSafe(|| {
             run_job(&shared.importer, scene, &cancel, job)
         })) {
             Ok(Some(loaded)) => loaded,
             Ok(None) => continue,
             Err(_) => {
-                error!("asset worker panicked while importing {}", path.display());
+                error!("asset worker panicked while importing {label}");
                 shared.panicked_jobs.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
@@ -255,22 +293,45 @@ fn run_job(importer: &Importer, scene: SceneId, cancel: &CancelToken, job: Job) 
             let result = importer.import_texture(&job, cancel);
             Loaded::Texture { scene, job, result }
         }
+        Job::CompiledMap { file } => {
+            let result = importer.load_compiled_map(&file, cancel);
+            Loaded::CompiledMap { scene, result }
+        }
+        Job::CachedTexture { key } => {
+            let result = importer.load_cached_texture(key, cancel);
+            Loaded::CachedTexture { scene, key, result }
+        }
+        Job::SaveCompiledMap { file, map, world, nodes } => {
+            importer.save_compiled_map(&file, &map, &world, &nodes);
+            return None;
+        }
+        Job::EvictCache { budget_bytes, keep } => {
+            importer.evict_cache(budget_bytes, &keep);
+            return None;
+        }
     };
     match &loaded {
         Loaded::Model { result: Err(ImportError::Canceled), .. }
-        | Loaded::Texture { result: Err(ImportError::Canceled), .. } => None,
+        | Loaded::Texture { result: Err(ImportError::Canceled), .. }
+        | Loaded::CompiledMap { result: Err(ImportError::Canceled), .. }
+        | Loaded::CachedTexture { result: Err(ImportError::Canceled), .. } => None,
         _ => Some(loaded),
     }
 }
 
-fn job_path(job: &Job) -> &Path {
+fn job_label(job: &Job) -> String {
     match job {
-        Job::Model { path, .. } => path,
+        Job::Model { path, .. } => path.display().to_string(),
         Job::Texture(
             TextureJob::BaseColor { image }
             | TextureJob::Normal { image }
             | TextureJob::RoughnessMetallic { image, .. },
-        ) => image,
+        ) => image.display().to_string(),
+        Job::CompiledMap { file } | Job::SaveCompiledMap { file, .. } => {
+            file.path.display().to_string()
+        }
+        Job::CachedTexture { key } => format!("{key}.tex_c"),
+        Job::EvictCache { .. } => "cache eviction".to_owned(),
     }
 }
 
@@ -341,7 +402,9 @@ mod tests {
                 assert_eq!(job, expected_job);
                 assert!(result.is_ok());
             }
-            Loaded::Model { .. } => panic!("expected texture result"),
+            Loaded::Model { .. } | Loaded::CompiledMap { .. } | Loaded::CachedTexture { .. } => {
+                panic!("expected texture result")
+            }
         }
         assert_eq!(workers.close(Duration::from_secs(3)), CloseOutcome::Stopped);
         assert!(wakes.load(Ordering::Acquire) >= 1);
@@ -368,7 +431,9 @@ mod tests {
                 assert_eq!(scene, SceneId(2));
                 assert!(result.is_ok());
             }
-            Loaded::Model { .. } => panic!("expected texture result"),
+            Loaded::Model { .. } | Loaded::CompiledMap { .. } | Loaded::CachedTexture { .. } => {
+                panic!("expected texture result")
+            }
         }
         assert_eq!(workers.close(Duration::from_secs(3)), CloseOutcome::Stopped);
         assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected | TryRecvError::Empty)));
@@ -419,7 +484,11 @@ mod tests {
                     assert_eq!(job, TextureJob::BaseColor { image: expected.clone() });
                     assert!(result.is_ok());
                 }
-                Loaded::Model { .. } => panic!("expected texture result"),
+                Loaded::Model { .. }
+                | Loaded::CompiledMap { .. }
+                | Loaded::CachedTexture { .. } => {
+                    panic!("expected texture result")
+                }
             }
         }
         assert_eq!(workers.close(Duration::from_secs(3)), CloseOutcome::Stopped);

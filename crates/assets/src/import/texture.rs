@@ -4,7 +4,10 @@ use std::{
     path::Path,
 };
 
-use super::{CACHED_TEXTURE_BYTES, ImportError, ImportNote, Importer, budget_error};
+use super::{
+    CACHED_TEXTURE_BYTES, ImportError, ImportNote, Importer, TAG_BASE_COLOR, TAG_NORMAL,
+    TAG_ROUGHNESS_METALLIC, budget_error,
+};
 use crate::{
     budget::Reservation,
     cache::{ProductKey, ProductKind},
@@ -16,10 +19,6 @@ use crate::{
         process_base_color, process_normal, process_roughness_metallic, read_header,
     },
 };
-
-const TAG_BASE_COLOR: u8 = 1;
-const TAG_NORMAL: u8 = 2;
-const TAG_ROUGHNESS_METALLIC: u8 = 3;
 
 #[derive(Debug)]
 pub struct TextureImport {
@@ -160,6 +159,44 @@ impl Importer {
         }
         reservation.shrink_to(compiled_texture_bytes(&texture));
         Ok(TextureImport { key, from_cache: false, texture, note, reservation })
+    }
+
+    pub fn load_cached_texture(
+        &self,
+        key: ProductKey,
+        cancel: &CancelToken,
+    ) -> Result<Option<TextureImport>, ImportError> {
+        if cancel.is_canceled() {
+            return Err(ImportError::Canceled);
+        }
+        let Some(cache) = self.cache.as_ref() else {
+            return Ok(None);
+        };
+        let mut reservation =
+            self.budget.reserve(CACHED_TEXTURE_BYTES, cancel).map_err(budget_error)?;
+        match cache.read(ProductKind::Texture, key) {
+            Ok(Some(bytes)) => match CompiledTexture::from_bytes(&bytes) {
+                Ok(texture) => {
+                    reservation.shrink_to(compiled_texture_bytes(&texture));
+                    Ok(Some(TextureImport {
+                        key: Some(key),
+                        from_cache: true,
+                        texture,
+                        note: None,
+                        reservation,
+                    }))
+                }
+                Err(error) => {
+                    self.cache_failed(&error);
+                    Ok(None)
+                }
+            },
+            Ok(None) => Ok(None),
+            Err(error) => {
+                self.cache_failed(&error);
+                Ok(None)
+            }
+        }
     }
 }
 

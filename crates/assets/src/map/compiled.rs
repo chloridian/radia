@@ -10,7 +10,7 @@ use crate::{
     texture::TextureKind,
 };
 
-pub const MAP_COMPILER_VERSION: u32 = 1;
+pub const MAP_COMPILER_VERSION: u32 = 2;
 const MAX_COMPILED_VIEWS: usize = 64;
 const MAX_COMPILED_FAILURES: usize = 256;
 const MAX_COMPILED_NODES: usize = 4096;
@@ -20,7 +20,7 @@ const MAX_NODE_OBJECTS: usize = 1_000_000;
 const MAX_STRING_BYTES: usize = 4096;
 const WORLD_NODE_REF_BYTES: usize = 32 + 12 + 12;
 const NODE_TEXTURE_BYTES: usize = 32 + 1;
-const NODE_MATERIAL_MIN_BYTES: usize = 16 + 4 + 4 + 1 + 1 + 1 + 1;
+const NODE_MATERIAL_MIN_BYTES: usize = 16 + 4 + 4 + 4 + 1 + 1 + 1 + 1;
 const NODE_OBJECT_BYTES: usize = 4 + 4 + 64 + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -201,6 +201,7 @@ pub struct NodeMaterial {
     pub base_color: [f32; 4],
     pub metallic: f32,
     pub roughness: f32,
+    pub normal_scale: f32,
     pub alpha_mode: AlphaMode,
     pub base_color_texture: Option<u32>,
     pub normal_texture: Option<u32>,
@@ -234,7 +235,7 @@ impl CompiledWorldNode {
         writer.count(self.materials.len(), MAX_NODE_MATERIALS)?;
         for material in &self.materials {
             writer.floats(&material.base_color)?;
-            writer.floats(&[material.metallic, material.roughness])?;
+            writer.floats(&[material.metallic, material.roughness, material.normal_scale])?;
             writer.alpha_mode(material.alpha_mode)?;
             writer.texture_ref(material.base_color_texture, self.textures.len())?;
             writer.texture_ref(material.normal_texture, self.textures.len())?;
@@ -271,7 +272,7 @@ impl CompiledWorldNode {
         let mut materials = Vec::with_capacity(material_count);
         for _ in 0..material_count {
             let base_color = reader.floats()?;
-            let [metallic, roughness] = reader.floats()?;
+            let [metallic, roughness, normal_scale] = reader.floats()?;
             let alpha_mode = reader.alpha_mode()?;
             let base_color_texture = reader.texture_ref(textures.len())?;
             let normal_texture = reader.texture_ref(textures.len())?;
@@ -280,6 +281,7 @@ impl CompiledWorldNode {
                 base_color,
                 metallic,
                 roughness,
+                normal_scale,
                 alpha_mode,
                 base_color_texture,
                 normal_texture,
@@ -580,6 +582,7 @@ mod tests {
                     base_color: [1.0, 0.9, 0.8, 1.0],
                     metallic: 0.25,
                     roughness: 0.6,
+                    normal_scale: 0.75,
                     alpha_mode: AlphaMode::Mask { cutoff: 0.5 },
                     base_color_texture: Some(0),
                     normal_texture: Some(1),
@@ -589,6 +592,7 @@ mod tests {
                     base_color: [0.5, 0.5, 0.5, 0.75],
                     metallic: 0.0,
                     roughness: 0.9,
+                    normal_scale: 1.0,
                     alpha_mode: AlphaMode::Blend,
                     base_color_texture: None,
                     normal_texture: None,

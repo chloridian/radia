@@ -1,3 +1,4 @@
+mod map;
 mod model;
 mod texture;
 
@@ -8,6 +9,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+pub use map::LoadedCompiledMap;
 pub use model::ModelImport;
 pub use texture::TextureImport;
 use thiserror::Error;
@@ -26,6 +28,9 @@ const JSON_PEAK_FACTOR: u64 = 16;
 const MODEL_PEAK_NUMERATOR: u64 = 9;
 const MODEL_PEAK_DENOMINATOR: u64 = 4;
 const CACHED_TEXTURE_BYTES: u64 = 12 << 20;
+const TAG_BASE_COLOR: u8 = 1;
+const TAG_NORMAL: u8 = 2;
+const TAG_ROUGHNESS_METALLIC: u8 = 3;
 
 #[derive(Debug)]
 pub struct Importer {

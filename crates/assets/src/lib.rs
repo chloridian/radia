@@ -24,7 +24,9 @@ pub use gltf::{
     AccessorProblem, Attribute, BufferProblem, CameraProblem, GltfError, Limit, MaterialProblem,
     NodeProblem, PrimitiveProblem, SceneProblem, read_gltf,
 };
-pub use import::{ImportError, ImportNote, Importer, ModelImport, TextureImport};
+pub use import::{
+    ImportError, ImportNote, Importer, LoadedCompiledMap, ModelImport, TextureImport,
+};
 pub use map::{
     CompiledMap, CompiledMapError, CompiledView, CompiledWorld, CompiledWorldNode, Library,
     LibraryError, LibraryMap, MAP_COMPILER_VERSION, MAX_RECENT_MAPS, MapError, MapFile, MapLight,
