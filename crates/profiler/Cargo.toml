@@ -1,0 +1,24 @@
+[package]
+name = "profiler"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+tracing.workspace = true
+
+[dev-dependencies]
+divan.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "main"
+harness = false
