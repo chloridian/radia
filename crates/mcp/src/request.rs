@@ -45,6 +45,8 @@ pub enum Request {
     Read(Read),
     GetChange(ChangeId),
     Change(ChangeId, Change),
+    ListMaps(Page),
+    OpenMap { target: MapTarget, wait: bool },
     Capture(CaptureArgs),
     ReadPixels(ReadPixelsArgs),
     CompareCaptures(CompareCapturesArgs),
@@ -54,6 +56,12 @@ pub enum Request {
     CancelBenchmark,
     SimulateDeviceLoss,
     Quit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MapTarget {
+    Name(String),
+    Path(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -286,6 +294,8 @@ pub enum Reply {
     State(Box<State>),
     Change(ChangeId, ChangeStatus),
     Objects(Objects),
+    Maps(MapList),
+    Map(Box<MapState>),
     Resources(Box<Resources>),
     Logs(Logs),
     Profile(Box<Profile>),
@@ -312,6 +322,7 @@ pub enum ChangeStatus {
 pub struct State {
     pub frame: Option<u64>,
     pub build: &'static str,
+    pub map: Option<MapState>,
     pub camera: CameraState,
     pub saved_views: [SavedView; 4],
     pub settings: SettingsState,
@@ -321,6 +332,42 @@ pub struct State {
     pub benchmark_running: bool,
     pub device_generation: Option<u64>,
     pub device_recovering: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MapList {
+    pub total: usize,
+    pub maps: Vec<MapEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MapEntry {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MapLoadStatus {
+    Loading,
+    Loaded,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MapState {
+    pub name: String,
+    pub path: Option<String>,
+    pub scene: Option<u64>,
+    pub status: MapLoadStatus,
+    pub jobs_submitted: usize,
+    pub jobs_waiting: usize,
+    pub jobs_loaded: usize,
+    pub error_count: usize,
+    pub errors: Vec<String>,
+    pub upload_pending_bytes: u64,
+    pub cpu_budget_in_use_bytes: u64,
+    pub cpu_budget_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -639,6 +686,12 @@ pub enum ToolError {
     OutOfMemory(String),
     #[error("capture_failed: {0}")]
     CaptureFailed(String),
+    #[error("invalid_map: {0}")]
+    InvalidMap(String),
+    #[error("map_loading: a map is still loading")]
+    MapLoading,
+    #[error("superseded: a newer open_map replaced this one")]
+    Superseded,
 }
 
 #[cfg(test)]
@@ -707,5 +760,38 @@ mod tests {
         let json = serde_json::to_string(&finished).expect("serialize finished failed");
         assert!(json.contains(r#""status":"finished""#), "{json}");
         assert!(json.contains(r#""frames":1800"#), "{json}");
+    }
+
+    #[test]
+    fn map_tool_errors_display_expected_codes() {
+        let cases = [
+            (ToolError::InvalidMap("bad json".to_owned()), "invalid_map: bad json"),
+            (ToolError::MapLoading, "map_loading: a map is still loading"),
+            (ToolError::Superseded, "superseded: a newer open_map replaced this one"),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn map_state_serializes_status_in_snake_case() {
+        let state = MapState {
+            name: "sponza".to_owned(),
+            path: Some("lib/maps/sponza.map".to_owned()),
+            scene: Some(1),
+            status: MapLoadStatus::Loading,
+            jobs_submitted: 2,
+            jobs_waiting: 1,
+            jobs_loaded: 1,
+            error_count: 0,
+            errors: Vec::new(),
+            upload_pending_bytes: 512,
+            cpu_budget_in_use_bytes: 1024,
+            cpu_budget_bytes: 2048,
+        };
+        let json = serde_json::to_string(&state).expect("serialize map state failed");
+        assert!(json.contains(r#""status":"loading""#), "{json}");
+        assert!(json.contains(r#""name":"sponza""#), "{json}");
     }
 }

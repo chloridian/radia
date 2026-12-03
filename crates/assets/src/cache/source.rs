@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::{Cache, CacheError, ContentHash, io_error, write_atomic};
-use crate::le_bytes::LeBytes;
+use crate::{le_bytes::LeBytes, paths};
 
 const STAMP_MAGIC: [u8; 8] = *b"RADIASRC";
 const STAMP_FORMAT_VERSION: u32 = 1;
@@ -35,7 +35,7 @@ struct Stamp<'a> {
 
 impl Cache {
     pub fn source_hash(&self, path: &Path) -> Result<ContentHash, CacheError> {
-        let canonical = fs::canonicalize(path).map_err(io_error(path))?;
+        let canonical = paths::canonical(path).map_err(io_error(path))?;
         let canonical_bytes = canonical.as_os_str().as_encoded_bytes();
         let stamp_path = self.sources.join(blake3::hash(canonical_bytes).to_hex().as_str());
         let before = observe(&canonical)?;
@@ -162,7 +162,7 @@ mod tests {
     }
 
     fn stamp_path(cache: &Cache, source: &Path) -> PathBuf {
-        let canonical = fs::canonicalize(source).expect("canonicalizing failed");
+        let canonical = paths::canonical(source).expect("canonicalizing failed");
         cache.sources.join(blake3::hash(canonical.as_os_str().as_encoded_bytes()).to_hex().as_str())
     }
 

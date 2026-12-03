@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File},
+    fs::File,
     io::Read,
     path::{Path, PathBuf},
 };
@@ -14,6 +14,7 @@ use super::{
 use crate::{
     material::{Image, Material},
     model::Model,
+    paths,
 };
 
 const GLB_MAGIC: &[u8] = b"glTF";
@@ -29,7 +30,7 @@ pub(crate) struct GltfFile {
 
 impl GltfFile {
     pub(crate) fn open(path: &Path, folder: &Path) -> Result<Self, GltfError> {
-        let path = fs::canonicalize(path)
+        let path = paths::canonical(path)
             .map_err(|source| GltfError::Io { path: path.to_owned(), source })?;
         if !path.starts_with(folder) {
             return Err(GltfError::OutsideFolder { path });

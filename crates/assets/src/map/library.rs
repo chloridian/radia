@@ -1,7 +1,7 @@
 use std::{
     collections::BinaryHeap,
     fs, io,
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
 };
 
 use thiserror::Error;
@@ -35,12 +35,15 @@ pub struct LibraryMap {
 
 impl Library {
     pub fn open(root: &Path) -> Result<Library, LibraryError> {
-        match fs::canonicalize(root) {
-            Ok(root) => Ok(Library { root }),
+        let io_error = |source| LibraryError::Io { path: root.to_owned(), source };
+        let absolute = path::absolute(root).map_err(io_error)?;
+        match fs::metadata(&absolute) {
+            Ok(metadata) if metadata.is_dir() => Ok(Library { root: absolute }),
+            Ok(_) => Err(LibraryError::Missing { path: root.to_owned() }),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 Err(LibraryError::Missing { path: root.to_owned() })
             }
-            Err(source) => Err(LibraryError::Io { path: root.to_owned(), source }),
+            Err(source) => Err(io_error(source)),
         }
     }
 

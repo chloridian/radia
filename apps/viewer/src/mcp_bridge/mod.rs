@@ -1,11 +1,13 @@
 mod convert;
+mod maps;
 
 use std::{collections::VecDeque, net::SocketAddr, time::Duration};
 
 pub use convert::{
-    capture_target, debug_view, objects, pass_ms, profile, resources, settings_patch,
-    settings_state, stats_ms, vram_state,
+    capture_target, debug_view, map_list, map_status, map_target, objects, pass_ms, profile,
+    resources, settings_patch, settings_state, stats_ms, vram_state,
 };
+pub use maps::MapRequests;
 use mcp::{
     Change, ChangeId, ChangeStatus, McpServer, Pending, QUEUE_LIMIT, Reply, Request, ToolError,
 };
@@ -112,6 +114,8 @@ impl McpBridge {
                     pending.reply(Ok(Reply::Quitting));
                 }
                 Request::Read(_)
+                | Request::ListMaps(_)
+                | Request::OpenMap { .. }
                 | Request::Capture(_)
                 | Request::ReadPixels(_)
                 | Request::CompareCaptures(_)

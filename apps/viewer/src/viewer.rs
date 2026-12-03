@@ -6,10 +6,11 @@ use std::{
 };
 
 use anyhow::Context;
-use assets::{MapFile, read_map};
+use assets::MapFile;
 use glam::{Vec2, Vec3};
 use mcp::{
-    CameraChange, CameraState, Change, Pending, Read, Reply, Request, SavedView, State, ToolError,
+    CameraChange, CameraState, Change, MapState, Pending, Read, Reply, Request, SavedView, State,
+    ToolError,
 };
 use profiler::Profiler;
 use render::{
@@ -37,9 +38,11 @@ use crate::{
     captures::Captures,
     frames::FrameClock,
     input::{Command, Input},
-    loading::{self, Loader, MapSource},
+    loading::{
+        self, FileEvent, Loader, MapTarget, OpenError, OpenId, OpenedMap, RequestError, Ticket,
+    },
     logs::LogBuffer,
-    mcp_bridge::{self, McpBridge},
+    mcp_bridge::{self, MapRequests, McpBridge},
     navigation::Navigation,
     scene,
     settings::{Settings, SettingsPatch},
@@ -83,11 +86,13 @@ pub struct Viewer {
     profiler_error: Option<String>,
     world: World,
     loader: Loader,
+    launch_open: Option<Ticket>,
     last_off_screen_begin: Option<Instant>,
     needs_device_frame: bool,
     draw_error: Option<String>,
     idle: Idle,
     mcp: McpBridge,
+    map_requests: MapRequests,
     captures: Captures,
     logs: Arc<LogBuffer>,
     adapter: Option<AdapterSummary>,
@@ -120,19 +125,21 @@ impl Viewer {
         let instance = render::create_instance(Box::new(event_loop.owned_display_handle()));
         let surface =
             instance.create_surface(Arc::clone(&window)).context("creating the window surface")?;
-        let mut loader = Loader::start(Arc::clone(&wake))?;
-        let mut settings = Settings::default();
+        let library = launch.library.clone().unwrap_or_else(loading::default_library);
+        let mut loader = Loader::start(Arc::clone(&wake), library)?;
+        let settings = Settings::default();
         let mut world = World::default();
-        let opened_map = open_launch_map(launch);
-        if let Some(file) = opened_map {
-            apply_map_settings(&mut settings, &file);
-            loader.open_map(file, &mut world);
+        let mut launch_open = None;
+        if let Some(value) = launch.map.as_deref() {
+            match loader.request_open(MapTarget::from_arg(value)) {
+                Ok(ticket) => launch_open = Some(ticket),
+                Err(error) => {
+                    error!(map = %value, %error, "failed to request launch map");
+                    open_test_scene(&mut loader, &mut world)?;
+                }
+            }
         } else {
-            let test_scene = test_scene::build().context("building the test scene")?;
-            let scene_changes =
-                scene::scene_changes(&test_scene.world, test_scene.assets, Some(test_scene.ground));
-            world = test_scene.world;
-            loader.open_test(scene_changes);
+            open_test_scene(&mut loader, &mut world)?;
         }
         let render = RenderThread::spawn(
             RenderStart { instance: instance.clone(), surface },
@@ -162,11 +169,13 @@ impl Viewer {
             profiler_error: None,
             world,
             loader,
+            launch_open,
             last_off_screen_begin: None,
             needs_device_frame: false,
             draw_error: None,
             idle: Idle::FrameLimit(Instant::now()),
             mcp,
+            map_requests: MapRequests::default(),
             captures,
             logs,
             adapter: None,
@@ -194,6 +203,7 @@ impl Viewer {
         self.fail_state_checks(ToolError::Closed);
         self.loader.cancel_active();
         self.captures.cancel_pending();
+        self.map_requests.close();
         self.mcp.close();
         let render_limit =
             deadline.saturating_duration_since(Instant::now()).min(RENDER_CLOSE_LIMIT);
@@ -344,6 +354,7 @@ impl Viewer {
         #[cfg(debug_assertions)]
         self.check_shader_check_timeouts(now);
         self.loader.pump(&mut self.world);
+        self.drain_map_files();
         while let Some(message) = self.render.receive() {
             match message {
                 FromRender::DeviceReady { generation, adapter, capabilities } => {
@@ -456,6 +467,8 @@ impl Viewer {
             let benchmark_running = self.benchmark.is_running();
             let mut handler = McpHandler {
                 world: &self.world,
+                loader: &mut self.loader,
+                map_requests: &mut self.map_requests,
                 profiler: &mut self.profiler,
                 logs: &self.logs,
                 resources: self.last_resources.as_ref(),
@@ -592,6 +605,7 @@ impl Viewer {
     fn frame_done(&mut self, done: FrameDone, now: Instant) {
         trace!(frame = done.frame.get(), outcome = ?done.outcome, "frame done");
         self.loader.frame_done(done.frame, done.scene.as_ref(), done.uploads);
+        self.map_requests.finish_loads(self.loader.status().as_ref());
         self.ui.overlay_done(done.overlay);
         let device_lost = done.outcome == FrameOutcome::NotShown(NotReady::DeviceLost);
         if let Some(error) = self.profiler_window.done(done.frame, done.profiler_window)
@@ -794,6 +808,7 @@ impl Viewer {
         }
         let reply = match &check.result {
             Ok(()) | Err(ShaderCheckError::Shader(_)) => Ok(build_state(StateInputs {
+                map: self.loader.status().as_ref().map(mcp_bridge::map_status),
                 benchmark: &self.benchmark,
                 navigation: &self.navigation,
                 settings: &self.settings,
@@ -853,6 +868,105 @@ impl Viewer {
         ReportContext { adapter, backend, driver, present_mode }
     }
 
+    fn drain_map_files(&mut self) {
+        while let Some(event) = self.loader.next_file_result() {
+            match event {
+                FileEvent::Listed { ticket, result } => {
+                    if let Some((pending, page)) = self.map_requests.take_list(ticket) {
+                        match result {
+                            Ok(maps) => {
+                                pending.reply(Ok(Reply::Maps(mcp_bridge::map_list(&maps, page))));
+                            }
+                            Err(error) => {
+                                pending.reply(Err(ToolError::InvalidMap(error.to_string())));
+                            }
+                        }
+                    }
+                }
+                FileEvent::Superseded { ticket } => {
+                    if self.launch_open == Some(ticket) {
+                        self.launch_open = None;
+                    }
+                    if let Some((pending, _)) = self.map_requests.take_open(ticket) {
+                        pending.reply(Err(ToolError::Superseded));
+                    }
+                }
+                FileEvent::OpenFailed { ticket, error } => {
+                    if self.launch_open == Some(ticket) {
+                        self.launch_open = None;
+                        error!(%error, "failed to open launch map");
+                        self.switch_map(OpenedMap::Test);
+                    }
+                    if let Some((pending, _)) = self.map_requests.take_open(ticket) {
+                        let tool_error = match error {
+                            OpenError::NotFound(message) => ToolError::NotFound(message),
+                            OpenError::Invalid(message) => ToolError::InvalidMap(message),
+                        };
+                        pending.reply(Err(tool_error));
+                    }
+                }
+                FileEvent::Opened { ticket, map } => {
+                    if self.launch_open == Some(ticket) {
+                        self.launch_open = None;
+                    }
+                    let waiter = self.map_requests.take_open(ticket);
+                    if self.benchmark.is_running() {
+                        if let Some((pending, _)) = waiter {
+                            pending.reply(Err(ToolError::BenchmarkRunning));
+                        }
+                        continue;
+                    }
+                    let Some(open) = self.switch_map(map) else {
+                        if let Some((pending, _)) = waiter {
+                            pending.reply(Err(ToolError::InvalidMap(
+                                "failed to build the test scene".to_owned(),
+                            )));
+                        }
+                        continue;
+                    };
+                    if let Some((pending, wait)) = waiter {
+                        if wait {
+                            self.map_requests.push_load(open, pending);
+                        } else if let Some(status) = self.loader.status() {
+                            pending
+                                .reply(Ok(Reply::Map(Box::new(mcp_bridge::map_status(&status)))));
+                        }
+                    }
+                }
+            }
+        }
+        self.map_requests.finish_loads(self.loader.status().as_ref());
+    }
+
+    fn switch_map(&mut self, map: OpenedMap) -> Option<OpenId> {
+        let open = match map {
+            OpenedMap::File(file) => {
+                apply_map_settings(&mut self.settings, Some(&file));
+                self.loader.open_map(file, &mut self.world)
+            }
+            OpenedMap::Test => {
+                let test_scene = match test_scene::build() {
+                    Ok(built) => built,
+                    Err(error) => {
+                        error!(%error, "failed to build the test scene");
+                        return None;
+                    }
+                };
+                apply_map_settings(&mut self.settings, None);
+                let scene_changes = scene::scene_changes(
+                    &test_scene.world,
+                    test_scene.assets,
+                    Some(test_scene.ground),
+                );
+                self.world = test_scene.world;
+                self.loader.open_test(scene_changes)
+            }
+        };
+        self.navigation = test_scene::overview();
+        self.last_step = None;
+        Some(open)
+    }
+
     fn send(&self, message: ToRender<EguiOverlay>) -> Result<(), String> {
         self.render.send(message).map_err(|failure| match failure {
             SendFailure::Full => "the queue to the render thread is full".to_owned(),
@@ -863,6 +977,8 @@ impl Viewer {
 
 struct McpHandler<'v> {
     world: &'v World,
+    loader: &'v mut Loader,
+    map_requests: &'v mut MapRequests,
     profiler: &'v mut Profiler,
     logs: &'v LogBuffer,
     resources: Option<&'v ResourcesSnapshot>,
@@ -909,6 +1025,33 @@ impl McpHandler<'_> {
             &Request::Read(Read::Profile(query)) => {
                 pending
                     .reply(Ok(Reply::Profile(Box::new(mcp_bridge::profile(self.profiler, query)))));
+            }
+            &Request::ListMaps(page) => {
+                if !self.map_requests.can_list() {
+                    pending.reply(Err(ToolError::Busy));
+                } else {
+                    match self.loader.request_list() {
+                        Ok(ticket) => self.map_requests.push_list(ticket, pending, page),
+                        Err(RequestError::Busy) => pending.reply(Err(ToolError::Busy)),
+                        Err(RequestError::Closed) => pending.reply(Err(ToolError::Closed)),
+                    }
+                }
+            }
+            Request::OpenMap { .. } if self.benchmark.is_running() => {
+                pending.reply(Err(ToolError::BenchmarkRunning));
+            }
+            Request::OpenMap { target, wait } => {
+                if !self.map_requests.can_open() {
+                    pending.reply(Err(ToolError::Busy));
+                } else {
+                    let target = mcp_bridge::map_target(target);
+                    let wait = *wait;
+                    match self.loader.request_open(target) {
+                        Ok(ticket) => self.map_requests.push_open(ticket, pending, wait),
+                        Err(RequestError::Busy) => pending.reply(Err(ToolError::Busy)),
+                        Err(RequestError::Closed) => pending.reply(Err(ToolError::Closed)),
+                    }
+                }
             }
             Request::Capture(_) if self.benchmark.is_running() => {
                 pending.reply(Err(ToolError::BenchmarkRunning));
@@ -982,6 +1125,10 @@ impl McpHandler<'_> {
     }
 
     fn start_benchmark(&mut self, pending: Pending) {
+        if self.loader.is_loading() {
+            pending.reply(Err(ToolError::MapLoading));
+            return;
+        }
         let device_ready = self.device_generation.is_some() && !self.device_recovering;
         let result = self.benchmark.start(
             self.navigation,
@@ -1078,6 +1225,7 @@ impl McpHandler<'_> {
 
     fn state(&self) -> State {
         build_state(StateInputs {
+            map: self.loader.status().as_ref().map(mcp_bridge::map_status),
             benchmark: self.benchmark,
             navigation: self.navigation,
             settings: self.settings,
@@ -1092,6 +1240,7 @@ impl McpHandler<'_> {
 }
 
 struct StateInputs<'a> {
+    map: Option<MapState>,
     benchmark: &'a Benchmark,
     navigation: &'a Navigation,
     settings: &'a Settings,
@@ -1112,6 +1261,7 @@ fn build_state(inputs: StateInputs<'_>) -> State {
     State {
         frame: inputs.last_frame,
         build: if cfg!(debug_assertions) { "dev" } else { "release" },
+        map: inputs.map,
         camera: CameraState {
             position: camera.position.to_array(),
             forward: forward.to_array(),
@@ -1173,50 +1323,49 @@ fn move_camera(navigation: &mut Navigation, camera: CameraChange) -> Result<(), 
     Ok(())
 }
 
-fn open_launch_map(launch: &Launch) -> Option<MapFile> {
-    let value = launch.map.as_deref()?;
-    let library = launch.library.clone().unwrap_or_else(loading::default_library);
-    let source = match loading::resolve(value, &library) {
-        Ok(source) => source,
-        Err(error) => {
-            error!(map = %value, %error, "failed to resolve map");
-            return None;
-        }
-    };
-    let MapSource::File(path) = source else {
-        return None;
-    };
-    match read_map(&path) {
-        Ok(file) => Some(file),
-        Err(error) => {
-            error!(path = %path.display(), %error, "failed to open map");
-            None
-        }
-    }
+fn open_test_scene(loader: &mut Loader, world: &mut World) -> anyhow::Result<OpenId> {
+    let test_scene = test_scene::build().context("building the test scene")?;
+    let scene_changes =
+        scene::scene_changes(&test_scene.world, test_scene.assets, Some(test_scene.ground));
+    *world = test_scene.world;
+    Ok(loader.open_test(scene_changes))
 }
 
-fn apply_map_settings(settings: &mut Settings, map: &MapFile) {
-    let light = map.light.and_then(|light| {
-        let direction = Vec3::from_array(light.direction);
-        if !direction.is_finite() {
-            warn!(map = %map.name, "skipped map light with non-finite direction");
-            return None;
-        }
-        let Some(to_light) = (-direction).try_normalize() else {
-            warn!(map = %map.name, "skipped map light with zero direction");
-            return None;
-        };
-        Some(DirectionalLight {
-            to_light,
-            color: Vec3::from_array(light.color),
-            illuminance: light.illuminance,
+fn apply_map_settings(settings: &mut Settings, map: Option<&MapFile>) {
+    let defaults = Settings::default().render;
+    let light = map
+        .and_then(|file| {
+            file.light.and_then(|light| {
+                let direction = Vec3::from_array(light.direction);
+                if !direction.is_finite() {
+                    warn!(map = %file.name, "skipped map light with non-finite direction");
+                    return None;
+                }
+                let Some(to_light) = (-direction).try_normalize() else {
+                    warn!(map = %file.name, "skipped map light with zero direction");
+                    return None;
+                };
+                Some(DirectionalLight {
+                    to_light,
+                    color: Vec3::from_array(light.color),
+                    illuminance: light.illuminance,
+                })
+            })
         })
-    });
-    if light.is_none() && map.ev100.is_none() {
-        return;
-    }
-    let patch = SettingsPatch { ev100: map.ev100, light, ..SettingsPatch::default() };
+        .unwrap_or(defaults.light);
+    let ev100 = map.and_then(|file| file.ev100).unwrap_or(defaults.ev100);
+    let patch =
+        SettingsPatch { ev100: Some(ev100), light: Some(light), ..SettingsPatch::default() };
     if let Err(error) = settings.apply(&patch) {
-        warn!(map = %map.name, %error, "the map's settings weren't applied");
+        let name = map.map_or("test", |file| file.name.as_str());
+        warn!(map = %name, %error, "the map's settings weren't applied");
+        let fallback = SettingsPatch {
+            ev100: Some(defaults.ev100),
+            light: Some(defaults.light),
+            ..SettingsPatch::default()
+        };
+        if let Err(fallback_error) = settings.apply(&fallback) {
+            warn!(map = %name, error = %fallback_error, "default map settings weren't applied");
+        }
     }
 }

@@ -277,9 +277,11 @@ pub struct ModelChanges {
     pub skipped: Vec<SkippedObject>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum SkippedObject {
+    #[error("material {material} uses alpha blending, which isn't drawn yet")]
     Blend { material: usize },
+    #[error("instance {instance}: {error}")]
     Transform { instance: usize, error: TransformError },
 }
 

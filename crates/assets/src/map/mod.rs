@@ -2,16 +2,16 @@ mod library;
 
 use std::{
     ffi::OsStr,
-    fs::{self, File},
+    fs::File,
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
 };
 
 pub use library::{Library, LibraryError, LibraryMap};
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::paths::{PathRule, check_relative};
+use crate::paths::{self, PathRule, check_relative};
 
 const MAP_EXTENSION: &str = "map";
 const MAP_FORMAT_VERSION: u32 = 1;
@@ -66,8 +66,9 @@ struct RawMap {
 }
 
 pub fn read_map(path: &Path) -> Result<MapFile, MapError> {
-    let path =
-        fs::canonicalize(path).map_err(|source| MapError::Io { path: path.to_owned(), source })?;
+    let io_error = |source| MapError::Io { path: path.to_owned(), source };
+    let shown = path::absolute(path).map_err(io_error)?;
+    let path = paths::canonical(path).map_err(io_error)?;
     let Some(name) = map_name(&path) else {
         return Err(MapError::NotAMap { path });
     };
@@ -91,7 +92,7 @@ pub fn read_map(path: &Path) -> Result<MapFile, MapError> {
             Err(rule) => return Err(MapError::ModelPath { path, model, rule }),
         }
     }
-    Ok(MapFile { name, path, folder, models, light: raw.light, ev100: raw.ev100 })
+    Ok(MapFile { name, path: shown, folder, models, light: raw.light, ev100: raw.ev100 })
 }
 
 fn map_name(path: &Path) -> Option<&str> {
@@ -118,7 +119,7 @@ fn map_folder(path: &Path, name: &str) -> Result<PathBuf, MapError> {
     };
     let folder = parent.join(name);
     let missing = |source| MapError::MissingFolder { path: folder.clone(), source };
-    let canonical = fs::canonicalize(&folder).map_err(missing)?;
+    let canonical = paths::canonical(&folder).map_err(missing)?;
     if !canonical.is_dir() {
         return Err(missing(io::Error::from(io::ErrorKind::NotADirectory)));
     }
@@ -127,6 +128,8 @@ fn map_folder(path: &Path, name: &str) -> Result<PathBuf, MapError> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::test_dir::TempDir;
 
@@ -150,10 +153,10 @@ mod tests {
     fn read_map_reads_full_map() {
         let dir = TempDir::new();
         let path = write_map(&dir.0, "sponza", FULL_MAP.as_bytes());
-        let folder = fs::canonicalize(dir.0.join("sponza")).expect("canonicalizing failed");
+        let folder = paths::canonical(&dir.0.join("sponza")).expect("canonicalizing failed");
         let expected = MapFile {
             name: "sponza".to_owned(),
-            path: fs::canonicalize(&path).expect("canonicalizing failed"),
+            path: path::absolute(&path).expect("making the path absolute failed"),
             models: vec![folder.join("sponza.gltf"), folder.join("sponza_curtains.gltf")],
             folder,
             light: Some(MapLight {

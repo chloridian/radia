@@ -24,8 +24,9 @@ use crate::{
     queue::Queue,
     request::{
         CameraChange, CaptureArgs, CaptureTarget, Change, ChangeId, ChangeStatus,
-        CompareCapturesArgs, LogLevel, LogQuery, MAX_READ_PIXELS, PAGE_LIMIT, PROFILE_FRAMES, Page,
-        ProfileQuery, Read, ReadPixelsArgs, Reply, Request, SavedView, SettingsChange, ToolError,
+        CompareCapturesArgs, LogLevel, LogQuery, MAX_READ_PIXELS, MapTarget, PAGE_LIMIT,
+        PROFILE_FRAMES, Page, ProfileQuery, Read, ReadPixelsArgs, Reply, Request, SavedView,
+        SettingsChange, ToolError,
     },
 };
 
@@ -34,6 +35,8 @@ const DEFAULT_LIMIT: Duration = Duration::from_secs(10);
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
 const DEFAULT_PROFILE_FRAMES: u32 = 120;
 const MAX_TEXTURE_NAME: usize = 128;
+const MAX_MAP_NAME: usize = 128;
+const MAX_MAP_PATH: usize = 1024;
 
 #[derive(Clone)]
 pub(crate) struct Tools {
@@ -77,6 +80,17 @@ struct PageArgs {
     offset: Option<usize>,
     #[schemars(description = "Objects to return, from 1 to 100. Defaults to 100.")]
     limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OpenMapArgs {
+    #[schemars(description = "Name of a map in the library, or \"test\" for the test scene.")]
+    name: Option<String>,
+    #[schemars(description = "Path to a local .map file.")]
+    path: Option<String>,
+    #[schemars(description = "Wait until loading finishes before replying. Defaults to false.")]
+    wait: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -205,6 +219,60 @@ impl Tools {
         };
         let page = Page { offset: args.offset.unwrap_or(0), limit };
         self.read(Request::Read(Read::Objects(page)), cancel).await
+    }
+
+    #[tool(description = "Lists the maps in the library by name and path, one page at a time.")]
+    async fn list_maps(
+        &self,
+        Parameters(args): Parameters<PageArgs>,
+        cancel: CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        let Some(limit) = page_limit(args.limit) else {
+            return Ok(failed(&ToolError::InvalidArguments(
+                "limit must be from 1 to 100".to_owned(),
+            )));
+        };
+        let page = Page { offset: args.offset.unwrap_or(0), limit };
+        self.read(Request::ListMaps(page), cancel).await
+    }
+
+    #[tool(
+        description = "Opens a map from the library by name, or a local .map file by path. The name \"test\" opens the test scene. Reopening the open map reloads changed files. Replies once the map is read and checked; set wait to also wait until loading finishes. The current map stays open if the new one can't be read."
+    )]
+    async fn open_map(
+        &self,
+        Parameters(args): Parameters<OpenMapArgs>,
+        cancel: CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        let target = match (args.name, args.path) {
+            (Some(name), None) => {
+                if name.is_empty()
+                    || name.len() > MAX_MAP_NAME
+                    || name.contains(['/', '\\', ':', '\0'])
+                {
+                    return Ok(failed(&ToolError::InvalidArguments(
+                        "name must be 1 to 128 bytes with no '/', '\\', ':' or NUL".to_owned(),
+                    )));
+                }
+                MapTarget::Name(name)
+            }
+            (None, Some(path)) => {
+                if path.is_empty() || path.len() > MAX_MAP_PATH || path.contains('\0') {
+                    return Ok(failed(&ToolError::InvalidArguments(
+                        "path must be 1 to 1024 bytes with no NUL".to_owned(),
+                    )));
+                }
+                MapTarget::Path(path)
+            }
+            _ => {
+                return Ok(failed(&ToolError::InvalidArguments(
+                    "give either name or path, not both".to_owned(),
+                )));
+            }
+        };
+        let wait = args.wait.unwrap_or(false);
+        let limit = if wait { WAIT_LIMIT } else { DEFAULT_LIMIT };
+        self.call(Request::OpenMap { target, wait }, cancel, limit).await
     }
 
     #[tool(
@@ -385,6 +453,8 @@ impl Tools {
             Ok(Reply::State(state)) => json(state),
             Ok(Reply::Change(change, status)) => json(ChangeReply { change, status }),
             Ok(Reply::Objects(objects)) => json(objects),
+            Ok(Reply::Maps(maps)) => json(maps),
+            Ok(Reply::Map(map)) => json(map),
             Ok(Reply::Resources(resources)) => json(resources),
             Ok(Reply::Logs(logs)) => json(logs),
             Ok(Reply::Profile(profile)) => json(profile),

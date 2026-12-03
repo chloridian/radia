@@ -2,7 +2,7 @@ mod assembly;
 #[cfg(test)]
 mod assembly_tests;
 
-pub use assembly::{ModelParts, SceneAssembly};
+pub use assembly::{ModelParts, SceneAssembly, SkippedObject};
 use render::{Material, MaterialId, Mesh, MeshId, SceneChanges, SceneObject};
 use world::{ObjectId, World};
 

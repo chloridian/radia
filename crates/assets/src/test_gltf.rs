@@ -5,6 +5,8 @@ use std::{
 
 use serde_json::{Value, json};
 
+use crate::paths;
+
 pub(crate) const POSITIONS: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
 pub(crate) const NORMALS: [[f32; 3]; 3] = [[0.0, 0.0, 1.0]; 3];
 pub(crate) const TANGENTS: [[f32; 4]; 3] = [[1.0, 0.0, 0.0, 1.0]; 3];
@@ -88,5 +90,5 @@ pub(crate) fn write_model(dir: &Path, json: &Value, bin: &[u8]) -> PathBuf {
 }
 
 pub(crate) fn canonical(dir: &Path) -> PathBuf {
-    fs::canonicalize(dir).expect("canonicalizing failed")
+    paths::canonical(dir).expect("canonicalizing failed")
 }

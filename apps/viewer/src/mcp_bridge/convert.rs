@@ -1,10 +1,11 @@
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
+use assets::LibraryMap;
 use glam::Vec3;
 use mcp::{
-    CategoryMemory, FrameLimit, FrameState, LightState, MemoryResource, ObjectState, Objects,
-    PassMs, PassResource, Profile, ProfileQuery, RadianceState, Resources, SettingsChange,
-    SettingsState, StatsMs, TextureResource, VramState,
+    CategoryMemory, FrameLimit, FrameState, LightState, MapEntry, MapList, MapLoadStatus, MapState,
+    MemoryResource, ObjectState, Objects, PassMs, PassResource, Profile, ProfileQuery,
+    RadianceState, Resources, SettingsChange, SettingsState, StatsMs, TextureResource, VramState,
 };
 use profiler::{FrameRecord, GpuFrame, PassMean, Profiler, Stats, Summary, Vram};
 use render::{
@@ -13,7 +14,10 @@ use render::{
 };
 use world::World;
 
-use crate::settings::{Settings, SettingsPatch};
+use crate::{
+    loading::{self, LoadPhase, MapStatus},
+    settings::{Settings, SettingsPatch},
+};
 
 pub fn settings_state(settings: &Settings) -> SettingsState {
     let render = &settings.render;
@@ -112,6 +116,47 @@ pub fn capture_target(target: &mcp::CaptureTarget) -> render::CaptureTarget {
         mcp::CaptureTarget::Final => render::CaptureTarget::Final,
         mcp::CaptureTarget::Texture(name) => render::CaptureTarget::Texture(name.clone()),
     }
+}
+
+pub fn map_target(target: &mcp::MapTarget) -> loading::MapTarget {
+    match target {
+        mcp::MapTarget::Name(name) => loading::MapTarget::Name(name.clone()),
+        mcp::MapTarget::Path(path) => loading::MapTarget::Path(PathBuf::from(path)),
+    }
+}
+
+pub fn map_status(status: &MapStatus) -> MapState {
+    MapState {
+        name: status.name.clone(),
+        path: status.path.as_ref().map(|path| path.to_string_lossy().into_owned()),
+        scene: status.scene.map(|id| id.0),
+        status: match status.phase {
+            LoadPhase::Loading => MapLoadStatus::Loading,
+            LoadPhase::Loaded => MapLoadStatus::Loaded,
+            LoadPhase::Failed => MapLoadStatus::Failed,
+        },
+        jobs_submitted: status.jobs_submitted,
+        jobs_waiting: status.jobs_waiting,
+        jobs_loaded: status.jobs_loaded,
+        error_count: status.error_count,
+        errors: status.errors.clone(),
+        upload_pending_bytes: status.upload_pending_bytes,
+        cpu_budget_in_use_bytes: status.cpu_budget_in_use_bytes,
+        cpu_budget_bytes: status.cpu_budget_bytes,
+    }
+}
+
+pub fn map_list(maps: &[LibraryMap], page: mcp::Page) -> MapList {
+    let entries = maps
+        .iter()
+        .skip(page.offset)
+        .take(page.limit)
+        .map(|map| MapEntry {
+            name: map.name.clone(),
+            path: map.path.to_string_lossy().into_owned(),
+        })
+        .collect();
+    MapList { total: maps.len(), maps: entries }
 }
 
 pub fn objects(world: &World, page: mcp::Page) -> Objects {

@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
+    path::{self, Path},
     time::Instant,
 };
 
@@ -9,13 +10,14 @@ use assets::{
 use render::{
     FrameId, Material, MaterialId, SceneChanges, SceneError, SceneUpdate, UploadProgress,
 };
-use tracing::{debug, error, info};
+use tracing::{error, info};
 use world::World;
 
-use crate::scene::{ModelParts, SceneAssembly};
+use crate::scene::{ModelParts, SceneAssembly, SkippedObject};
 
 const MAX_MERGE_BYTES: u64 = 64 << 20;
 const MAX_FAILED_ERRORS: usize = 256;
+const MAX_SKIPPED_REASONS: usize = 8;
 
 struct Batch {
     changes: SceneChanges,
@@ -29,7 +31,9 @@ pub struct SceneLoad {
     cancel: CancelToken,
     file: MapFile,
     assembly: SceneAssembly,
+    submitted: usize,
     outstanding: usize,
+    loaded: usize,
     queue: VecDeque<Batch>,
     in_flight: Option<(FrameId, Vec<TextureJob>)>,
     last_sent: Option<FrameId>,
@@ -53,7 +57,9 @@ impl SceneLoad {
             cancel,
             file,
             assembly: SceneAssembly::new(),
+            submitted: 0,
             outstanding: 0,
+            loaded: 0,
             queue: VecDeque::new(),
             in_flight: None,
             last_sent: None,
@@ -67,10 +73,14 @@ impl SceneLoad {
         for path in models {
             let job = Job::Model { path: path.clone(), folder: folder.clone() };
             match submit(load.id, &load.cancel, job) {
-                Ok(()) => load.outstanding = load.outstanding.saturating_add(1),
+                Ok(()) => {
+                    load.submitted = load.submitted.saturating_add(1);
+                    load.outstanding = load.outstanding.saturating_add(1);
+                }
                 Err(error) => {
-                    error!(path = %path.display(), %error, "failed to submit model");
-                    load.record_error(format!("{}: {error}", path.display()));
+                    let model = model_path(&folder, &path);
+                    error!(map = %load.file.name, %model, %error, "failed to submit model");
+                    load.record_error(format!("{model}: {error}"));
                 }
             }
         }
@@ -92,21 +102,23 @@ impl SceneLoad {
         self.outstanding = self.outstanding.saturating_sub(1);
         match loaded {
             Loaded::Model { path, result: Ok(import), .. } => {
+                self.loaded = self.loaded.saturating_add(1);
                 match self.assembly.add_model(world, ModelParts::from(&import)) {
                     Ok(model_changes) => {
-                        for skipped in &model_changes.skipped {
-                            debug!(path = %path.display(), ?skipped, "skipped object");
-                        }
                         if !model_changes.skipped.is_empty() {
                             info!(
-                                path = %path.display(),
-                                count = model_changes.skipped.len(),
-                                "skipped objects in model"
+                                map = %self.file.name,
+                                model = %model_path(&self.file.folder, &path),
+                                skipped = %skipped_summary(&model_changes.skipped),
+                                "skipped objects"
                             );
                         }
                         for job in model_changes.texture_jobs {
                             match submit(self.id, &self.cancel, Job::Texture(job.clone())) {
-                                Ok(()) => self.outstanding = self.outstanding.saturating_add(1),
+                                Ok(()) => {
+                                    self.submitted = self.submitted.saturating_add(1);
+                                    self.outstanding = self.outstanding.saturating_add(1);
+                                }
                                 Err(error) => {
                                     error!(?job, %error, "failed to submit texture");
                                     self.record_error(error.to_string());
@@ -122,18 +134,21 @@ impl SceneLoad {
                         );
                     }
                     Err(error) => {
-                        error!(path = %path.display(), %error, "failed to assemble model");
-                        self.record_error(format!("{}: {error}", path.display()));
+                        let model = model_path(&self.file.folder, &path);
+                        error!(map = %self.file.name, %model, %error, "failed to assemble model");
+                        self.record_error(format!("{model}: {error}"));
                     }
                 }
             }
             Loaded::Model { result: Err(ImportError::Canceled), .. }
             | Loaded::Texture { result: Err(ImportError::Canceled), .. } => {}
             Loaded::Model { path, result: Err(error), .. } => {
-                error!(path = %path.display(), %error, "failed to import model");
+                let model = model_path(&self.file.folder, &path);
+                error!(map = %self.file.name, %model, %error, "failed to import model");
                 self.record_error(error.to_string());
             }
             Loaded::Texture { job, result: Ok(import), .. } => {
+                self.loaded = self.loaded.saturating_add(1);
                 if let Some(changes) = self.assembly.add_texture(&job, import.texture) {
                     self.push_if_non_empty(changes, vec![import.reservation], vec![job]);
                 }
@@ -254,8 +269,33 @@ impl SceneLoad {
             || self.last_sent.is_some_and(|last| progress.uploaded_through < Some(last))
     }
 
-    fn error_count(&self) -> usize {
+    pub fn id(&self) -> SceneId {
+        self.id
+    }
+
+    pub fn submitted(&self) -> usize {
+        self.submitted
+    }
+
+    pub fn waiting(&self) -> usize {
+        self.outstanding
+    }
+
+    pub fn loaded(&self) -> usize {
+        self.loaded
+    }
+
+    pub fn error_count(&self) -> usize {
         self.failed.len().saturating_add(self.failed_overflow)
+    }
+
+    pub fn errors(&self, limit: usize) -> Vec<String> {
+        self.failed.iter().take(limit).cloned().collect()
+    }
+
+    #[cfg(test)]
+    pub fn cancel_token(&self) -> &CancelToken {
+        &self.cancel
     }
 
     fn record_error(&mut self, message: String) {
@@ -278,6 +318,24 @@ impl SceneLoad {
         let bytes = changes.upload_bytes();
         self.queue.push_back(Batch { changes, bytes, reservations, textures });
     }
+}
+
+fn model_path<'a>(folder: &Path, path: &'a Path) -> path::Display<'a> {
+    path.strip_prefix(folder).unwrap_or(path).display()
+}
+
+fn skipped_summary(skipped: &[SkippedObject]) -> String {
+    let mut summary = skipped
+        .iter()
+        .take(MAX_SKIPPED_REASONS)
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ");
+    let hidden = skipped.len().saturating_sub(MAX_SKIPPED_REASONS);
+    if hidden > 0 {
+        summary.push_str(&format!("; and {hidden} more"));
+    }
+    summary
 }
 
 fn is_empty_changes(changes: &SceneChanges) -> bool {

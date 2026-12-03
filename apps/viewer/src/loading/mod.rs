@@ -1,10 +1,15 @@
+mod files;
+#[cfg(test)]
+mod files_tests;
 mod load;
 #[cfg(test)]
 mod load_tests;
-mod source;
 #[cfg(test)]
-mod source_tests;
+mod mod_tests;
+mod source;
 
+#[cfg(test)]
+use std::sync::mpsc::SyncSender;
 use std::{
     num::NonZero,
     path::PathBuf,
@@ -17,13 +22,20 @@ use std::{
 };
 
 use anyhow::Context;
+#[cfg(test)]
+use assets::CancelToken;
 use assets::{
-    AssetWorkers, Cache, CloseOutcome, CpuBudget, Importer, Loaded, MapFile, SceneId, Wake,
+    AssetWorkers, Cache, CloseOutcome, CpuBudget, Importer, LibraryMap, Loaded, MapFile, SceneId,
+    Wake,
 };
+#[cfg(test)]
+use files::FileRequest;
+use files::{FileResult, MapFiles};
+pub use files::{MapTarget, OpenError, OpenedMap, RequestError, Ticket};
 use load::SceneLoad;
 use render::{FrameId, SceneChanges, SceneError, SceneUpdate, UploadProgress};
-pub use source::{MapSource, default_library, resolve};
-use tracing::{error, info, warn};
+pub use source::default_library;
+use tracing::{debug, error, info, warn};
 use world::World;
 
 const GIB: u64 = 1 << 30;
@@ -31,6 +43,49 @@ const MIN_CPU_BUDGET: u64 = GIB;
 const MAX_CPU_BUDGET: u64 = 8 * GIB;
 const DEFAULT_CPU_BUDGET: u64 = 2 * GIB;
 const MAX_RECEIVE_PER_PUMP: usize = 64;
+const MAX_STATUS_ERRORS: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OpenId(u64);
+
+impl OpenId {
+    #[cfg(test)]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadPhase {
+    Loading,
+    Loaded,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapStatus {
+    pub open: OpenId,
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub scene: Option<SceneId>,
+    pub phase: LoadPhase,
+    pub jobs_submitted: usize,
+    pub jobs_waiting: usize,
+    pub jobs_loaded: usize,
+    pub error_count: usize,
+    pub errors: Vec<String>,
+    pub upload_pending_bytes: u64,
+    pub cpu_budget_in_use_bytes: u64,
+    pub cpu_budget_bytes: u64,
+}
+
+#[derive(Debug)]
+pub enum FileEvent {
+    Opened { ticket: Ticket, map: OpenedMap },
+    OpenFailed { ticket: Ticket, error: OpenError },
+    Superseded { ticket: Ticket },
+    Listed { ticket: Ticket, result: Result<Vec<LibraryMap>, OpenError> },
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TestSceneState {
@@ -50,6 +105,7 @@ enum ReplaceState {
 }
 
 struct FileScene {
+    open: OpenId,
     file: MapFile,
     load: Option<SceneLoad>,
     replace: ReplaceState,
@@ -58,53 +114,193 @@ struct FileScene {
 
 enum ActiveScene {
     None,
-    Test { changes: SceneChanges, state: TestSceneState },
+    Test { open: OpenId, changes: SceneChanges, state: TestSceneState },
     File(Box<FileScene>),
 }
 
 pub struct Loader {
     workers: AssetWorkers,
     loaded: Receiver<Loaded>,
+    files: MapFiles,
+    budget: CpuBudget,
     wake: Wake,
     next_scene: u64,
+    next_open: u64,
+    next_ticket: u64,
+    latest_open: Option<Ticket>,
     active: ActiveScene,
 }
 
 impl Loader {
-    pub fn start(wake: Wake) -> anyhow::Result<Self> {
+    pub fn start(wake: Wake, library: PathBuf) -> anyhow::Result<Self> {
         let worker_count =
             thread::available_parallelism().map_or(1, NonZero::get).saturating_sub(2).max(1);
         let budget_bytes = cpu_budget_bytes(profiler::physical_memory());
+        let budget = CpuBudget::new(budget_bytes);
         let (cache, cache_root) = open_cache();
-        let importer = Importer::new(cache, CpuBudget::new(budget_bytes));
-        let (workers, loaded) = AssetWorkers::start(importer, worker_count, Arc::clone(&wake))
-            .context("starting the asset workers")?;
+        let importer = Importer::new(cache, budget.clone());
+        let files =
+            MapFiles::start(library, Arc::clone(&wake)).context("starting the map file thread")?;
+        let (workers, loaded) = match AssetWorkers::start(importer, worker_count, Arc::clone(&wake))
+        {
+            Ok(started) => started,
+            Err(error) => {
+                files.close(Duration::from_secs(1));
+                return Err(error).context("starting the asset workers");
+            }
+        };
         info!(
             workers = worker_count,
             cpu_budget_bytes = budget_bytes,
             cache_root = ?cache_root,
             "asset loader started"
         );
-        Ok(Self { workers, loaded, wake, next_scene: 1, active: ActiveScene::None })
+        Ok(Self {
+            workers,
+            loaded,
+            files,
+            budget,
+            wake,
+            next_scene: 1,
+            next_open: 1,
+            next_ticket: 1,
+            latest_open: None,
+            active: ActiveScene::None,
+        })
     }
 
-    pub fn open_test(&mut self, changes: SceneChanges) {
-        self.cancel_active();
-        self.active = ActiveScene::Test { changes, state: TestSceneState::Pending };
+    #[cfg(test)]
+    fn for_test(budget: CpuBudget) -> (Self, Receiver<FileRequest>, SyncSender<FileResult>) {
+        let wake: Wake = Arc::new(|| {});
+        let importer = Importer::new(None, budget.clone());
+        let (workers, loaded) = AssetWorkers::start(importer, 1, Arc::clone(&wake))
+            .expect("starting test asset workers failed");
+        let (files, request_rx, result_tx) = MapFiles::without_thread();
+        let loader = Self {
+            workers,
+            loaded,
+            files,
+            budget,
+            wake,
+            next_scene: 1,
+            next_open: 1,
+            next_ticket: 1,
+            latest_open: None,
+            active: ActiveScene::None,
+        };
+        (loader, request_rx, result_tx)
     }
 
-    pub fn open_map(&mut self, file: MapFile, world: &mut World) {
+    pub fn request_open(&mut self, target: MapTarget) -> Result<Ticket, RequestError> {
+        let ticket = self.next_ticket();
+        self.files.open(ticket, target)?;
+        self.latest_open = Some(ticket);
+        Ok(ticket)
+    }
+
+    pub fn request_list(&mut self) -> Result<Ticket, RequestError> {
+        let ticket = self.next_ticket();
+        self.files.list(ticket)?;
+        Ok(ticket)
+    }
+
+    pub fn next_file_result(&mut self) -> Option<FileEvent> {
+        let result = self.files.try_recv()?;
+        Some(classify_file_result(&mut self.latest_open, result))
+    }
+
+    pub fn open_test(&mut self, changes: SceneChanges) -> OpenId {
         self.cancel_active();
+        let open = self.next_open_id();
+        self.active = ActiveScene::Test { open, changes, state: TestSceneState::Pending };
+        open
+    }
+
+    pub fn open_map(&mut self, file: MapFile, world: &mut World) -> OpenId {
+        self.cancel_active();
+        let open = self.next_open_id();
         let id = self.next_scene_id();
         let load = SceneLoad::start(id, file.clone(), world, |scene, cancel, job| {
             self.workers.submit(scene, cancel, job)
         });
         self.active = ActiveScene::File(Box::new(FileScene {
+            open,
             file,
             load: Some(load),
             replace: ReplaceState::Pending,
             last_progress: UploadProgress::default(),
         }));
+        open
+    }
+
+    pub fn status(&self) -> Option<MapStatus> {
+        let cpu_budget_in_use_bytes = self.budget.in_use();
+        let cpu_budget_bytes = self.budget.total();
+        match &self.active {
+            ActiveScene::None => None,
+            ActiveScene::Test { open, state, .. } => Some(MapStatus {
+                open: *open,
+                name: "test".to_owned(),
+                path: None,
+                scene: None,
+                phase: match *state {
+                    TestSceneState::Loaded => LoadPhase::Loaded,
+                    TestSceneState::Failed => LoadPhase::Failed,
+                    TestSceneState::Pending
+                    | TestSceneState::Loading(_)
+                    | TestSceneState::Uploading(_) => LoadPhase::Loading,
+                },
+                jobs_submitted: 0,
+                jobs_waiting: 0,
+                jobs_loaded: 0,
+                error_count: 0,
+                errors: Vec::new(),
+                upload_pending_bytes: 0,
+                cpu_budget_in_use_bytes,
+                cpu_budget_bytes,
+            }),
+            ActiveScene::File(scene) => {
+                let phase = if scene.replace == ReplaceState::Failed {
+                    LoadPhase::Failed
+                } else if scene.replace == ReplaceState::Accepted
+                    && scene.load.as_ref().is_some_and(|load| load.is_done(scene.last_progress))
+                {
+                    LoadPhase::Loaded
+                } else {
+                    LoadPhase::Loading
+                };
+                let (jobs_submitted, jobs_waiting, jobs_loaded, error_count, errors) =
+                    match &scene.load {
+                        Some(load) => (
+                            load.submitted(),
+                            load.waiting(),
+                            load.loaded(),
+                            load.error_count(),
+                            load.errors(MAX_STATUS_ERRORS),
+                        ),
+                        None => (0, 0, 0, 0, Vec::new()),
+                    };
+                Some(MapStatus {
+                    open: scene.open,
+                    name: scene.file.name.clone(),
+                    path: Some(scene.file.path.clone()),
+                    scene: scene.load.as_ref().map(SceneLoad::id),
+                    phase,
+                    jobs_submitted,
+                    jobs_waiting,
+                    jobs_loaded,
+                    error_count,
+                    errors,
+                    upload_pending_bytes: scene.last_progress.pending_bytes,
+                    cpu_budget_in_use_bytes,
+                    cpu_budget_bytes,
+                })
+            }
+        }
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.status().is_some_and(|status| status.phase == LoadPhase::Loading)
     }
 
     pub fn pump(&mut self, world: &mut World) {
@@ -113,13 +309,7 @@ impl Loader {
             match self.loaded.try_recv() {
                 Ok(loaded) => {
                     received = received.saturating_add(1);
-                    if let ActiveScene::File(scene) = &mut self.active
-                        && let Some(load) = &mut scene.load
-                    {
-                        load.handle(loaded, world, |id, cancel, job| {
-                            self.workers.submit(id, cancel, job)
-                        });
-                    }
+                    self.handle_loaded(loaded, world);
                 }
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
@@ -132,7 +322,7 @@ impl Loader {
     pub fn next_update(&mut self, frame: FrameId) -> Option<SceneUpdate> {
         match &mut self.active {
             ActiveScene::None => None,
-            ActiveScene::Test { changes, state } => {
+            ActiveScene::Test { changes, state, .. } => {
                 if *state == TestSceneState::Pending {
                     *state = TestSceneState::Loading(frame);
                     Some(SceneUpdate::Replace(changes.clone()))
@@ -163,7 +353,7 @@ impl Loader {
                 match scene_result {
                     Some(Ok(())) => {
                         if *state == TestSceneState::Loading(frame) {
-                            info!(frame = frame.get(), "scene accepted");
+                            debug!(frame = frame.get(), "scene accepted");
                             *state = TestSceneState::Uploading(frame);
                         }
                     }
@@ -185,7 +375,7 @@ impl Loader {
                 if scene.replace == ReplaceState::Sent(frame) {
                     match scene_result {
                         Some(Ok(())) => {
-                            info!(frame = frame.get(), "scene accepted");
+                            debug!(frame = frame.get(), "scene accepted");
                             scene.replace = ReplaceState::Accepted;
                             if let Some(load) = &mut scene.load {
                                 load.check_done(uploads);
@@ -236,6 +426,9 @@ impl Loader {
             ActiveScene::File(_) if recovered => {
                 let id = self.next_scene_id();
                 if let ActiveScene::File(scene) = &mut self.active {
+                    if let Some(load) = &mut scene.load {
+                        load.cancel();
+                    }
                     let load =
                         SceneLoad::start(id, scene.file.clone(), world, |scene_id, cancel, job| {
                             self.workers.submit(scene_id, cancel, job)
@@ -280,8 +473,25 @@ impl Loader {
 
     pub fn close(mut self, limit: Duration) {
         self.cancel_active();
+        self.files.close(limit);
         if self.workers.close(limit) == CloseOutcome::TimedOut {
             warn!("the asset workers didn't stop in time");
+        }
+    }
+
+    #[cfg(test)]
+    fn active_cancel_token(&self) -> Option<&CancelToken> {
+        match &self.active {
+            ActiveScene::File(scene) => scene.load.as_ref().map(SceneLoad::cancel_token),
+            ActiveScene::None | ActiveScene::Test { .. } => None,
+        }
+    }
+
+    fn handle_loaded(&mut self, loaded: Loaded, world: &mut World) {
+        if let ActiveScene::File(scene) = &mut self.active
+            && let Some(load) = &mut scene.load
+        {
+            load.handle(loaded, world, |id, cancel, job| self.workers.submit(id, cancel, job));
         }
     }
 
@@ -289,6 +499,34 @@ impl Loader {
         let id = SceneId(self.next_scene);
         self.next_scene = self.next_scene.saturating_add(1);
         id
+    }
+
+    fn next_open_id(&mut self) -> OpenId {
+        let id = OpenId(self.next_open);
+        self.next_open = self.next_open.saturating_add(1);
+        id
+    }
+
+    fn next_ticket(&mut self) -> Ticket {
+        let ticket = Ticket::new(self.next_ticket);
+        self.next_ticket = self.next_ticket.saturating_add(1);
+        ticket
+    }
+}
+
+fn classify_file_result(latest_open: &mut Option<Ticket>, result: FileResult) -> FileEvent {
+    match result {
+        FileResult::Opened { ticket, result } => {
+            if *latest_open != Some(ticket) {
+                return FileEvent::Superseded { ticket };
+            }
+            *latest_open = None;
+            match result {
+                Ok(map) => FileEvent::Opened { ticket, map },
+                Err(error) => FileEvent::OpenFailed { ticket, error },
+            }
+        }
+        FileResult::Listed { ticket, result } => FileEvent::Listed { ticket, result },
     }
 }
 
