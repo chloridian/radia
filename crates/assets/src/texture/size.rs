@@ -1,6 +1,6 @@
 use super::{BLOCK, MAX_SIDE};
 
-pub(super) fn level0_size(width: u32, height: u32) -> (u32, u32) {
+pub(crate) fn level0_size(width: u32, height: u32) -> (u32, u32) {
     let max_side = width.max(height);
     let (scaled_w, scaled_h) = if max_side > MAX_SIDE {
         let scale = f64::from(MAX_SIDE) / f64::from(max_side);

@@ -2,6 +2,7 @@ mod budget;
 mod cache;
 mod cancel;
 mod gltf;
+mod import;
 mod le_bytes;
 mod material;
 mod model;
@@ -9,6 +10,8 @@ mod paths;
 mod scene;
 #[cfg(test)]
 mod test_dir;
+#[cfg(test)]
+mod test_gltf;
 mod texture;
 
 pub use budget::{BudgetError, CpuBudget, Reservation};
@@ -20,6 +23,7 @@ pub use gltf::{
     AccessorProblem, Attribute, BufferProblem, CameraProblem, GltfError, Limit, MaterialProblem,
     NodeProblem, PrimitiveProblem, SceneProblem, read_gltf,
 };
+pub use import::{ImportError, ImportNote, Importer, ModelImport, TextureImport};
 pub use material::{
     AlphaMode, Image, ImageProblem, MIN_ROUGHNESS, Material, MaterialTextures, TextureJob,
     TexturePlan, plan_textures,

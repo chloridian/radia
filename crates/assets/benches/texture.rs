@@ -1,6 +1,8 @@
+use std::{env, fs};
+
 use assets::{
-    CancelToken, Channel, ChannelSource, CompiledTexture, compress, decode_png, process_base_color,
-    process_normal, process_roughness_metallic,
+    CancelToken, Channel, ChannelSource, CompiledTexture, CpuBudget, Importer, TextureJob,
+    compress, decode_png, process_base_color, process_normal, process_roughness_metallic,
 };
 use divan::{Bencher, black_box};
 use png::{BitDepth, ColorType, Encoder};
@@ -134,4 +136,17 @@ fn texture_from_bytes_2k(bencher: Bencher) {
     let compiled = compress(&chain, &cancel).expect("2K BC7 compresses");
     let bytes = compiled.to_bytes().expect("2K BC7 serializes");
     bencher.bench(|| CompiledTexture::from_bytes(black_box(&bytes)).expect("2K BC7 deserializes"));
+}
+
+#[divan::bench(sample_count = 3, sample_size = 1)]
+fn import_base_color_4k(bencher: Bencher) {
+    let dir = env::temp_dir().join("radia-bench-import");
+    fs::create_dir_all(&dir).expect("creating bench temp folder failed");
+    let image = dir.join("base_color_4k.png");
+    fs::write(&image, synthetic_rgba_png()).expect("writing bench 4K PNG failed");
+    let importer = Importer::new(None, CpuBudget::new(u64::MAX));
+    let job = TextureJob::BaseColor { image };
+    let cancel = CancelToken::new();
+    bencher
+        .bench(|| importer.import_texture(black_box(&job), &cancel).expect("4K import succeeds"));
 }

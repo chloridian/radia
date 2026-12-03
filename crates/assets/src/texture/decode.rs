@@ -28,7 +28,7 @@ pub struct ImageHeader {
 }
 
 impl ImageHeader {
-    pub(super) fn byte_len(self) -> u64 {
+    pub(crate) fn byte_len(self) -> u64 {
         u64::from(self.width)
             .saturating_mul(u64::from(self.height))
             .saturating_mul(u64::from(self.channels))

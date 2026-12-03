@@ -13,6 +13,7 @@ pub use decode::{DecodedImage, ImageHeader, SampleDepth, decode_png, read_header
 pub use normal::{NormalLengths, ProcessedNormal, process_normal};
 pub use payload::TexturePayloadError;
 pub use roughness::{Bake, Channel, ChannelSource, process_roughness_metallic};
+pub(crate) use size::level0_size;
 use thiserror::Error;
 
 pub const TEXTURE_IMPORTER_VERSION: u32 = 1;

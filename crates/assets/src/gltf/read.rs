@@ -50,6 +50,29 @@ impl GltfFile {
         Ok(Self { path, document, primitives, buffers, materials, images })
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn buffer_paths(&self) -> &[PathBuf] {
+        &self.buffers
+    }
+
+    pub(crate) fn buffer_bytes(&self) -> u64 {
+        self.document
+            .buffers
+            .iter()
+            .fold(0u64, |acc, buffer| acc.saturating_add(buffer.byte_length))
+    }
+
+    pub(crate) fn materials(&self) -> &[Material] {
+        &self.materials
+    }
+
+    pub(crate) fn images(&self) -> &[Image] {
+        &self.images
+    }
+
     pub(crate) fn read_model(self) -> Result<Model, GltfError> {
         let buffers = buffers::read(&self.path, &self.document.buffers, &self.buffers)?;
         let meshes =
