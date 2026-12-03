@@ -495,6 +495,7 @@ impl Viewer {
                 #[cfg(debug_assertions)]
                 now,
             };
+            handler.resume_captures();
             self.mcp.answer(benchmark_running, |pending| handler.handle(pending));
         }
         match self.render.exited() {
@@ -1007,6 +1008,12 @@ struct McpHandler<'v> {
 }
 
 impl McpHandler<'_> {
+    fn resume_captures(&mut self) {
+        for pending in self.map_requests.take_ready_captures(self.loader.is_loading()) {
+            self.handle(pending);
+        }
+    }
+
     fn handle(&mut self, pending: Pending) -> bool {
         match pending.request() {
             &Request::Read(Read::State { check_shaders }) => self.get_state(pending, check_shaders),
@@ -1056,6 +1063,11 @@ impl McpHandler<'_> {
             Request::Capture(_) if self.benchmark.is_running() => {
                 pending.reply(Err(ToolError::BenchmarkRunning));
             }
+            Request::Capture(args)
+                if self.loader.is_loading() && args.wait_for_loading != Some(false) =>
+            {
+                self.map_requests.push_capture(pending);
+            }
             Request::Capture(_) | Request::ReadPixels(_) | Request::CompareCaptures(_) => {
                 #[cfg(debug_assertions)]
                 let device_ready = self.device_generation.is_some() && !self.device_recovering;
@@ -1063,6 +1075,7 @@ impl McpHandler<'_> {
                     pending,
                     self.off_screen,
                     self.next_frame,
+                    self.loader.is_loading(),
                     #[cfg(debug_assertions)]
                     device_ready,
                     #[cfg(debug_assertions)]

@@ -223,6 +223,10 @@ pub struct CaptureArgs {
         description = "In dev builds, run an immediate shader check before capturing when allow_stale_shaders is false. Ignored in release builds. Defaults to true when allow_stale_shaders is false."
     )]
     pub check_shaders: Option<bool>,
+    #[schemars(
+        description = "Wait until the open map has finished loading before capturing, within the call's 60 s limit. Defaults to true. Set to false to capture straight away; the result then has map_loading set."
+    )]
+    pub wait_for_loading: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -608,6 +612,7 @@ pub struct CaptureInfo {
     pub png_bytes: usize,
     pub stale_shaders: bool,
     pub shader_error: Option<String>,
+    pub map_loading: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

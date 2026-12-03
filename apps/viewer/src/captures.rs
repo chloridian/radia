@@ -439,6 +439,7 @@ struct ActiveCapture {
     mcp_target: CaptureTarget,
     channel: CaptureChannel,
     range: Option<[f32; 2]>,
+    map_loading: bool,
     reserved_bytes: usize,
     pending: Pending,
     stage: CaptureStage,
@@ -492,6 +493,7 @@ impl Captures {
         pending: Pending,
         off_screen: bool,
         next_frame: u64,
+        map_loading: bool,
         #[cfg(debug_assertions)] device_ready: bool,
         #[cfg(debug_assertions)] now: Instant,
     ) -> bool {
@@ -504,6 +506,7 @@ impl Captures {
                 args,
                 off_screen,
                 next_frame,
+                map_loading,
                 #[cfg(debug_assertions)]
                 device_ready,
                 #[cfg(debug_assertions)]
@@ -748,6 +751,7 @@ impl Captures {
         args: CaptureArgs,
         off_screen: bool,
         next_frame: u64,
+        map_loading: bool,
         #[cfg(debug_assertions)] device_ready: bool,
         #[cfg(debug_assertions)] now: Instant,
     ) -> bool {
@@ -833,6 +837,7 @@ impl Captures {
             mcp_target,
             channel: args.channel.unwrap_or_default(),
             range: args.range,
+            map_loading,
             reserved_bytes,
             pending,
             stage,
@@ -923,6 +928,7 @@ impl Captures {
             png_bytes: png.len(),
             stale_shaders: data.stale_shaders,
             shader_error: data.shader_error,
+            map_loading: active.map_loading,
         };
         let saved = SavedCapture {
             id: mcp_id,

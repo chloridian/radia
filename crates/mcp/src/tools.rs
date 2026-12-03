@@ -322,7 +322,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Captures the final image, a debug view, or a copyable render graph texture as a PNG, and saves its raw values for read_pixels and compare_captures. Returns metadata JSON and a PNG image."
+        description = "Captures the final image, a debug view, or a copyable render graph texture as a PNG, and saves its raw values for read_pixels and compare_captures. Waits for map loading to finish by default; set wait_for_loading to false to capture straight away. Returns metadata JSON and a PNG image."
     )]
     async fn capture(
         &self,

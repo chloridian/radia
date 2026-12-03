@@ -24,11 +24,12 @@ pub struct MapRequests<P = Pending> {
     opens: Vec<(Ticket, P, bool)>,
     lists: Vec<(Ticket, P, Page)>,
     loads: Vec<(OpenId, P)>,
+    captures: Vec<P>,
 }
 
 impl<P> Default for MapRequests<P> {
     fn default() -> Self {
-        Self { opens: Vec::new(), lists: Vec::new(), loads: Vec::new() }
+        Self { opens: Vec::new(), lists: Vec::new(), loads: Vec::new(), captures: Vec::new() }
     }
 }
 
@@ -77,6 +78,26 @@ impl<P: Responder> MapRequests<P> {
             return;
         }
         self.loads.push((open, pending));
+    }
+
+    pub fn push_capture(&mut self, pending: P) {
+        self.prune();
+        if pending.is_abandoned() {
+            return;
+        }
+        if self.captures.len() >= QUEUE_LIMIT {
+            pending.reply(Err(ToolError::Busy));
+            return;
+        }
+        self.captures.push(pending);
+    }
+
+    pub fn take_ready_captures(&mut self, loading: bool) -> Vec<P> {
+        self.prune();
+        if loading {
+            return Vec::new();
+        }
+        mem::take(&mut self.captures)
     }
 
     pub fn take_open(&mut self, ticket: Ticket) -> Option<(P, bool)> {
@@ -130,12 +151,18 @@ impl<P: Responder> MapRequests<P> {
                 pending.reply(Err(ToolError::Closed));
             }
         }
+        for pending in self.captures.drain(..) {
+            if !pending.is_abandoned() {
+                pending.reply(Err(ToolError::Closed));
+            }
+        }
     }
 
     fn prune(&mut self) {
         self.opens.retain(|(_, pending, _)| !pending.is_abandoned());
         self.lists.retain(|(_, pending, _)| !pending.is_abandoned());
         self.loads.retain(|(_, pending)| !pending.is_abandoned());
+        self.captures.retain(|pending| !pending.is_abandoned());
     }
 }
 
@@ -233,5 +260,45 @@ mod tests {
         requests.push_list(Ticket::from_raw(QUEUE_LIMIT as u64 + 1), extra, page);
         assert_eq!(extra_rx.try_recv(), Ok(Err(ToolError::Busy)));
         assert!(receivers.iter().all(|rx| rx.try_recv().is_err()));
+    }
+
+    #[test]
+    fn parked_captures_wait_while_loading() {
+        let mut requests = MapRequests::default();
+        let (pending, reply_rx) = TestPending::pair();
+        requests.push_capture(pending);
+
+        assert!(requests.take_ready_captures(true).is_empty());
+        assert!(reply_rx.try_recv().is_err());
+
+        let ready = requests.take_ready_captures(false);
+        assert_eq!(ready.len(), 1);
+        assert!(requests.take_ready_captures(false).is_empty());
+    }
+
+    #[test]
+    fn full_capture_list_replies_busy() {
+        let mut requests = MapRequests::default();
+        let mut receivers = Vec::with_capacity(QUEUE_LIMIT);
+        for _ in 0..QUEUE_LIMIT {
+            let (pending, rx) = TestPending::pair();
+            requests.push_capture(pending);
+            receivers.push(rx);
+        }
+
+        let (extra, extra_rx) = TestPending::pair();
+        requests.push_capture(extra);
+        assert_eq!(extra_rx.try_recv(), Ok(Err(ToolError::Busy)));
+        assert!(receivers.iter().all(|rx| rx.try_recv().is_err()));
+    }
+
+    #[test]
+    fn close_replies_to_parked_captures() {
+        let mut requests = MapRequests::default();
+        let (pending, reply_rx) = TestPending::pair();
+        requests.push_capture(pending);
+
+        requests.close();
+        assert_eq!(reply_rx.try_recv(), Ok(Err(ToolError::Closed)));
     }
 }

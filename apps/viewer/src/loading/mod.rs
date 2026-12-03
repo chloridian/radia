@@ -149,12 +149,16 @@ impl Loader {
                 return Err(error).context("starting the asset workers");
             }
         };
-        info!(
-            workers = worker_count,
-            cpu_budget_bytes = budget_bytes,
-            cache_root = ?cache_root,
-            "asset loader started"
-        );
+        let cpu_budget_mib = budget_bytes / (1 << 20);
+        match &cache_root {
+            Some(root) => info!(
+                workers = worker_count,
+                cpu_budget_mib,
+                cache = %root.display(),
+                "asset loader started"
+            ),
+            None => info!(workers = worker_count, cpu_budget_mib, "asset loader started"),
+        }
         Ok(Self {
             workers,
             loaded,
@@ -234,22 +238,17 @@ impl Loader {
     }
 
     pub fn status(&self) -> Option<MapStatus> {
+        let phase = self.phase()?;
         let cpu_budget_in_use_bytes = self.budget.in_use();
         let cpu_budget_bytes = self.budget.total();
         match &self.active {
             ActiveScene::None => None,
-            ActiveScene::Test { open, state, .. } => Some(MapStatus {
+            ActiveScene::Test { open, .. } => Some(MapStatus {
                 open: *open,
                 name: "test".to_owned(),
                 path: None,
                 scene: None,
-                phase: match *state {
-                    TestSceneState::Loaded => LoadPhase::Loaded,
-                    TestSceneState::Failed => LoadPhase::Failed,
-                    TestSceneState::Pending
-                    | TestSceneState::Loading(_)
-                    | TestSceneState::Uploading(_) => LoadPhase::Loading,
-                },
+                phase,
                 jobs_submitted: 0,
                 jobs_waiting: 0,
                 jobs_loaded: 0,
@@ -260,15 +259,6 @@ impl Loader {
                 cpu_budget_bytes,
             }),
             ActiveScene::File(scene) => {
-                let phase = if scene.replace == ReplaceState::Failed {
-                    LoadPhase::Failed
-                } else if scene.replace == ReplaceState::Accepted
-                    && scene.load.as_ref().is_some_and(|load| load.is_done(scene.last_progress))
-                {
-                    LoadPhase::Loaded
-                } else {
-                    LoadPhase::Loading
-                };
                 let (jobs_submitted, jobs_waiting, jobs_loaded, error_count, errors) =
                     match &scene.load {
                         Some(load) => (
@@ -300,7 +290,7 @@ impl Loader {
     }
 
     pub fn is_loading(&self) -> bool {
-        self.status().is_some_and(|status| status.phase == LoadPhase::Loading)
+        self.latest_open.is_some() || self.phase() == Some(LoadPhase::Loading)
     }
 
     pub fn pump(&mut self, world: &mut World) {
@@ -484,6 +474,28 @@ impl Loader {
         match &self.active {
             ActiveScene::File(scene) => scene.load.as_ref().map(SceneLoad::cancel_token),
             ActiveScene::None | ActiveScene::Test { .. } => None,
+        }
+    }
+
+    fn phase(&self) -> Option<LoadPhase> {
+        match &self.active {
+            ActiveScene::None => None,
+            ActiveScene::Test { state, .. } => Some(match *state {
+                TestSceneState::Loaded => LoadPhase::Loaded,
+                TestSceneState::Failed => LoadPhase::Failed,
+                TestSceneState::Pending
+                | TestSceneState::Loading(_)
+                | TestSceneState::Uploading(_) => LoadPhase::Loading,
+            }),
+            ActiveScene::File(scene) => Some(if scene.replace == ReplaceState::Failed {
+                LoadPhase::Failed
+            } else if scene.replace == ReplaceState::Accepted
+                && scene.load.as_ref().is_some_and(|load| load.is_done(scene.last_progress))
+            {
+                LoadPhase::Loaded
+            } else {
+                LoadPhase::Loading
+            }),
         }
     }
 

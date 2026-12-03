@@ -172,3 +172,24 @@ fn device_ready_cancels_previous_load() {
     assert!(token.is_canceled());
     loader.close(CLOSE_LIMIT);
 }
+
+#[test]
+fn pending_open_counts_as_loading() {
+    let (mut loader, _requests, results) = Loader::for_test(CpuBudget::new(1 << 20));
+    assert!(!loader.is_loading());
+
+    let ticket =
+        loader.request_open(MapTarget::Name("sponza".to_owned())).expect("open request failed");
+    assert!(loader.status().is_none());
+    assert!(loader.is_loading());
+
+    results
+        .send(FileResult::Opened { ticket, result: Ok(OpenedMap::Test) })
+        .expect("sending opened result failed");
+    assert!(matches!(
+        loader.next_file_result(),
+        Some(FileEvent::Opened { ticket: got, map: OpenedMap::Test }) if got == ticket
+    ));
+    assert!(!loader.is_loading());
+    loader.close(CLOSE_LIMIT);
+}
