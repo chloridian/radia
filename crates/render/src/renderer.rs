@@ -1,6 +1,7 @@
 use std::{
     cell::OnceCell,
     collections::HashMap,
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -28,6 +29,7 @@ use crate::{
         PooledTextureId, PooledView, RenderPassDesc, TextureDesc, TexturePool,
     },
     memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, Submissions},
+    pipeline_cache::PipelineCache,
     pipelines::{self, BRIGHTNESS, DEPTH, DISPLAY, DrawPipelines, Layouts, Pipelines, SCENE_COLOR},
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
@@ -91,6 +93,7 @@ struct VramSample {
 
 pub(crate) struct Renderer {
     layouts: Layouts,
+    pipeline_cache: Option<PipelineCache>,
     pipelines: Result<Pipelines, ShaderError>,
     uniforms: wgpu::Buffer,
     frame_group: wgpu::BindGroup,
@@ -118,11 +121,13 @@ pub(crate) struct Renderer {
 impl Renderer {
     pub(crate) fn new(
         gpu: &Gpu,
+        pipeline_cache_dir: Option<&Path>,
         #[cfg(debug_assertions)] last_working: Option<Sources>,
         #[cfg(debug_assertions)] wake: WakeMain,
     ) -> Self {
         let layouts = Layouts::new(&gpu.device);
         let wireframe = gpu.capabilities.wireframe;
+        let pipeline_cache = pipeline_cache_dir.and_then(|dir| PipelineCache::open(gpu, dir));
         #[cfg(debug_assertions)]
         let sources = match last_working {
             Some(sources) => Ok(sources),
@@ -130,10 +135,15 @@ impl Renderer {
         };
         #[cfg(not(debug_assertions))]
         let sources = Sources::load();
-        let pipelines = sources
-            .as_ref()
-            .map_err(Clone::clone)
-            .and_then(|sources| pipelines::build(&gpu.device, &layouts, wireframe, sources));
+        let pipelines = sources.as_ref().map_err(Clone::clone).and_then(|sources| {
+            pipelines::build(
+                &gpu.device,
+                &layouts,
+                wireframe,
+                sources,
+                pipeline_cache.as_ref().map(PipelineCache::wgpu),
+            )
+        });
         #[cfg(debug_assertions)]
         let working_sources = if pipelines.is_ok() { sources.as_ref().ok().cloned() } else { None };
         #[cfg(debug_assertions)]
@@ -141,6 +151,7 @@ impl Renderer {
             gpu.device.clone(),
             layouts.clone(),
             wireframe,
+            pipeline_cache.as_ref().map(|cache| cache.wgpu().clone()),
             sources.ok().map(|sources| (sources, pipelines.as_ref().err().cloned())),
             wake,
         );
@@ -165,6 +176,7 @@ impl Renderer {
         let texture_defaults = TextureDefaults::new(gpu, &mut memory);
         let mut renderer = Self {
             layouts,
+            pipeline_cache,
             pipelines,
             uniforms,
             frame_group,
@@ -417,6 +429,20 @@ impl Renderer {
         let (_, index) = self.submissions.submit(&gpu.queue, commands);
         self.capture.begin_map();
         index
+    }
+
+    pub(crate) fn save_pipeline_cache_after_frame(&mut self) {
+        if self.pipelines.is_ok()
+            && let Some(cache) = &mut self.pipeline_cache
+        {
+            cache.save_after_first_frame();
+        }
+    }
+
+    pub(crate) fn save_pipeline_cache_on_exit(&mut self) {
+        if let Some(cache) = &mut self.pipeline_cache {
+            cache.save_if_changed();
+        }
     }
 
     fn encode(

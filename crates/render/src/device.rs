@@ -149,6 +149,7 @@ pub(crate) struct Gpu {
     pub(crate) queue: wgpu::Queue,
     pub(crate) generation: DeviceGeneration,
     pub(crate) capabilities: Capabilities,
+    pub(crate) pipeline_cache: bool,
     pub(crate) lost: Arc<LostFlag>,
 }
 
@@ -182,9 +183,12 @@ impl Gpu {
             wireframe: supported.contains(wgpu::Features::POLYGON_MODE_LINE),
             timestamps: supported.contains(wgpu::Features::TIMESTAMP_QUERY),
         };
+        let pipeline_cache = supported.contains(wgpu::Features::PIPELINE_CACHE);
+        let mut required_features = capabilities.features();
+        required_features.set(wgpu::Features::PIPELINE_CACHE, pipeline_cache);
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("radia"),
-            required_features: capabilities.features(),
+            required_features,
             required_limits: wgpu::Limits {
                 max_binding_array_elements_per_shader_stage: TEXTURE_SLOTS,
                 ..wgpu::Limits::default()
@@ -205,7 +209,7 @@ impl Gpu {
             start: Instant::now(),
         };
         device.on_uncaptured_error(Arc::new(move |error| errors.report(&error)));
-        Ok(Self { adapter, device, queue, generation, capabilities, lost })
+        Ok(Self { adapter, device, queue, generation, capabilities, pipeline_cache, lost })
     }
 
     pub(crate) fn summary(&self, surface: &wgpu::Surface<'static>) -> AdapterSummary {

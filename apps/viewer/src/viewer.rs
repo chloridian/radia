@@ -151,8 +151,9 @@ impl Viewer {
             open_test_scene(&mut loader, &mut world)?;
         }
         let navigation = initial_view(&loader.views(), &mut settings);
+        let pipeline_cache_dir = assets::default_root().map(|root| root.join("pipelines"));
         let render = RenderThread::spawn(
-            RenderStart { instance: instance.clone(), surface },
+            RenderStart { instance: instance.clone(), surface, pipeline_cache_dir },
             EguiOverlay::default(),
             EguiOverlay::default(),
             Arc::clone(&wake),

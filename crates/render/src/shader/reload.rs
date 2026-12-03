@@ -134,6 +134,7 @@ impl Reloader {
         device: wgpu::Device,
         layouts: Layouts,
         wireframe: bool,
+        pipeline_cache: Option<wgpu::PipelineCache>,
         tried: Option<(Sources, Option<ShaderError>)>,
         wake: WakeMain,
     ) -> Self {
@@ -161,7 +162,7 @@ impl Reloader {
                 paused: &thread_paused,
                 wake: &wake,
             };
-            run_watch(watch, device, layouts, wireframe, &receiver, shared);
+            run_watch(watch, device, layouts, wireframe, pipeline_cache, &receiver, shared);
             guard.finish();
         });
         let running = match join {
@@ -384,6 +385,7 @@ fn run_watch(
     device: wgpu::Device,
     layouts: Layouts,
     wireframe: bool,
+    pipeline_cache: Option<wgpu::PipelineCache>,
     commands: &Receiver<Command>,
     shared: WatchShared<'_>,
 ) {
@@ -398,7 +400,7 @@ fn run_watch(
                 profiler::scope!("ShaderReload.Check");
                 let (reload, result) = watch.check_now(Sources::read, |sources| {
                     profiler::scope!("ShaderReload.Build");
-                    pipelines::build(&device, &layouts, wireframe, sources)
+                    pipelines::build(&device, &layouts, wireframe, sources, pipeline_cache.as_ref())
                 });
                 if let Some(reload) = reload {
                     *shared.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(reload);
@@ -414,7 +416,7 @@ fn run_watch(
                 profiler::scope!("ShaderReload.Check");
                 if let Some(reload) = watch.check(Instant::now(), Sources::read, |sources| {
                     profiler::scope!("ShaderReload.Build");
-                    pipelines::build(&device, &layouts, wireframe, sources)
+                    pipelines::build(&device, &layouts, wireframe, sources, pipeline_cache.as_ref())
                 }) {
                     *shared.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(reload);
                     (shared.wake)();

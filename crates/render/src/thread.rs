@@ -1,6 +1,7 @@
 use std::{
     collections::VecDeque,
     io, iter, mem,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -49,6 +50,7 @@ pub type WakeMain = Arc<dyn Fn() + Send + Sync>;
 pub struct RenderStart {
     pub instance: wgpu::Instance,
     pub surface: wgpu::Surface<'static>,
+    pub pipeline_cache_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,6 +266,7 @@ impl ActiveDevice {
         instance: &wgpu::Instance,
         raw_surface: wgpu::Surface<'static>,
         generation: DeviceGeneration,
+        pipeline_cache_dir: Option<&Path>,
         #[cfg(debug_assertions)] last_working: Option<Sources>,
         #[cfg(debug_assertions)] wake: WakeMain,
     ) -> Result<(Self, AdapterSummary), String> {
@@ -274,6 +277,7 @@ impl ActiveDevice {
         let window_format = surface.format();
         let renderer = Renderer::new(
             &gpu,
+            pipeline_cache_dir,
             #[cfg(debug_assertions)]
             last_working,
             #[cfg(debug_assertions)]
@@ -413,6 +417,7 @@ struct RenderLoop<O: Overlay> {
     profiler_window: ProfilerWindow<O>,
     state: LoopState,
     instance: wgpu::Instance,
+    pipeline_cache_dir: Option<PathBuf>,
     outbox: Outbox,
     closing: Arc<AtomicBool>,
     next_request: SurfaceRequestId,
@@ -906,6 +911,7 @@ impl<O: Overlay> RenderLoop<O> {
             &self.instance,
             surface,
             generation,
+            self.pipeline_cache_dir.as_deref(),
             #[cfg(debug_assertions)]
             self.working_sources.clone(),
             #[cfg(debug_assertions)]
@@ -947,6 +953,12 @@ impl<O: Overlay> RenderLoop<O> {
         self.next_request = request.next();
         self.state = LoopState::Recovering { surface_request: request };
         self.outbox.send(FromRender::SurfaceRequest(request))
+    }
+
+    fn save_pipeline_cache_on_exit(&mut self) {
+        if let LoopState::Active(active) = &mut self.state {
+            active.renderer.save_pipeline_cache_on_exit();
+        }
     }
 }
 
@@ -1050,6 +1062,7 @@ fn render_frame<O: Overlay>(
         let index = active.renderer.submit(&active.gpu, iter::once(encoder).chain(window_encoder));
         active.in_flight.submitted(index);
     }
+    active.renderer.save_pipeline_cache_after_frame();
     if let Err(error) = overlay_host.finish(&frame.overlay) {
         overlay.get_or_insert(error);
     }
@@ -1120,6 +1133,7 @@ fn run<O: Overlay>(
         &start.instance,
         start.surface,
         generation,
+        start.pipeline_cache_dir.as_deref(),
         #[cfg(debug_assertions)]
         None,
         #[cfg(debug_assertions)]
@@ -1135,6 +1149,7 @@ fn run<O: Overlay>(
         profiler_window: ProfilerWindow::new(profiler_window_overlay),
         state: LoopState::Active(Box::new(active)),
         instance: start.instance,
+        pipeline_cache_dir: start.pipeline_cache_dir,
         outbox,
         closing,
         next_request: SurfaceRequestId::FIRST,
@@ -1150,7 +1165,10 @@ fn run<O: Overlay>(
             match receiver.recv_timeout(CAPTURE_POLL_INTERVAL) {
                 Ok(message) => Some(message),
                 Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                Err(RecvTimeoutError::Disconnected) => {
+                    render_loop.save_pipeline_cache_on_exit();
+                    return Ok(());
+                }
             }
         } else {
             let message = {
@@ -1159,7 +1177,10 @@ fn run<O: Overlay>(
             };
             match message {
                 Ok(message) => Some(message),
-                Err(_) => return Ok(()),
+                Err(_) => {
+                    render_loop.save_pipeline_cache_on_exit();
+                    return Ok(());
+                }
             }
         };
         if let Some(message) = message {

@@ -138,6 +138,7 @@ pub(crate) fn build(
     layouts: &Layouts,
     wireframe: bool,
     sources: &Sources,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> Result<Pipelines, ShaderError> {
     let opaque = compile(device, sources, &shader::OPAQUE)?;
     let tone_map = compile(device, sources, &shader::TONE_MAP)?;
@@ -200,7 +201,7 @@ pub(crate) fn build(
                     targets: &[Some(format.into())],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache,
             },
         )
     };
@@ -226,7 +227,7 @@ pub(crate) fn build(
                     targets: &[Some(format.into())],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache,
             },
         )
     };

@@ -9,6 +9,7 @@ mod memory;
 mod off_screen;
 mod overlay;
 mod pass;
+mod pipeline_cache;
 mod pipelines;
 mod profiler_window;
 mod renderer;
