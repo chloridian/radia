@@ -1,4 +1,6 @@
+mod budget;
 mod cache;
+mod cancel;
 mod gltf;
 mod le_bytes;
 mod material;
@@ -9,9 +11,11 @@ mod scene;
 mod test_dir;
 mod texture;
 
+pub use budget::{BudgetError, CpuBudget, Reservation};
 pub use cache::{
     Cache, CacheError, ContentHash, EvictReport, ProductKey, ProductKind, default_root,
 };
+pub use cancel::CancelToken;
 pub use gltf::{
     AccessorProblem, Attribute, BufferProblem, CameraProblem, GltfError, Limit, MaterialProblem,
     NodeProblem, PrimitiveProblem, SceneProblem, read_gltf,

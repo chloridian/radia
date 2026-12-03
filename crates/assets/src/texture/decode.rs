@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::io::{BufRead, Cursor, Seek};
 
 use png::{BitDepth, ColorType, Decoder, Limits, Transformations};
 
@@ -80,8 +80,8 @@ impl DecodedImage {
     }
 }
 
-pub fn read_header(png: &[u8]) -> Result<ImageHeader, TextureError> {
-    let mut decoder = Decoder::new_with_limits(Cursor::new(png), Limits { bytes: usize::MAX });
+pub fn read_header<R: BufRead + Seek>(source: R) -> Result<ImageHeader, TextureError> {
+    let mut decoder = Decoder::new_with_limits(source, Limits { bytes: usize::MAX });
     decoder.set_transformations(Transformations::EXPAND);
     let reader = decoder.read_info().map_err(|err| TextureError::Decode(err.to_string()))?;
     header_from_reader(&reader)
@@ -111,7 +111,9 @@ pub fn decode_png(png: &[u8], limit_bytes: usize) -> Result<DecodedImage, Textur
     Ok(DecodedImage { header, bytes })
 }
 
-fn header_from_reader(reader: &png::Reader<Cursor<&[u8]>>) -> Result<ImageHeader, TextureError> {
+fn header_from_reader<R: BufRead + Seek>(
+    reader: &png::Reader<R>,
+) -> Result<ImageHeader, TextureError> {
     let info = reader.info();
     if info.width == 0
         || info.height == 0
@@ -185,9 +187,15 @@ fn decode_pixel(slice: &[u8], channels: u8, depth: SampleDepth) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        fs::{self, File},
+        io::BufReader,
+    };
+
     use png::{BitDepth, ColorType, Encoder};
 
-    use super::{SampleDepth, TextureError, decode_png};
+    use super::{SampleDepth, TextureError, decode_png, read_header};
+    use crate::test_dir::TempDir;
 
     fn encode_png(
         width: u32,
@@ -309,5 +317,18 @@ mod tests {
                 assert!((actual[i] - case.expected[i]).abs() < 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn read_header_reads_from_a_file() {
+        let dir = TempDir::new();
+        let path = dir.0.join("sample.png");
+        let png = encode_png(4, 3, ColorType::Rgb, BitDepth::Eight, &[64; 4 * 3 * 3]);
+        fs::write(&path, png).expect("write test PNG");
+        let file = File::open(&path).expect("open test PNG");
+        let header = read_header(BufReader::new(file)).expect("read PNG header from file");
+        assert_eq!(header.width, 4);
+        assert_eq!(header.height, 3);
+        assert_eq!(header.channels, 3);
     }
 }

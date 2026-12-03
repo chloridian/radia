@@ -114,7 +114,10 @@ fn level_block_bytes(width: u32, height: u32) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::texture::{MipChain, MipLevel, TexelFormat, compress};
+    use crate::{
+        cancel::CancelToken,
+        texture::{MipChain, MipLevel, TexelFormat, compress},
+    };
 
     type Patch = fn(&mut Vec<u8>);
 
@@ -140,9 +143,10 @@ mod tests {
 
     #[test]
     fn texture_payload_round_trips() {
-        let bc7 = compress(&constant_chain(12, 12, TexelFormat::Rgba8Srgb))
+        let cancel = CancelToken::new();
+        let bc7 = compress(&constant_chain(12, 12, TexelFormat::Rgba8Srgb), &cancel)
             .expect("12x12 BC7 compresses");
-        let bc5 = compress(&constant_chain(1000, 600, TexelFormat::Rg8))
+        let bc5 = compress(&constant_chain(1000, 600, TexelFormat::Rg8), &cancel)
             .expect("1000x600 BC5 compresses");
         for compiled in [bc7, bc5] {
             let bytes = compiled.to_bytes().expect("compiled texture serializes");
@@ -152,7 +156,8 @@ mod tests {
 
     #[test]
     fn texture_payload_rejects_malformed_bytes() {
-        let valid = compress(&constant_chain(12, 12, TexelFormat::Rgba8Srgb))
+        let cancel = CancelToken::new();
+        let valid = compress(&constant_chain(12, 12, TexelFormat::Rgba8Srgb), &cancel)
             .expect("12x12 BC7 compresses")
             .to_bytes()
             .expect("valid payload serializes");
@@ -179,7 +184,8 @@ mod tests {
 
     #[test]
     fn texture_payload_survives_every_truncation() {
-        let valid = compress(&constant_chain(12, 12, TexelFormat::Rgba8Srgb))
+        let cancel = CancelToken::new();
+        let valid = compress(&constant_chain(12, 12, TexelFormat::Rgba8Srgb), &cancel)
             .expect("12x12 BC7 compresses")
             .to_bytes()
             .expect("valid payload serializes");

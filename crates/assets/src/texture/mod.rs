@@ -87,6 +87,8 @@ pub enum TextureError {
     ChannelSizes { roughness: (u32, u32), metallic: (u32, u32) },
     #[error("the mip chain doesn't follow the size rule or its byte counts are wrong")]
     InvalidChain,
+    #[error("the texture import was canceled")]
+    Canceled,
 }
 
 pub fn peak_bytes(kind: TextureKind, sources: &[ImageHeader]) -> u64 {
