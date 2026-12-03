@@ -1,4 +1,5 @@
 mod library;
+mod recent;
 
 use std::{
     ffi::OsStr,
@@ -8,6 +9,7 @@ use std::{
 };
 
 pub use library::{Library, LibraryError, LibraryMap};
+pub use recent::{MAX_RECENT_MAPS, RecentMap, RecentMaps};
 use serde::Deserialize;
 use thiserror::Error;
 

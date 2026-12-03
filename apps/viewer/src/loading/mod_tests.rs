@@ -90,10 +90,14 @@ fn older_open_result_is_superseded() {
         .expect("second open request failed");
 
     results
-        .send(FileResult::Opened { ticket: first, result: Ok(OpenedMap::Test) })
+        .send(FileResult::Opened { ticket: first, result: Ok(OpenedMap::Test), recent: Vec::new() })
         .expect("sending first result failed");
     results
-        .send(FileResult::Opened { ticket: second, result: Ok(OpenedMap::Test) })
+        .send(FileResult::Opened {
+            ticket: second,
+            result: Ok(OpenedMap::Test),
+            recent: Vec::new(),
+        })
         .expect("sending second result failed");
 
     assert!(
@@ -101,7 +105,7 @@ fn older_open_result_is_superseded() {
     );
     assert!(matches!(
         loader.next_file_result(),
-        Some(FileEvent::Opened { ticket, map: OpenedMap::Test }) if ticket == second
+        Some(FileEvent::Opened { ticket, map: OpenedMap::Test, .. }) if ticket == second
     ));
     loader.close(CLOSE_LIMIT);
 }
@@ -118,6 +122,7 @@ fn failed_open_keeps_active_scene() {
         .send(FileResult::Opened {
             ticket,
             result: Err(OpenError::NotFound("not found".to_owned())),
+            recent: Vec::new(),
         })
         .expect("sending error result failed");
 
@@ -185,11 +190,11 @@ fn pending_open_counts_as_loading() {
     assert!(loader.is_loading());
 
     results
-        .send(FileResult::Opened { ticket, result: Ok(OpenedMap::Test) })
+        .send(FileResult::Opened { ticket, result: Ok(OpenedMap::Test), recent: Vec::new() })
         .expect("sending opened result failed");
     assert!(matches!(
         loader.next_file_result(),
-        Some(FileEvent::Opened { ticket: got, map: OpenedMap::Test }) if got == ticket
+        Some(FileEvent::Opened { ticket: got, map: OpenedMap::Test, .. }) if got == ticket
     ));
     assert!(!loader.is_loading());
     loader.close(CLOSE_LIMIT);

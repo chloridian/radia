@@ -12,7 +12,7 @@ mod source;
 use std::sync::mpsc::SyncSender;
 use std::{
     num::NonZero,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         mpsc::{Receiver, TryRecvError},
@@ -25,8 +25,8 @@ use anyhow::Context;
 #[cfg(test)]
 use assets::CancelToken;
 use assets::{
-    AssetWorkers, Cache, CloseOutcome, CpuBudget, Importer, LibraryMap, Loaded, MapFile, SceneId,
-    Wake,
+    AssetWorkers, Cache, CloseOutcome, CpuBudget, Importer, LibraryMap, Loaded, MapFile, RecentMap,
+    SceneId, Wake,
 };
 #[cfg(test)]
 use files::FileRequest;
@@ -83,10 +83,10 @@ pub struct MapStatus {
 
 #[derive(Debug)]
 pub enum FileEvent {
-    Opened { ticket: Ticket, map: OpenedMap },
+    Opened { ticket: Ticket, map: OpenedMap, recent: Vec<RecentMap> },
     OpenFailed { ticket: Ticket, error: OpenError },
     Superseded { ticket: Ticket },
-    Listed { ticket: Ticket, result: Result<Vec<LibraryMap>, OpenError> },
+    Listed { ticket: Ticket, result: Result<Vec<LibraryMap>, OpenError>, recent: Vec<RecentMap> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,6 +124,7 @@ pub struct Loader {
     workers: AssetWorkers,
     loaded: Receiver<Loaded>,
     files: MapFiles,
+    library: PathBuf,
     budget: CpuBudget,
     wake: Wake,
     next_scene: u64,
@@ -141,8 +142,9 @@ impl Loader {
         let budget = CpuBudget::new(budget_bytes);
         let (cache, cache_root) = open_cache();
         let importer = Importer::new(cache, budget.clone());
-        let files =
-            MapFiles::start(library, Arc::clone(&wake)).context("starting the map file thread")?;
+        let recent_path = cache_root.as_ref().map(|root| root.join("recent_maps.json"));
+        let files = MapFiles::start(library.clone(), recent_path, Arc::clone(&wake))
+            .context("starting the map file thread")?;
         let (workers, loaded) = match AssetWorkers::start(importer, worker_count, Arc::clone(&wake))
         {
             Ok(started) => started,
@@ -165,6 +167,7 @@ impl Loader {
             workers,
             loaded,
             files,
+            library,
             budget,
             wake,
             next_scene: 1,
@@ -186,6 +189,7 @@ impl Loader {
             workers,
             loaded,
             files,
+            library: PathBuf::new(),
             budget,
             wake,
             next_scene: 1,
@@ -195,6 +199,10 @@ impl Loader {
             active: ActiveScene::None,
         };
         (loader, request_rx, result_tx)
+    }
+
+    pub fn library_root(&self) -> &Path {
+        &self.library
     }
 
     pub fn request_open(&mut self, target: MapTarget) -> Result<Ticket, RequestError> {
@@ -542,17 +550,19 @@ impl Loader {
 
 fn classify_file_result(latest_open: &mut Option<Ticket>, result: FileResult) -> FileEvent {
     match result {
-        FileResult::Opened { ticket, result } => {
+        FileResult::Opened { ticket, result, recent } => {
             if *latest_open != Some(ticket) {
                 return FileEvent::Superseded { ticket };
             }
             *latest_open = None;
             match result {
-                Ok(map) => FileEvent::Opened { ticket, map },
+                Ok(map) => FileEvent::Opened { ticket, map, recent },
                 Err(error) => FileEvent::OpenFailed { ticket, error },
             }
         }
-        FileResult::Listed { ticket, result } => FileEvent::Listed { ticket, result },
+        FileResult::Listed { ticket, result, recent } => {
+            FileEvent::Listed { ticket, result, recent }
+        }
     }
 }
 

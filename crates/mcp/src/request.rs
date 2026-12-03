@@ -327,6 +327,7 @@ pub struct SavedViewState {
 pub struct MapList {
     pub total: usize,
     pub maps: Vec<MapEntry>,
+    pub recent: Vec<MapEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -783,5 +784,24 @@ mod tests {
         let json = serde_json::to_string(&state).expect("serialize map state failed");
         assert!(json.contains(r#""status":"loading""#), "{json}");
         assert!(json.contains(r#""name":"sponza""#), "{json}");
+    }
+
+    #[test]
+    fn map_list_serializes_maps_and_recent() {
+        let list = MapList {
+            total: 2,
+            maps: vec![MapEntry { name: "sponza".to_owned(), path: "maps/sponza.map".to_owned() }],
+            recent: vec![MapEntry {
+                name: "bistro".to_owned(),
+                path: "other/bistro.map".to_owned(),
+            }],
+        };
+        let json = serde_json::to_string(&list).expect("serialize map list failed");
+        assert!(json.contains(r#""total":2"#), "{json}");
+        assert!(json.contains(r#""maps":[{"name":"sponza","path":"maps/sponza.map"}]"#), "{json}");
+        assert!(
+            json.contains(r#""recent":[{"name":"bistro","path":"other/bistro.map"}]"#),
+            "{json}"
+        );
     }
 }

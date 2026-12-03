@@ -11,7 +11,7 @@ use super::{CacheError, TEMP_MARKER, io_error};
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn write_atomic(path: &Path, parts: &[&[u8]]) -> Result<(), CacheError> {
+pub(crate) fn write_atomic(path: &Path, parts: &[&[u8]]) -> Result<(), CacheError> {
     let temp = temp_path(path);
     write_synced(&temp, parts).and_then(|()| fs::rename(&temp, path)).map_err(|error| {
         drop(fs::remove_file(&temp));

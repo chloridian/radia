@@ -10,7 +10,7 @@ use std::{
 };
 
 use thiserror::Error;
-use write::write_atomic;
+pub(crate) use write::write_atomic;
 
 const TEMP_MARKER: &str = ".tmp-";
 

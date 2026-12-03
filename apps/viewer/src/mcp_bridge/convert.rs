@@ -1,6 +1,6 @@
 use std::{path::PathBuf, time::Duration};
 
-use assets::LibraryMap;
+use assets::{LibraryMap, RecentMap};
 use glam::Vec3;
 use mcp::{
     CategoryMemory, FrameLimit, FrameState, LightState, MapEntry, MapList, MapLoadStatus, MapState,
@@ -160,7 +160,7 @@ pub fn map_status(status: &MapStatus) -> MapState {
     }
 }
 
-pub fn map_list(maps: &[LibraryMap], page: mcp::Page) -> MapList {
+pub fn map_list(maps: &[LibraryMap], recent: &[RecentMap], page: mcp::Page) -> MapList {
     let entries = maps
         .iter()
         .skip(page.offset)
@@ -170,7 +170,14 @@ pub fn map_list(maps: &[LibraryMap], page: mcp::Page) -> MapList {
             path: map.path.to_string_lossy().into_owned(),
         })
         .collect();
-    MapList { total: maps.len(), maps: entries }
+    let recent = recent
+        .iter()
+        .map(|map| MapEntry {
+            name: map.name.clone(),
+            path: map.path.to_string_lossy().into_owned(),
+        })
+        .collect();
+    MapList { total: maps.len(), maps: entries, recent }
 }
 
 pub fn objects(world: &World, page: mcp::Page) -> Objects {

@@ -6,8 +6,11 @@ use profiler::Profiler;
 use render::{DebugView, Radiance, RenderSize, SurfaceSize, ToneMapper};
 use world::World;
 
-use crate::settings::{
-    EV100, FOV_DEGREES, FRAME_LIMIT, ILLUMINANCE, LUMINANCE, RENDER_SIDE, Settings,
+use super::maps::{self, MapPickerState, PanelAction};
+use crate::{
+    loading::MapStatus,
+    settings::{EV100, FOV_DEGREES, FRAME_LIMIT, ILLUMINANCE, LUMINANCE, RENDER_SIDE, Settings},
+    views::View,
 };
 
 const TONE_MAPPERS: [(ToneMapper, &str); 2] =
@@ -51,21 +54,42 @@ pub struct Panels<'a> {
     pub profiler_error: Option<&'a str>,
     pub mcp_error: Option<&'a str>,
     pub mcp_address: Option<SocketAddr>,
+    pub map_status: Option<&'a MapStatus>,
+    pub views: &'a [View],
+    pub benchmark_running: bool,
 }
 
-pub fn show_panels(ui: &mut egui::Ui, panels: &Panels<'_>) -> Settings {
+pub struct PanelOutput {
+    pub settings: Settings,
+    pub actions: Vec<PanelAction>,
+}
+
+pub fn show_panels(
+    ui: &mut egui::Ui,
+    panels: &Panels<'_>,
+    picker: &mut MapPickerState,
+) -> PanelOutput {
     let mut edited = *panels.settings;
+    let mut actions = Vec::new();
     egui::Panel::left("tools").default_size(280.0).show(ui, |ui| {
         ScrollArea::vertical().show(ui, |ui| {
             status(ui, panels);
             profiler(ui, panels, &mut edited.profiler_window);
+            maps::show_maps(
+                ui,
+                panels.map_status,
+                panels.views,
+                panels.benchmark_running,
+                picker,
+                &mut actions,
+            );
             CollapsingHeader::new("Settings")
                 .default_open(true)
                 .show(ui, |ui| settings_editor(ui, &mut edited));
             CollapsingHeader::new("Objects").show(ui, |ui| objects(ui, panels.world));
         });
     });
-    edited
+    PanelOutput { settings: edited, actions }
 }
 
 fn status(ui: &mut egui::Ui, panels: &Panels<'_>) {

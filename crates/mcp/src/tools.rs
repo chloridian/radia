@@ -231,7 +231,9 @@ impl Tools {
         self.read(Request::Read(Read::Objects(page)), cancel).await
     }
 
-    #[tool(description = "Lists the maps in the library by name and path, one page at a time.")]
+    #[tool(
+        description = "Lists the maps in the library by name and path, one page at a time, along with recently opened maps."
+    )]
     async fn list_maps(
         &self,
         Parameters(args): Parameters<PageArgs>,

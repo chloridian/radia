@@ -1,6 +1,8 @@
 #[cfg(debug_assertions)]
 use std::mem;
 use std::{
+    path::Path,
+    process,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -47,7 +49,10 @@ use crate::{
     scene,
     settings::{Settings, SettingsPatch},
     test_scene,
-    ui::{EguiOverlay, FrameTarget, Panels, ProfilerWindow, Ui, UiFrame, show_panels},
+    ui::{
+        EguiOverlay, FrameTarget, MapPickerState, PanelAction, Panels, ProfilerWindow, Ui, UiFrame,
+        show_panels,
+    },
     views::{self, View},
 };
 
@@ -87,7 +92,10 @@ pub struct Viewer {
     profiler_error: Option<String>,
     world: World,
     loader: Loader,
+    map_picker: MapPickerState,
     launch_open: Option<Ticket>,
+    ui_list_ticket: Option<Ticket>,
+    ui_open_ticket: Option<Ticket>,
     last_off_screen_begin: Option<Instant>,
     needs_device_frame: bool,
     draw_error: Option<String>,
@@ -171,7 +179,10 @@ impl Viewer {
             profiler_error: None,
             world,
             loader,
+            map_picker: MapPickerState::default(),
             launch_open,
+            ui_list_ticket: None,
+            ui_open_ticket: None,
             last_off_screen_begin: None,
             needs_device_frame: false,
             draw_error: None,
@@ -565,6 +576,8 @@ impl Viewer {
     }
 
     fn run_ui(&mut self, size: SurfaceSize) -> UiFrame {
+        let map_status = self.loader.status();
+        let views = self.loader.views();
         let panels = Panels {
             settings: &self.settings,
             speed: self.navigation.speed(),
@@ -575,21 +588,68 @@ impl Viewer {
             profiler_error: self.profiler_error.as_deref(),
             mcp_error: self.mcp.error(),
             mcp_address: self.mcp.address(),
+            map_status: map_status.as_ref(),
+            views: &views,
+            benchmark_running: self.benchmark.is_running(),
         };
-        let mut edited = None;
+        let mut output = None;
         let show = self.settings.panels;
+        let picker = &mut self.map_picker;
         let overlay = self.ui.run(&self.window, size, |ui| {
             if show {
-                edited = Some(show_panels(ui, &panels));
+                output = Some(show_panels(ui, &panels, picker));
             }
         });
-        if let Some(edited) = edited {
-            if edited.profiler_window && !self.settings.profiler_window {
+        if let Some(output) = output {
+            if output.settings.profiler_window && !self.settings.profiler_window {
                 self.profiler_error = None;
             }
-            self.change(&self.settings.patch_to(&edited));
+            self.change(&self.settings.patch_to(&output.settings));
+            for action in output.actions {
+                self.handle_panel_action(action);
+            }
         }
         overlay
+    }
+
+    fn handle_panel_action(&mut self, action: PanelAction) {
+        match action {
+            PanelAction::RefreshMaps => match self.loader.request_list() {
+                Ok(ticket) => {
+                    self.ui_list_ticket = Some(ticket);
+                    self.map_picker.list_error = None;
+                }
+                Err(error) => {
+                    self.map_picker.list_error = Some(error.to_string());
+                }
+            },
+            PanelAction::OpenMap(target) => {
+                self.map_picker.open_error = None;
+                if self.benchmark.is_running() {
+                    return;
+                }
+                match self.loader.request_open(target) {
+                    Ok(ticket) => self.ui_open_ticket = Some(ticket),
+                    Err(error) => self.map_picker.open_error = Some(error.to_string()),
+                }
+            }
+            PanelAction::OpenLibraryFolder => open_in_file_manager(self.loader.library_root()),
+            PanelAction::JumpToView(name) => {
+                if self.benchmark.is_running() {
+                    return;
+                }
+                if move_camera(
+                    &mut self.navigation,
+                    &mut self.settings,
+                    &self.loader.views(),
+                    &CameraChange::View(name),
+                )
+                .is_ok()
+                {
+                    self.last_step = None;
+                }
+            }
+        }
     }
 
     fn idle(&mut self) {
@@ -876,11 +936,25 @@ impl Viewer {
     fn drain_map_files(&mut self) {
         while let Some(event) = self.loader.next_file_result() {
             match event {
-                FileEvent::Listed { ticket, result } => {
-                    if let Some((pending, page)) = self.map_requests.take_list(ticket) {
+                FileEvent::Listed { ticket, result, recent } => {
+                    self.map_picker.recent = recent.clone();
+                    if self.ui_list_ticket == Some(ticket) {
+                        self.ui_list_ticket = None;
                         match result {
                             Ok(maps) => {
-                                pending.reply(Ok(Reply::Maps(mcp_bridge::map_list(&maps, page))));
+                                self.map_picker.library = maps;
+                                self.map_picker.list_error = None;
+                            }
+                            Err(error) => {
+                                self.map_picker.list_error = Some(error.to_string());
+                            }
+                        }
+                    } else if let Some((pending, page)) = self.map_requests.take_list(ticket) {
+                        match result {
+                            Ok(maps) => {
+                                pending.reply(Ok(Reply::Maps(mcp_bridge::map_list(
+                                    &maps, &recent, page,
+                                ))));
                             }
                             Err(error) => {
                                 pending.reply(Err(ToolError::InvalidMap(error.to_string())));
@@ -892,6 +966,9 @@ impl Viewer {
                     if self.launch_open == Some(ticket) {
                         self.launch_open = None;
                     }
+                    if self.ui_open_ticket == Some(ticket) {
+                        self.ui_open_ticket = None;
+                    }
                     if let Some((pending, _)) = self.map_requests.take_open(ticket) {
                         pending.reply(Err(ToolError::Superseded));
                     }
@@ -902,6 +979,10 @@ impl Viewer {
                         error!(%error, "failed to open launch map");
                         self.switch_map(OpenedMap::Test);
                     }
+                    if self.ui_open_ticket == Some(ticket) {
+                        self.ui_open_ticket = None;
+                        self.map_picker.open_error = Some(error.to_string());
+                    }
                     if let Some((pending, _)) = self.map_requests.take_open(ticket) {
                         let tool_error = match error {
                             OpenError::NotFound(message) => ToolError::NotFound(message),
@@ -910,9 +991,14 @@ impl Viewer {
                         pending.reply(Err(tool_error));
                     }
                 }
-                FileEvent::Opened { ticket, map } => {
+                FileEvent::Opened { ticket, map, recent } => {
+                    self.map_picker.recent = recent;
                     if self.launch_open == Some(ticket) {
                         self.launch_open = None;
+                    }
+                    if self.ui_open_ticket == Some(ticket) {
+                        self.ui_open_ticket = None;
+                        self.map_picker.open_error = None;
                     }
                     let waiter = self.map_requests.take_open(ticket);
                     if self.benchmark.is_running() {
@@ -1416,5 +1502,18 @@ fn apply_map_settings(settings: &mut Settings, map: Option<&MapFile>) {
         if let Err(fallback_error) = settings.apply(&fallback) {
             warn!(map = %name, error = %fallback_error, "default map settings weren't applied");
         }
+    }
+}
+
+fn open_in_file_manager(path: &Path) {
+    #[cfg(target_os = "windows")]
+    let mut command = process::Command::new("explorer");
+    #[cfg(target_os = "macos")]
+    let mut command = process::Command::new("open");
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let mut command = process::Command::new("xdg-open");
+    command.arg(path);
+    if let Err(error) = command.spawn() {
+        warn!(path = %path.display(), %error, "couldn't open library folder");
     }
 }

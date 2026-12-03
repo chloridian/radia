@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use assets::{Library, LibraryError, LibraryMap, MapError, MapFile, Wake};
+use assets::{Library, LibraryError, LibraryMap, MapError, MapFile, RecentMap, RecentMaps, Wake};
 use thiserror::Error;
 use tracing::{trace, warn};
 
@@ -76,8 +76,8 @@ pub(super) enum FileRequest {
 
 #[derive(Debug)]
 pub(super) enum FileResult {
-    Opened { ticket: Ticket, result: Result<OpenedMap, OpenError> },
-    Listed { ticket: Ticket, result: Result<Vec<LibraryMap>, OpenError> },
+    Opened { ticket: Ticket, result: Result<OpenedMap, OpenError>, recent: Vec<RecentMap> },
+    Listed { ticket: Ticket, result: Result<Vec<LibraryMap>, OpenError>, recent: Vec<RecentMap> },
 }
 
 pub(super) struct MapFiles {
@@ -88,13 +88,17 @@ pub(super) struct MapFiles {
 }
 
 impl MapFiles {
-    pub(super) fn start(library: PathBuf, wake: Wake) -> io::Result<Self> {
+    pub(super) fn start(
+        library: PathBuf,
+        recent_path: Option<PathBuf>,
+        wake: Wake,
+    ) -> io::Result<Self> {
         let (request_tx, request_rx) = mpsc::sync_channel(MAX_FILE_REQUESTS);
         let (result_tx, result_rx) = mpsc::sync_channel(MAX_FILE_REQUESTS);
         let (done_tx, done_rx) = mpsc::sync_channel(1);
-        let thread = thread::Builder::new()
-            .name("map-files".to_owned())
-            .spawn(move || run_worker(&library, &request_rx, &result_tx, &wake, &done_tx))?;
+        let thread = thread::Builder::new().name("map-files".to_owned()).spawn(move || {
+            run_worker(&library, recent_path.as_deref(), &request_rx, &result_tx, &wake, &done_tx)
+        })?;
         Ok(Self { requests: request_tx, results: result_rx, done: done_rx, thread: Some(thread) })
     }
 
@@ -156,19 +160,32 @@ impl MapFiles {
 
 fn run_worker(
     library: &Path,
+    recent_path: Option<&Path>,
     requests: &Receiver<FileRequest>,
     results: &SyncSender<FileResult>,
     wake: &Wake,
     done: &SyncSender<()>,
 ) {
+    let mut recent = recent_path.map(RecentMaps::load).unwrap_or_default();
     while let Ok(request) = requests.recv() {
         let result = match request {
             FileRequest::Open { ticket, target } => {
-                FileResult::Opened { ticket, result: open_target(library, &target) }
+                let result = open_target(library, &target);
+                if let Ok(OpenedMap::File(ref file)) = result {
+                    recent.record(file.name.clone(), file.path.clone());
+                    if let Some(path) = recent_path
+                        && let Err(error) = recent.save(path)
+                    {
+                        warn!(path = %path.display(), %error, "couldn't save recent maps");
+                    }
+                }
+                FileResult::Opened { ticket, result, recent: recent.entries().to_vec() }
             }
-            FileRequest::List { ticket } => {
-                FileResult::Listed { ticket, result: list_library(library) }
-            }
+            FileRequest::List { ticket } => FileResult::Listed {
+                ticket,
+                result: list_library(library),
+                recent: recent.entries().to_vec(),
+            },
         };
         if results.send(result).is_err() {
             break;
