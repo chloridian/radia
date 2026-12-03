@@ -141,6 +141,12 @@ impl GpuMemory {
         self.used.iter().sum()
     }
 
+    pub(crate) fn available(&self, category: MemoryCategory) -> u64 {
+        let category_free = category.limit().saturating_sub(self.used(category));
+        let total_free = self.limit().saturating_sub(self.total());
+        category_free.min(total_free)
+    }
+
     pub(crate) fn reserve(
         &mut self,
         name: &'static str,
@@ -224,5 +230,33 @@ mod tests {
         assert_eq!(memory.total(), 512 * MIB);
         memory.release_unused(existing);
         assert!(memory.reserve("new", MemoryCategory::Scene, MIB).is_ok());
+    }
+
+    #[test]
+    fn available_respects_category_and_total_limits() {
+        let cases = [
+            (None, None, MemoryCategory::SceneUploads, 64 * MIB),
+            (
+                None,
+                Some((MemoryCategory::SceneUploads, 16 * MIB)),
+                MemoryCategory::SceneUploads,
+                48 * MIB,
+            ),
+            (
+                Some(20 * MIB),
+                Some((MemoryCategory::RenderTargets, 10 * MIB)),
+                MemoryCategory::SceneUploads,
+                10 * MIB,
+            ),
+        ];
+        for (device_limit, reserved, category, expected) in cases {
+            let mut memory = GpuMemory::default();
+            memory.set_device_limit(device_limit);
+            let held = reserved.map(|(cat, bytes)| memory.reserve("held", cat, bytes).unwrap());
+            assert_eq!(memory.available(category), expected);
+            if let Some(reservation) = held {
+                memory.release_unused(reservation);
+            }
+        }
     }
 }

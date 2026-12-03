@@ -1,4 +1,4 @@
-const BLOCK_SIDE: u32 = 4;
+pub(crate) const BLOCK_SIDE: u32 = 4;
 const BLOCK_BYTES: u64 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,10 +28,14 @@ impl TextureLevel {
         self.width.div_ceil(BLOCK_SIDE).saturating_mul(BLOCK_BYTES as u32)
     }
 
-    pub(crate) fn physical_size(&self) -> wgpu::Extent3d {
+    pub(crate) fn block_rows(&self) -> u32 {
+        self.height.div_ceil(BLOCK_SIDE)
+    }
+
+    pub(crate) fn row_extent(&self, rows: u32) -> wgpu::Extent3d {
         wgpu::Extent3d {
             width: self.width.div_ceil(BLOCK_SIDE).saturating_mul(BLOCK_SIDE),
-            height: self.height.div_ceil(BLOCK_SIDE).saturating_mul(BLOCK_SIDE),
+            height: rows.saturating_mul(BLOCK_SIDE),
             depth_or_array_layers: 1,
         }
     }

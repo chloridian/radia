@@ -28,7 +28,7 @@ pub use capture::{
 pub use device::{AdapterSummary, Capabilities, DeviceGeneration, create_instance};
 pub use frame::{
     Begin, Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output, Ready,
-    SurfaceReply, SurfaceRequestId, SurfaceSize, ToRender,
+    SurfaceReply, SurfaceRequestId, SurfaceSize, ToRender, UploadProgress,
 };
 #[cfg(debug_assertions)]
 pub use frame::{ShaderCheck, ShaderCheckError};

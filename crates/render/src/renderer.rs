@@ -22,7 +22,7 @@ use crate::{
     camera::Camera,
     capture::{CaptureError, CaptureRequest, CaptureResult, CaptureSlot},
     device::Gpu,
-    frame::{FrameId, SurfaceSize},
+    frame::{FrameId, SurfaceSize, UploadProgress},
     graph::{
         ColorLoad, ColorTarget, DepthLoad, DepthTarget, Graph, GraphError, GraphLimits, PoolError,
         PooledTextureId, PooledView, RenderPassDesc, TextureDesc, TexturePool,
@@ -233,35 +233,47 @@ impl Renderer {
     pub(crate) fn update_scene(
         &mut self,
         gpu: &Gpu,
-        update: SceneUpdate,
-    ) -> Result<(), SceneError> {
+        frame: FrameId,
+        update: Option<SceneUpdate>,
+    ) -> (Option<Result<(), SceneError>>, UploadProgress) {
         profiler::scope!("Renderer.UpdateScene");
         self.memory.completed(self.submissions.completed());
-        let changes = match update {
-            SceneUpdate::Replace(changes) => {
-                if let Some(old) = self.scene.take() {
-                    old.release(&mut self.memory, self.submissions.last_submitted());
+        let result = update.map(|update| {
+            let changes = match update {
+                SceneUpdate::Replace(changes) => {
+                    if let Some(old) = self.scene.take() {
+                        old.release(&mut self.memory, self.submissions.last_submitted());
+                    }
+                    changes
                 }
-                changes
-            }
-            SceneUpdate::Add(changes) => changes,
-        };
-        let scene = match &mut self.scene {
-            Some(scene) => scene,
-            None => {
-                let created =
-                    GpuScene::new(gpu, &mut self.memory, &self.layouts, &self.texture_defaults)?;
-                self.scene.insert(created)
-            }
-        };
-        scene.apply(
-            gpu,
-            &mut self.memory,
-            &mut self.submissions,
-            &self.layouts,
-            &self.texture_defaults,
-            changes,
-        )
+                SceneUpdate::Add(changes) => changes,
+            };
+            let scene = match &mut self.scene {
+                Some(scene) => scene,
+                None => {
+                    let created = GpuScene::new(
+                        gpu,
+                        &mut self.memory,
+                        &self.layouts,
+                        &self.texture_defaults,
+                    )?;
+                    self.scene.insert(created)
+                }
+            };
+            scene.apply(
+                gpu,
+                &mut self.memory,
+                self.submissions.last_submitted(),
+                &self.layouts,
+                &self.texture_defaults,
+                frame,
+                changes,
+            )
+        });
+        let progress = self.scene.as_mut().map_or_else(UploadProgress::default, |scene| {
+            scene.upload(gpu, &mut self.memory, &mut self.submissions)
+        });
+        (result, progress)
     }
 
     pub(crate) fn prepare(&mut self, gpu: &Gpu) {

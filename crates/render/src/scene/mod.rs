@@ -4,14 +4,17 @@ mod index;
 mod index_tests;
 mod table;
 mod texture;
+mod uploads;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Vec3};
 pub(crate) use gpu::{GpuInstance, GpuMaterial, GpuScene};
 pub(crate) use index::SceneIndex;
 pub(crate) use table::TextureDefaults;
+use texture::BLOCK_SIDE;
 pub use texture::{Texture, TextureFormat, TextureLevel};
 use thiserror::Error;
+use uploads::{LevelShape, Part, PlannedWrite, UploadQueue, UploadShape};
 
 use crate::memory::MemoryError;
 
@@ -115,6 +118,8 @@ pub enum SceneError {
     Transform { object: usize },
     #[error("the scene's {buffer} buffer is larger than this GPU allows")]
     TooLarge { buffer: &'static str },
+    #[error("{pending} bytes are still waiting to upload, so {bytes} more don't fit in {limit}")]
+    UploadsFull { pending: u64, bytes: u64, limit: u64 },
     #[error(transparent)]
     Memory(#[from] MemoryError),
     #[error("uploading the scene failed: {0}")]

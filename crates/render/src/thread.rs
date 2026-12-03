@@ -18,7 +18,7 @@ use crate::{
     device::{AdapterSummary, DeviceGeneration, Gpu},
     frame::{
         Begin, Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output, Ready,
-        SurfaceReply, SurfaceRequestId, SurfaceSize, ToRender,
+        SurfaceReply, SurfaceRequestId, SurfaceSize, ToRender, UploadProgress,
     },
     in_flight::{InFlight, SlotError},
     off_screen::OffScreen,
@@ -237,6 +237,7 @@ impl Target {
 
 struct Rendered {
     scene: Option<Result<(), SceneError>>,
+    uploads: UploadProgress,
     overlay: Option<OverlayError>,
     gpu: GpuFrame,
     capture: Option<CaptureResult>,
@@ -556,10 +557,10 @@ impl<O: Overlay> RenderLoop<O> {
             Ok(target) => target,
             Err(reason) => {
                 let overlay = self.overlay.record(&frame.overlay).err();
-                let scene = if reason == NotReady::DeviceLost {
-                    None
+                let (scene, uploads) = if reason == NotReady::DeviceLost {
+                    (None, UploadProgress::default())
                 } else {
-                    scene_update.map(|update| active.renderer.update_scene(&active.gpu, update))
+                    active.renderer.update_scene(&active.gpu, frame.frame, scene_update)
                 };
                 let capture = frame.capture.as_ref().map(|request| CaptureResult {
                     id: request.id,
@@ -569,7 +570,7 @@ impl<O: Overlay> RenderLoop<O> {
                         CaptureError::FrameNotDrawn(reason)
                     }),
                 });
-                let rendered = Rendered { scene, overlay, gpu: active.no_gpu(), capture };
+                let rendered = Rendered { scene, uploads, overlay, gpu: active.no_gpu(), capture };
                 let window = window_outcome(window_error, false);
                 return self.finish(frame.frame, FrameOutcome::NotShown(reason), rendered, window);
             }
@@ -582,8 +583,8 @@ impl<O: Overlay> RenderLoop<O> {
         });
         let (rendered, window_image) = {
             profiler::scope!("RenderLoop", rendering);
-            let scene =
-                scene_update.map(|update| active.renderer.update_scene(&active.gpu, update));
+            let (scene, uploads) =
+                active.renderer.update_scene(&active.gpu, frame.frame, scene_update);
             let texture = target.texture();
             render_frame(
                 active,
@@ -591,6 +592,7 @@ impl<O: Overlay> RenderLoop<O> {
                 &mut self.profiler_window,
                 &frame,
                 scene,
+                uploads,
                 texture,
                 window_frame.as_ref(),
                 window_image,
@@ -638,6 +640,7 @@ impl<O: Overlay> RenderLoop<O> {
             outcome: FrameOutcome::NotShown(NotReady::DeviceLost),
             present_mode: None,
             scene: None,
+            uploads: UploadProgress::default(),
             overlay,
             draw_error: None,
             profiler_window: window_outcome(window_error, false),
@@ -686,6 +689,7 @@ impl<O: Overlay> RenderLoop<O> {
             outcome,
             present_mode,
             scene: rendered.scene,
+            uploads: rendered.uploads,
             overlay: rendered.overlay,
             draw_error,
             profiler_window: window,
@@ -983,6 +987,7 @@ fn render_frame<O: Overlay>(
     profiler_window: &mut ProfilerWindow<O>,
     frame: &Frame<O>,
     scene: Option<Result<(), SceneError>>,
+    uploads: UploadProgress,
     texture: &wgpu::Texture,
     window_frame: Option<&ProfilerWindowFrame<O::Frame>>,
     window_image: Option<Image>,
@@ -1053,7 +1058,7 @@ fn render_frame<O: Overlay>(
     {
         window_error.get_or_insert(error);
     }
-    (Rendered { scene, overlay, gpu, capture }, window_image)
+    (Rendered { scene, uploads, overlay, gpu, capture }, window_image)
 }
 
 #[expect(clippy::too_many_arguments)]

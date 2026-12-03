@@ -139,12 +139,19 @@ pub enum FrameOutcome {
     NotShown(NotReady),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UploadProgress {
+    pub pending_bytes: u64,
+    pub uploaded_through: Option<FrameId>,
+}
+
 #[derive(Debug)]
 pub struct FrameDone {
     pub frame: FrameId,
     pub outcome: FrameOutcome,
     pub present_mode: Option<wgpu::PresentMode>,
     pub scene: Option<Result<(), SceneError>>,
+    pub uploads: UploadProgress,
     pub overlay: Option<OverlayError>,
     pub draw_error: Option<String>,
     pub profiler_window: ProfilerWindowOutcome,

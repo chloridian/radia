@@ -1,19 +1,26 @@
-use std::{mem, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    mem,
+};
 
 use bytemuck::{Pod, Zeroable};
+use tracing::warn;
 
 use super::{
-    Material, SceneChanges, SceneError, SceneIndex, SceneObject, Texture, TextureDefaults,
+    BLOCK_SIDE, LevelShape, Material, Mesh, Part, PlannedWrite, SceneChanges, SceneError,
+    SceneIndex, SceneObject, Texture, TextureDefaults, TextureId, UploadQueue, UploadShape,
 };
 use crate::{
     device::{ErrorScope, Gpu},
+    frame::{FrameId, UploadProgress},
     memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, Reservation, Submissions},
     pass::PassEncoder,
     pipelines::{DrawPipelines, Layouts},
 };
 
-const UPLOAD_CHUNK: u64 = 16 * MIB;
-const UPLOAD_WAIT: Duration = Duration::from_secs(1);
+const UPLOAD_BYTES_PER_FRAME: u64 = 64 * MIB;
+const MAX_PENDING_UPLOAD_BYTES: u64 = 256 * MIB;
+const MIN_OBJECT_CAPACITY: usize = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -54,15 +61,18 @@ pub(crate) struct GpuMaterial {
 }
 
 impl GpuMaterial {
-    fn from_material(material: &Material, index: &SceneIndex) -> Self {
+    fn from_material(
+        material: &Material,
+        mut texture_slot: impl FnMut(Option<TextureId>) -> u32,
+    ) -> Self {
         Self {
             base_color: material.base_color.to_array(),
             metallic: material.metallic,
             roughness: material.roughness,
             normal_scale: material.normal_scale,
-            base_color_texture: index.texture_slot(material.base_color_texture),
-            normal_texture: index.texture_slot(material.normal_texture),
-            roughness_metallic_texture: index.texture_slot(material.roughness_metallic_texture),
+            base_color_texture: texture_slot(material.base_color_texture),
+            normal_texture: texture_slot(material.normal_texture),
+            roughness_metallic_texture: texture_slot(material.roughness_metallic_texture),
             reserved: [0; 3],
         }
     }
@@ -73,19 +83,23 @@ struct GpuMesh {
     attributes: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
+    resident: bool,
     reservation: Reservation,
 }
 
 struct GpuTexture {
     slot: u32,
     view: wgpu::TextureView,
-    _texture: wgpu::Texture,
+    texture: wgpu::Texture,
+    resident: bool,
     reservation: Reservation,
 }
 
 struct ObjectBuffers {
-    _instances: wgpu::Buffer,
-    _materials: wgpu::Buffer,
+    instances: wgpu::Buffer,
+    materials: wgpu::Buffer,
+    instance_capacity: usize,
+    material_capacity: usize,
     bind_group: wgpu::BindGroup,
     reservation: Reservation,
 }
@@ -94,6 +108,21 @@ struct Draw {
     mesh: usize,
     instance: u32,
     ground: bool,
+}
+
+struct PendingMesh {
+    mesh: Mesh,
+    frame: FrameId,
+}
+
+struct PendingTexture {
+    texture: Texture,
+    frame: FrameId,
+}
+
+enum UploadTarget {
+    Mesh(usize),
+    Texture(usize),
 }
 
 struct StagedReservations {
@@ -153,25 +182,40 @@ struct StagedResources {
     buffers: Option<StagedObjectBuffers>,
 }
 
+struct StagedObjectGrowth {
+    instance_capacity: usize,
+    material_capacity: usize,
+    instance_size: u64,
+    material_size: u64,
+}
+
 struct StagedObjectData {
-    materials: Vec<GpuMaterial>,
+    materials: Vec<Material>,
     instances: Vec<GpuInstance>,
     normal: Vec<Draw>,
     mirrored: Vec<Draw>,
-    instance_size: u64,
-    material_size: u64,
+    growth: Option<StagedObjectGrowth>,
 }
 
 pub(crate) struct GpuScene {
     index: SceneIndex,
     meshes: Vec<GpuMesh>,
     textures: Vec<GpuTexture>,
-    materials: Vec<GpuMaterial>,
+    materials: Vec<Material>,
     instances: Vec<GpuInstance>,
+    written_instances: usize,
     normal: Vec<Draw>,
     mirrored: Vec<Draw>,
     buffers: ObjectBuffers,
+    grown: Option<ObjectBuffers>,
+    objects_dirty: bool,
     textures_group: wgpu::BindGroup,
+    uploads: UploadQueue,
+    pending_meshes: HashMap<usize, PendingMesh>,
+    pending_textures: HashMap<usize, PendingTexture>,
+    updates: VecDeque<(FrameId, usize)>,
+    uploaded_through: Option<FrameId>,
+    logged_missing_slice: bool,
 }
 
 impl GpuScene {
@@ -218,15 +262,26 @@ impl GpuScene {
             textures: Vec::new(),
             materials: Vec::new(),
             instances: Vec::new(),
+            written_instances: 0,
             normal: Vec::new(),
             mirrored: Vec::new(),
             buffers: ObjectBuffers {
-                _instances: instances,
-                _materials: materials,
+                instances,
+                materials,
+                instance_capacity: 1,
+                material_capacity: 1,
                 bind_group,
                 reservation,
             },
+            grown: None,
+            objects_dirty: false,
             textures_group,
+            uploads: UploadQueue::default(),
+            pending_meshes: HashMap::new(),
+            pending_textures: HashMap::new(),
+            updates: VecDeque::new(),
+            uploaded_through: None,
+            logged_missing_slice: false,
         })
     }
 
@@ -234,13 +289,29 @@ impl GpuScene {
         &mut self,
         gpu: &Gpu,
         memory: &mut GpuMemory,
-        submissions: &mut Submissions,
+        last_submitted: GpuSerial,
         layouts: &Layouts,
         defaults: &TextureDefaults,
+        frame: FrameId,
         changes: SceneChanges,
     ) -> Result<(), SceneError> {
         let limits = gpu.device.limits();
         self.index.check(&changes, &limits)?;
+
+        let incoming_bytes = incoming_upload_bytes(&changes, limits.max_texture_dimension_2d)?;
+        let pending = self.uploads.pending_bytes();
+        if incoming_bytes > 0
+            && !self.uploads.is_empty()
+            && pending
+                .checked_add(incoming_bytes)
+                .is_none_or(|total| total > MAX_PENDING_UPLOAD_BYTES)
+        {
+            return Err(SceneError::UploadsFull {
+                pending,
+                bytes: incoming_bytes,
+                limit: MAX_PENDING_UPLOAD_BYTES,
+            });
+        }
 
         let mut next_index = self.index.clone();
         let committed = next_index.commit(&changes);
@@ -249,12 +320,11 @@ impl GpuScene {
             None
         } else {
             let mut materials = self.materials.clone();
-            for (position, material) in &committed.materials {
-                let gpu_material = GpuMaterial::from_material(material, &next_index);
-                if let Some(slot) = materials.get_mut(*position as usize) {
-                    *slot = gpu_material;
+            for &(position, material) in &committed.materials {
+                if let Some(slot) = materials.get_mut(position as usize) {
+                    *slot = material;
                 } else {
-                    materials.push(gpu_material);
+                    materials.push(material);
                 }
             }
             let base_instance = self.instances.len();
@@ -275,86 +345,232 @@ impl GpuScene {
                     normal.push(draw);
                 }
             }
-            let instance_size =
-                (instances.len().max(1) as u64).saturating_mul(size_of::<GpuInstance>() as u64);
-            let material_size =
-                (materials.len().max(1) as u64).saturating_mul(size_of::<GpuMaterial>() as u64);
-            Some(StagedObjectData {
-                materials,
-                instances,
-                normal,
-                mirrored,
-                instance_size,
-                material_size,
-            })
+            let active = self.grown.as_ref().unwrap_or(&self.buffers);
+            let growth = if instances.len() > active.instance_capacity
+                || materials.len() > active.material_capacity
+            {
+                let instance_capacity = grown_capacity(
+                    instances.len().max(active.instance_capacity),
+                    limits.max_storage_buffer_binding_size,
+                    size_of::<GpuInstance>(),
+                );
+                let material_capacity = grown_capacity(
+                    materials.len().max(active.material_capacity),
+                    limits.max_storage_buffer_binding_size,
+                    size_of::<GpuMaterial>(),
+                );
+                let instance_size =
+                    (instance_capacity as u64).saturating_mul(size_of::<GpuInstance>() as u64);
+                let material_size =
+                    (material_capacity as u64).saturating_mul(size_of::<GpuMaterial>() as u64);
+                Some(StagedObjectGrowth {
+                    instance_capacity,
+                    material_capacity,
+                    instance_size,
+                    material_size,
+                })
+            } else {
+                None
+            };
+            Some(StagedObjectData { materials, instances, normal, mirrored, growth })
         };
 
-        let reservations = reserve_changes(
-            memory,
-            &changes,
-            object_data.as_ref(),
-            limits.max_texture_dimension_2d,
-        )?;
+        let growth = object_data.as_ref().and_then(|data| data.growth.as_ref());
+        let reservations =
+            reserve_changes(memory, &changes, growth, limits.max_texture_dimension_2d)?;
 
-        let resources =
-            match create_resources(gpu, layouts, &changes, &next_index, object_data.as_ref()) {
-                Ok(resources) => resources,
-                Err(error) => {
-                    reservations.release_after(memory, submissions.last_submitted());
-                    return Err(error);
-                }
-            };
-
-        if let Err(error) =
-            upload_resources(gpu, memory, submissions, &changes, &resources, object_data.as_ref())
-        {
-            reservations.release_after(memory, submissions.last_submitted());
-            return Err(error);
-        }
+        let resources = match create_resources(gpu, layouts, &changes, &next_index, growth) {
+            Ok(resources) => resources,
+            Err(error) => {
+                reservations.release_after(memory, last_submitted);
+                return Err(error);
+            }
+        };
 
         self.index = next_index;
+        let mesh_base = self.meshes.len();
         for (mesh, reservation) in resources.meshes.into_iter().zip(reservations.meshes) {
             self.meshes.push(GpuMesh {
                 positions: mesh.positions,
                 attributes: mesh.attributes,
                 indices: mesh.indices,
                 index_count: mesh.index_count,
+                resident: false,
                 reservation,
             });
         }
+        let texture_base = self.textures.len();
         let textures_added = !resources.textures.is_empty();
         for (texture, reservation) in resources.textures.into_iter().zip(reservations.textures) {
             self.textures.push(GpuTexture {
                 slot: texture.slot,
                 view: texture.view,
-                _texture: texture.texture,
+                texture: texture.texture,
+                resident: false,
                 reservation,
             });
         }
-        if let (Some(data), Some(buffers), Some(reservation)) =
-            (object_data, resources.buffers, reservations.buffers)
-        {
+        if let Some(data) = object_data {
             self.materials = data.materials;
             self.instances = data.instances;
             self.normal.extend(data.normal);
             self.mirrored.extend(data.mirrored);
-            let old = mem::replace(
-                &mut self.buffers,
-                ObjectBuffers {
-                    _instances: buffers.instances,
-                    _materials: buffers.materials,
+            self.objects_dirty = true;
+            if let (Some(growth), Some(buffers), Some(reservation)) =
+                (data.growth, resources.buffers, reservations.buffers)
+                && let Some(old_grown) = self.grown.replace(ObjectBuffers {
+                    instances: buffers.instances,
+                    materials: buffers.materials,
+                    instance_capacity: growth.instance_capacity,
+                    material_capacity: growth.material_capacity,
                     bind_group: buffers.bind_group,
                     reservation,
-                },
-            );
-            memory.release_after(old.reservation, submissions.last_submitted());
+                })
+            {
+                memory.release_after(old_grown.reservation, last_submitted);
+            }
         }
         if textures_added {
             let views: Vec<(u32, &wgpu::TextureView)> =
                 self.textures.iter().map(|texture| (texture.slot, &texture.view)).collect();
             self.textures_group = defaults.bind_group(&gpu.device, &layouts.textures, &views);
         }
+
+        let pending_items = changes.meshes.len().saturating_add(changes.textures.len());
+        self.updates.push_back((frame, pending_items));
+        for (offset, (_, mesh)) in changes.meshes.into_iter().enumerate() {
+            let position = mesh_base.saturating_add(offset);
+            let shape = mesh_shape(&mesh);
+            self.pending_meshes.insert(position, PendingMesh { mesh, frame });
+            self.uploads.push(mesh_key(position), shape);
+        }
+        for (offset, (_, texture)) in changes.textures.into_iter().enumerate() {
+            let position = texture_base.saturating_add(offset);
+            let shape = texture_shape(&texture);
+            self.pending_textures.insert(position, PendingTexture { texture, frame });
+            self.uploads.push(texture_key(position), shape);
+        }
         Ok(())
+    }
+
+    pub(crate) fn upload(
+        &mut self,
+        gpu: &Gpu,
+        memory: &mut GpuMemory,
+        submissions: &mut Submissions,
+    ) -> UploadProgress {
+        profiler::scope!("Scene.Upload");
+        gpu.poll_now();
+        memory.completed(submissions.completed());
+
+        let mut object_write = None;
+        if self.objects_dirty {
+            let gpu_materials: Vec<GpuMaterial> = self
+                .materials
+                .iter()
+                .map(|material| {
+                    GpuMaterial::from_material(material, |id| self.resident_texture_slot(id))
+                })
+                .collect();
+            let instance_bytes = bytemuck::cast_slice::<_, u8>(&self.instances).len() as u64;
+            let material_bytes = bytemuck::cast_slice::<_, u8>(&gpu_materials).len() as u64;
+            let total_bytes = instance_bytes.saturating_add(material_bytes);
+            if total_bytes == 0 {
+                self.written_instances = 0;
+                self.objects_dirty = false;
+            } else {
+                if memory.available(MemoryCategory::SceneUploads) < total_bytes {
+                    return self.progress();
+                }
+                let Ok(staging) =
+                    memory.reserve("scene objects", MemoryCategory::SceneUploads, total_bytes)
+                else {
+                    return self.progress();
+                };
+                object_write = Some((gpu_materials, staging, total_bytes));
+            }
+        }
+
+        let object_bytes = object_write.as_ref().map_or(0, |(_, _, bytes)| *bytes);
+        let budget = UPLOAD_BYTES_PER_FRAME
+            .saturating_sub(object_bytes)
+            .min(memory.available(MemoryCategory::SceneUploads));
+        let before = self.uploads.pending_bytes();
+        let (writes, finished) = self.uploads.plan(budget);
+        let planned_bytes = before.saturating_sub(self.uploads.pending_bytes());
+        let data_staging = if planned_bytes > 0 {
+            match memory.reserve("scene upload", MemoryCategory::SceneUploads, planned_bytes) {
+                Ok(staging) => Some(staging),
+                Err(_) => {
+                    if let Some((_, staging, _)) = object_write {
+                        memory.release_unused(staging);
+                    }
+                    return self.progress();
+                }
+            }
+        } else {
+            None
+        };
+
+        let wrote_objects = object_write.is_some();
+        if wrote_objects || !writes.is_empty() {
+            let scope = ErrorScope::push(&gpu.device);
+            if let Some((gpu_materials, _, _)) = &object_write {
+                let target = self.grown.as_ref().unwrap_or(&self.buffers);
+                if !self.instances.is_empty() {
+                    gpu.queue.write_buffer(
+                        &target.instances,
+                        0,
+                        bytemuck::cast_slice(&self.instances),
+                    );
+                }
+                if !gpu_materials.is_empty() {
+                    gpu.queue.write_buffer(
+                        &target.materials,
+                        0,
+                        bytemuck::cast_slice(gpu_materials),
+                    );
+                }
+            }
+            for write in &writes {
+                self.write_part(gpu, write);
+            }
+            let (serial, _) = submissions.submit(&gpu.queue, []);
+            if let Some((_, staging, _)) = object_write {
+                memory.release_after(staging, serial);
+            }
+            if let Some(staging) = data_staging {
+                memory.release_after(staging, serial);
+            }
+            let scope_error = scope.pop();
+            if gpu.lost.is_lost() {
+                return self.progress();
+            }
+            if let Some(error) = scope_error {
+                warn!(%error, "failed to upload scene data");
+                return self.progress();
+            }
+            if wrote_objects {
+                if let Some(grown) = self.grown.take() {
+                    let old = mem::replace(&mut self.buffers, grown);
+                    memory.release_after(old.reservation, serial);
+                }
+                self.written_instances = self.instances.len();
+                self.objects_dirty = false;
+            }
+        }
+
+        for key in finished {
+            self.finish_item(key);
+        }
+
+        if !self.objects_dirty {
+            while let Some(&(frame, 0)) = self.updates.front() {
+                self.updates.pop_front();
+                self.uploaded_through = Some(frame);
+            }
+        }
+        self.progress()
     }
 
     pub(crate) fn release(self, memory: &mut GpuMemory, after: GpuSerial) {
@@ -365,6 +581,9 @@ impl GpuScene {
             memory.release_after(texture.reservation, after);
         }
         memory.release_after(self.buffers.reservation, after);
+        if let Some(grown) = self.grown {
+            memory.release_after(grown.reservation, after);
+        }
     }
 
     pub(crate) fn draw(
@@ -379,8 +598,10 @@ impl GpuScene {
         let mut bound_mesh = None;
         for (pipeline, draws) in groups {
             pass.set_pipeline(pipeline);
-            for draw in draws.iter().filter(|draw| show_ground || !draw.ground) {
-                let Some(mesh) = self.meshes.get(draw.mesh) else {
+            for draw in draws.iter().filter(|draw| {
+                (show_ground || !draw.ground) && (draw.instance as usize) < self.written_instances
+            }) {
+                let Some(mesh) = self.meshes.get(draw.mesh).filter(|mesh| mesh.resident) else {
                     continue;
                 };
                 if bound_mesh != Some(draw.mesh) {
@@ -393,12 +614,191 @@ impl GpuScene {
             }
         }
     }
+
+    fn progress(&self) -> UploadProgress {
+        UploadProgress {
+            pending_bytes: self.uploads.pending_bytes(),
+            uploaded_through: self.uploaded_through,
+        }
+    }
+
+    fn resident_texture_slot(&self, texture: Option<TextureId>) -> u32 {
+        let slot = self.index.texture_slot(texture);
+        let Some(index) = slot.checked_sub(1) else {
+            return 0;
+        };
+        if self.textures.get(index as usize).is_some_and(|entry| entry.resident) { slot } else { 0 }
+    }
+
+    fn write_part(&mut self, gpu: &Gpu, write: &PlannedWrite) {
+        match (decode_key(write.item), &write.part) {
+            (UploadTarget::Mesh(position), Part::Buffer { buffer, range }) => {
+                let slice =
+                    self.meshes.get(position).zip(self.pending_meshes.get(&position)).and_then(
+                        |(gpu_mesh, pending)| {
+                            let (target, bytes) = match buffer {
+                                0 => (
+                                    &gpu_mesh.positions,
+                                    bytemuck::cast_slice::<_, u8>(&pending.mesh.positions),
+                                ),
+                                1 => (
+                                    &gpu_mesh.attributes,
+                                    bytemuck::cast_slice::<_, u8>(&pending.mesh.attributes),
+                                ),
+                                2 => (
+                                    &gpu_mesh.indices,
+                                    bytemuck::cast_slice::<_, u8>(&pending.mesh.indices),
+                                ),
+                                _ => return None,
+                            };
+                            let start = usize::try_from(range.start).ok()?;
+                            let end = usize::try_from(range.end).ok()?;
+                            Some((target, bytes.get(start..end)?))
+                        },
+                    );
+                if let Some((target, data)) = slice {
+                    gpu.queue.write_buffer(target, range.start, data);
+                } else {
+                    self.warn_missing_slice();
+                }
+            }
+            (UploadTarget::Texture(position), Part::TextureRows { level, rows }) => {
+                let slice =
+                    self.textures.get(position).zip(self.pending_textures.get(&position)).and_then(
+                        |(gpu_texture, pending)| {
+                            let mip = pending.texture.levels.get(*level)?;
+                            let row_bytes = usize::try_from(mip.bytes_per_row()).ok()?;
+                            let start = usize::try_from(rows.start).ok()?.checked_mul(row_bytes)?;
+                            let end = usize::try_from(rows.end).ok()?.checked_mul(row_bytes)?;
+                            let data = mip.blocks.get(start..end)?;
+                            let mip_level = u32::try_from(*level).ok()?;
+                            let row_count = rows.end.saturating_sub(rows.start);
+                            Some((&gpu_texture.texture, mip_level, mip, row_count, data))
+                        },
+                    );
+                if let Some((target, mip_level, mip, row_count, data)) = slice {
+                    gpu.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: target,
+                            mip_level,
+                            origin: wgpu::Origin3d {
+                                x: 0,
+                                y: rows.start.saturating_mul(BLOCK_SIDE),
+                                z: 0,
+                            },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        data,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(mip.bytes_per_row()),
+                            rows_per_image: None,
+                        },
+                        mip.row_extent(row_count),
+                    );
+                } else {
+                    self.warn_missing_slice();
+                }
+            }
+            _ => self.warn_missing_slice(),
+        }
+    }
+
+    fn finish_item(&mut self, key: usize) {
+        let frame = match decode_key(key) {
+            UploadTarget::Mesh(position) => {
+                if let Some(mesh) = self.meshes.get_mut(position) {
+                    mesh.resident = true;
+                }
+                self.pending_meshes.remove(&position).map(|pending| pending.frame)
+            }
+            UploadTarget::Texture(position) => {
+                if let Some(texture) = self.textures.get_mut(position) {
+                    texture.resident = true;
+                }
+                self.objects_dirty = true;
+                self.pending_textures.remove(&position).map(|pending| pending.frame)
+            }
+        };
+        if let Some(frame) = frame
+            && let Some((_, remaining)) =
+                self.updates.iter_mut().find(|(update_frame, _)| *update_frame == frame)
+        {
+            *remaining = remaining.saturating_sub(1);
+        }
+    }
+
+    fn warn_missing_slice(&mut self) {
+        if !self.logged_missing_slice {
+            self.logged_missing_slice = true;
+            warn!("skipped a scene upload write with an out-of-range slice");
+        }
+    }
+}
+
+fn mesh_key(position: usize) -> usize {
+    position.saturating_mul(2)
+}
+
+fn texture_key(position: usize) -> usize {
+    position.saturating_mul(2).saturating_add(1)
+}
+
+fn decode_key(key: usize) -> UploadTarget {
+    if key.is_multiple_of(2) { UploadTarget::Mesh(key / 2) } else { UploadTarget::Texture(key / 2) }
+}
+
+fn mesh_shape(mesh: &Mesh) -> UploadShape {
+    UploadShape::Buffers([
+        bytemuck::cast_slice::<_, u8>(&mesh.positions).len() as u64,
+        bytemuck::cast_slice::<_, u8>(&mesh.attributes).len() as u64,
+        bytemuck::cast_slice::<_, u8>(&mesh.indices).len() as u64,
+    ])
+}
+
+fn texture_shape(texture: &Texture) -> UploadShape {
+    UploadShape::Texture(
+        texture
+            .levels
+            .iter()
+            .map(|level| LevelShape {
+                bytes_per_row: u64::from(level.bytes_per_row()),
+                rows: level.block_rows(),
+            })
+            .collect(),
+    )
+}
+
+fn incoming_upload_bytes(
+    changes: &SceneChanges,
+    max_texture_dimension: u32,
+) -> Result<u64, SceneError> {
+    let mut total = 0u64;
+    for (_, mesh) in &changes.meshes {
+        let positions = bytemuck::cast_slice::<_, u8>(&mesh.positions).len() as u64;
+        let attributes = bytemuck::cast_slice::<_, u8>(&mesh.attributes).len() as u64;
+        let indices = bytemuck::cast_slice::<_, u8>(&mesh.indices).len() as u64;
+        total = total.saturating_add(positions).saturating_add(attributes).saturating_add(indices);
+    }
+    for (id, texture) in &changes.textures {
+        let Some(bytes) = texture.checked_bytes(max_texture_dimension) else {
+            return Err(SceneError::Texture { texture: id.0 });
+        };
+        total = total.saturating_add(bytes);
+    }
+    Ok(total)
+}
+
+fn grown_capacity(needed: usize, max_binding_bytes: u64, stride: usize) -> usize {
+    let grown = needed.checked_next_power_of_two().unwrap_or(needed).max(MIN_OBJECT_CAPACITY);
+    let max_elements = usize::try_from(max_binding_bytes / stride as u64).unwrap_or(usize::MAX);
+    grown.min(max_elements.max(needed))
 }
 
 fn reserve_changes(
     memory: &mut GpuMemory,
     changes: &SceneChanges,
-    object_data: Option<&StagedObjectData>,
+    growth: Option<&StagedObjectGrowth>,
     max_texture_dimension: u32,
 ) -> Result<StagedReservations, SceneError> {
     let mut staged = StagedReservations {
@@ -432,8 +832,8 @@ fn reserve_changes(
             }
         }
     }
-    if let Some(data) = object_data {
-        let total = data.instance_size.saturating_add(data.material_size);
+    if let Some(growth) = growth {
+        let total = growth.instance_size.saturating_add(growth.material_size);
         match memory.reserve("scene", MemoryCategory::Scene, total) {
             Ok(reservation) => staged.buffers = Some(reservation),
             Err(error) => {
@@ -450,7 +850,7 @@ fn create_resources(
     layouts: &Layouts,
     changes: &SceneChanges,
     next_index: &SceneIndex,
-    object_data: Option<&StagedObjectData>,
+    growth: Option<&StagedObjectGrowth>,
 ) -> Result<StagedResources, SceneError> {
     let scope = ErrorScope::push(&gpu.device);
     let mut meshes = Vec::with_capacity(changes.meshes.len());
@@ -501,17 +901,17 @@ fn create_resources(
         let slot = next_index.texture_slot(Some(*id));
         textures.push(StagedTexture { slot, texture: gpu_texture, view });
     }
-    let buffers = object_data.map(|data| {
+    let buffers = growth.map(|growth| {
         let instances = create_buffer(
             &gpu.device,
             "scene instances",
-            data.instance_size,
+            growth.instance_size,
             wgpu::BufferUsages::STORAGE,
         );
         let materials = create_buffer(
             &gpu.device,
             "scene materials",
-            data.material_size,
+            growth.material_size,
             wgpu::BufferUsages::STORAGE,
         );
         let bind_group = create_scene_bind_group(&gpu.device, layouts, &instances, &materials);
@@ -525,59 +925,6 @@ fn create_resources(
         return Err(SceneError::Gpu(error.to_string()));
     }
     Ok(StagedResources { meshes, textures, buffers })
-}
-
-fn upload_resources(
-    gpu: &Gpu,
-    memory: &mut GpuMemory,
-    submissions: &mut Submissions,
-    changes: &SceneChanges,
-    resources: &StagedResources,
-    object_data: Option<&StagedObjectData>,
-) -> Result<(), SceneError> {
-    for (staged, (_, mesh)) in resources.meshes.iter().zip(&changes.meshes) {
-        upload_buffer(
-            gpu,
-            memory,
-            submissions,
-            &staged.positions,
-            bytemuck::cast_slice(&mesh.positions),
-        )?;
-        upload_buffer(
-            gpu,
-            memory,
-            submissions,
-            &staged.attributes,
-            bytemuck::cast_slice(&mesh.attributes),
-        )?;
-        upload_buffer(
-            gpu,
-            memory,
-            submissions,
-            &staged.indices,
-            bytemuck::cast_slice(&mesh.indices),
-        )?;
-    }
-    for (staged, (_, texture)) in resources.textures.iter().zip(&changes.textures) {
-        upload_texture(gpu, memory, submissions, &staged.texture, texture)?;
-    }
-    if let (Some(buffers), Some(data)) = (&resources.buffers, object_data) {
-        upload_buffer(
-            gpu,
-            memory,
-            submissions,
-            &buffers.instances,
-            bytemuck::cast_slice(&data.instances),
-        )?;
-        upload_buffer(
-            gpu,
-            memory,
-            submissions,
-            &buffers.materials,
-            bytemuck::cast_slice(&data.materials),
-        )?;
-    }
-    Ok(())
 }
 
 fn create_buffer(
@@ -608,88 +955,4 @@ fn create_scene_bind_group(
             wgpu::BindGroupEntry { binding: 1, resource: materials.as_entire_binding() },
         ],
     })
-}
-
-fn upload_buffer(
-    gpu: &Gpu,
-    memory: &mut GpuMemory,
-    submissions: &mut Submissions,
-    target: &wgpu::Buffer,
-    bytes: &[u8],
-) -> Result<(), SceneError> {
-    let mut offset = 0u64;
-    for chunk in bytes.chunks(UPLOAD_CHUNK as usize) {
-        let size = chunk.len() as u64;
-        upload_staged(gpu, memory, submissions, size, |queue| {
-            queue.write_buffer(target, offset, chunk);
-        })?;
-        offset += size;
-    }
-    Ok(())
-}
-
-fn upload_texture(
-    gpu: &Gpu,
-    memory: &mut GpuMemory,
-    submissions: &mut Submissions,
-    target: &wgpu::Texture,
-    texture: &Texture,
-) -> Result<(), SceneError> {
-    for (mip_level, level) in texture.levels.iter().enumerate() {
-        let mip_level = u32::try_from(mip_level).unwrap_or(u32::MAX);
-        upload_staged(gpu, memory, submissions, level.blocks.len() as u64, |queue| {
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: target,
-                    mip_level,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &level.blocks,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(level.bytes_per_row()),
-                    rows_per_image: None,
-                },
-                level.physical_size(),
-            );
-        })?;
-    }
-    Ok(())
-}
-
-fn upload_staged(
-    gpu: &Gpu,
-    memory: &mut GpuMemory,
-    submissions: &mut Submissions,
-    bytes: u64,
-    write: impl FnOnce(&wgpu::Queue),
-) -> Result<(), SceneError> {
-    memory.completed(submissions.completed());
-    let staging = match memory.reserve("scene upload", MemoryCategory::SceneUploads, bytes) {
-        Ok(staging) => staging,
-        Err(_) => {
-            let waited = gpu
-                .device
-                .poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(UPLOAD_WAIT) });
-            if gpu.lost.is_lost() {
-                return Err(SceneError::DeviceLost);
-            }
-            waited.map_err(|error| SceneError::Gpu(error.to_string()))?;
-            memory.completed(submissions.completed());
-            memory.reserve("scene upload", MemoryCategory::SceneUploads, bytes)?
-        }
-    };
-    let scope = ErrorScope::push(&gpu.device);
-    write(&gpu.queue);
-    let (serial, _) = submissions.submit(&gpu.queue, []);
-    memory.release_after(staging, serial);
-    let scope_error = scope.pop();
-    if gpu.lost.is_lost() {
-        return Err(SceneError::DeviceLost);
-    }
-    if let Some(error) = scope_error {
-        return Err(SceneError::Gpu(error.to_string()));
-    }
-    Ok(())
 }

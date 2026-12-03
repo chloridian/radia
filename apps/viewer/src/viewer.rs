@@ -59,6 +59,7 @@ enum Idle {
 enum SceneState {
     Pending,
     Loading(FrameId),
+    Uploading(FrameId),
     Loaded,
     Failed,
 }
@@ -376,7 +377,8 @@ impl Viewer {
                     if let Some(saved) = self.benchmark.fail("the GPU device was lost".to_owned()) {
                         self.restore_benchmark(saved);
                     }
-                    if matches!(self.scene_state, SceneState::Loading(_)) {
+                    if matches!(self.scene_state, SceneState::Loading(_) | SceneState::Uploading(_))
+                    {
                         error!("the GPU device was lost while loading the scene");
                         self.scene_state = SceneState::Failed;
                     }
@@ -578,9 +580,9 @@ impl Viewer {
         trace!(frame = done.frame.get(), outcome = ?done.outcome, "frame done");
         match done.scene {
             Some(Ok(())) => {
-                info!(frame = done.frame.get(), "scene loaded");
                 if self.scene_state == SceneState::Loading(done.frame) {
-                    self.scene_state = SceneState::Loaded;
+                    info!(frame = done.frame.get(), "scene accepted");
+                    self.scene_state = SceneState::Uploading(done.frame);
                 }
             }
             Some(Err(error)) => {
@@ -588,6 +590,12 @@ impl Viewer {
                 self.scene_state = SceneState::Failed;
             }
             None => {}
+        }
+        if let SceneState::Uploading(frame) = self.scene_state
+            && done.uploads.uploaded_through >= Some(frame)
+        {
+            info!(frame = done.frame.get(), "scene loaded");
+            self.scene_state = SceneState::Loaded;
         }
         self.ui.overlay_done(done.overlay);
         let device_lost = done.outcome == FrameOutcome::NotShown(NotReady::DeviceLost);
@@ -731,7 +739,10 @@ impl Viewer {
 
     fn needs_off_screen_frame(&self) -> bool {
         self.mcp.has_changes()
-            || self.scene_state == SceneState::Pending
+            || matches!(
+                self.scene_state,
+                SceneState::Pending | SceneState::Loading(_) | SceneState::Uploading(_)
+            )
             || self.needs_device_frame
             || self.captures.needs_frame()
     }
