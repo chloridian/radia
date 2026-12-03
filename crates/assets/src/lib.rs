@@ -13,6 +13,7 @@ mod test_dir;
 #[cfg(test)]
 mod test_gltf;
 mod texture;
+mod workers;
 
 pub use budget::{BudgetError, CpuBudget, Reservation};
 pub use cache::{
@@ -43,4 +44,8 @@ pub use texture::{
     TEXTURE_IMPORTER_VERSION, TexelFormat, TextureError, TextureKind, TexturePayloadError,
     compress, decode_png, peak_bytes, process_base_color, process_normal,
     process_roughness_metallic, read_header,
+};
+pub use workers::{
+    AssetWorkers, CloseOutcome, HANDOFF_CAPACITY, JOB_CAPACITY, Job, Loaded, SceneId, SubmitError,
+    Wake,
 };
