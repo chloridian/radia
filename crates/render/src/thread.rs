@@ -297,12 +297,16 @@ impl ActiveDevice {
         Ok((active, adapter))
     }
 
-    fn teardown(mut self) -> Option<SurfaceRequestId> {
+    fn discard_awaiting(&mut self) {
         if let Some(AwaitingFrame::Window { image, .. }) = self.awaiting.take()
             && let SurfaceState::Active(surface) = &mut self.surface
         {
             surface.discard(image);
         }
+    }
+
+    fn teardown(mut self) -> Option<SurfaceRequestId> {
+        self.discard_awaiting();
         let pending = match &self.surface {
             SurfaceState::Requested { request, .. } => Some(*request),
             SurfaceState::Active(_) => None,
@@ -399,11 +403,7 @@ impl ActiveDevice {
 
 impl Drop for ActiveDevice {
     fn drop(&mut self) {
-        if let Some(AwaitingFrame::Window { image, .. }) = self.awaiting.take()
-            && let SurfaceState::Active(surface) = &mut self.surface
-        {
-            surface.discard(image);
-        }
+        self.discard_awaiting();
     }
 }
 
@@ -832,6 +832,7 @@ impl<O: Overlay> RenderLoop<O> {
             return Ok(());
         };
         active.gpu.lost.set("simulated device loss".to_owned());
+        active.discard_awaiting();
         active.gpu.device.destroy();
         self.begin_recovery(Instant::now())
     }
