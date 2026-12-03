@@ -132,6 +132,7 @@ dependencies = [
  "blake3",
  "divan",
  "glam",
+ "png",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
