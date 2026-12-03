@@ -12,6 +12,11 @@ use tracing::{debug, error};
 use wgpu::wgt::WgpuHasDisplayHandle;
 
 const ERROR_LOG_INTERVAL_MS: u64 = 1_000;
+const BACKENDS: wgpu::Backends = wgpu::Backends::VULKAN.union(wgpu::Backends::METAL);
+const REQUIRED_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
+    .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING)
+    .union(wgpu::Features::TEXTURE_COMPRESSION_BC);
+pub(crate) const TEXTURE_SLOTS: u32 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeviceGeneration(u64);
@@ -44,7 +49,7 @@ pub struct Capabilities {
 
 impl Capabilities {
     fn features(self) -> wgpu::Features {
-        let mut features = wgpu::Features::empty();
+        let mut features = REQUIRED_FEATURES;
         features.set(wgpu::Features::POLYGON_MODE_LINE, self.wireframe);
         features.set(wgpu::Features::TIMESTAMP_QUERY, self.timestamps);
         features
@@ -53,10 +58,18 @@ impl Capabilities {
 
 #[derive(Debug, Error)]
 pub(crate) enum GpuError {
-    #[error("no supported GPU can draw to this window: {0}")]
-    NoAdapter(#[from] wgpu::RequestAdapterError),
+    #[error("no GPU supports what Radia needs: {0}")]
+    NoAdapter(String),
     #[error("the GPU device couldn't be created: {0}")]
     NoDevice(#[from] wgpu::RequestDeviceError),
+}
+
+struct Candidate {
+    name: String,
+    device_type: wgpu::DeviceType,
+    features: wgpu::Features,
+    texture_slots: u32,
+    draws_to_surface: bool,
 }
 
 pub(crate) struct ErrorScope {
@@ -145,12 +158,25 @@ impl Gpu {
         surface: &wgpu::Surface<'static>,
         generation: DeviceGeneration,
     ) -> Result<Self, GpuError> {
-        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: Some(surface),
-            apply_limit_buckets: false,
-        }))?;
+        let adapters = block_on(instance.enumerate_adapters(BACKENDS));
+        let candidates: Vec<Candidate> = adapters
+            .iter()
+            .map(|adapter| {
+                let info = adapter.get_info();
+                Candidate {
+                    name: info.name,
+                    device_type: info.device_type,
+                    features: adapter.features(),
+                    texture_slots: adapter.limits().max_binding_array_elements_per_shader_stage,
+                    draws_to_surface: adapter.is_surface_supported(surface),
+                }
+            })
+            .collect();
+        let index = choose(&candidates).map_err(GpuError::NoAdapter)?;
+        let adapter = adapters
+            .into_iter()
+            .nth(index)
+            .ok_or_else(|| GpuError::NoAdapter("no GPU found".to_owned()))?;
         let supported = adapter.features();
         let capabilities = Capabilities {
             wireframe: supported.contains(wgpu::Features::POLYGON_MODE_LINE),
@@ -159,7 +185,10 @@ impl Gpu {
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("radia"),
             required_features: capabilities.features(),
-            required_limits: wgpu::Limits::default(),
+            required_limits: wgpu::Limits {
+                max_binding_array_elements_per_shader_stage: TEXTURE_SLOTS,
+                ..wgpu::Limits::default()
+            },
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
@@ -198,6 +227,136 @@ impl Gpu {
 
 pub fn create_instance(display: Box<dyn WgpuHasDisplayHandle>) -> wgpu::Instance {
     let mut descriptor = wgpu::InstanceDescriptor::new_with_display_handle_from_env(display);
-    descriptor.backends &= wgpu::Backends::VULKAN | wgpu::Backends::METAL;
+    descriptor.backends &= BACKENDS;
     wgpu::Instance::new(descriptor)
+}
+
+fn choose(candidates: &[Candidate]) -> Result<usize, String> {
+    if candidates.is_empty() {
+        return Err("no GPU found".to_owned());
+    }
+    if let Some((index, _)) = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| rejection_reason(candidate).is_none())
+        .min_by_key(|(_, candidate)| device_rank(candidate.device_type))
+    {
+        return Ok(index);
+    }
+    let reasons: Vec<String> = candidates
+        .iter()
+        .filter_map(|candidate| {
+            rejection_reason(candidate).map(|reason| format!("{}: {reason}", candidate.name))
+        })
+        .collect();
+    Err(reasons.join("; "))
+}
+
+fn rejection_reason(candidate: &Candidate) -> Option<String> {
+    if !candidate.draws_to_surface {
+        return Some("can't draw to this window".to_owned());
+    }
+    let missing = REQUIRED_FEATURES.difference(candidate.features);
+    if !missing.is_empty() {
+        return Some(format!("missing {missing:?}"));
+    }
+    if candidate.texture_slots < TEXTURE_SLOTS {
+        return Some(format!("supports only {} textures in an array", candidate.texture_slots));
+    }
+    None
+}
+
+fn device_rank(device_type: wgpu::DeviceType) -> u8 {
+    match device_type {
+        wgpu::DeviceType::DiscreteGpu => 0,
+        wgpu::DeviceType::IntegratedGpu => 1,
+        wgpu::DeviceType::VirtualGpu => 2,
+        wgpu::DeviceType::Other => 3,
+        wgpu::DeviceType::Cpu => 4,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    enum Expected {
+        Index(usize),
+        ErrorExact(&'static str),
+        ErrorContains(&'static str, Option<&'static str>),
+    }
+
+    fn candidate(name: &str, device_type: wgpu::DeviceType) -> Candidate {
+        Candidate {
+            name: name.to_owned(),
+            device_type,
+            features: REQUIRED_FEATURES,
+            texture_slots: TEXTURE_SLOTS,
+            draws_to_surface: true,
+        }
+    }
+
+    #[test]
+    fn choose_picks_best_qualifying_adapter() {
+        let cases = [
+            (
+                vec![
+                    candidate("igpu", wgpu::DeviceType::IntegratedGpu),
+                    candidate("dgpu", wgpu::DeviceType::DiscreteGpu),
+                ],
+                Expected::Index(1),
+            ),
+            (
+                vec![
+                    Candidate {
+                        features: REQUIRED_FEATURES
+                            .difference(wgpu::Features::TEXTURE_COMPRESSION_BC),
+                        ..candidate("dgpu", wgpu::DeviceType::DiscreteGpu)
+                    },
+                    candidate("igpu", wgpu::DeviceType::IntegratedGpu),
+                ],
+                Expected::Index(1),
+            ),
+            (
+                vec![
+                    Candidate {
+                        draws_to_surface: false,
+                        ..candidate("dgpu", wgpu::DeviceType::DiscreteGpu)
+                    },
+                    candidate("cpu", wgpu::DeviceType::Cpu),
+                ],
+                Expected::Index(1),
+            ),
+            (
+                vec![Candidate {
+                    texture_slots: 1024,
+                    ..candidate("dgpu", wgpu::DeviceType::DiscreteGpu)
+                }],
+                Expected::ErrorContains("supports only 1024 textures in an array", None),
+            ),
+            (
+                vec![Candidate {
+                    features: REQUIRED_FEATURES.difference(wgpu::Features::TEXTURE_BINDING_ARRAY),
+                    ..candidate("dgpu", wgpu::DeviceType::DiscreteGpu)
+                }],
+                Expected::ErrorContains("TEXTURE_BINDING_ARRAY", Some("TEXTURE_COMPRESSION_BC")),
+            ),
+            (Vec::new(), Expected::ErrorExact("no GPU found")),
+        ];
+
+        for (candidates, expected) in cases {
+            let result = choose(&candidates);
+            match expected {
+                Expected::Index(index) => assert_eq!(result, Ok(index)),
+                Expected::ErrorExact(message) => assert_eq!(result, Err(message.to_owned())),
+                Expected::ErrorContains(present, absent) => {
+                    let error = result.unwrap_err();
+                    assert!(error.contains(present), "expected {present:?} in {error:?}");
+                    if let Some(absent) = absent {
+                        assert!(!error.contains(absent), "unexpected {absent:?} in {error:?}");
+                    }
+                }
+            }
+        }
+    }
 }

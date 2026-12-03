@@ -11,12 +11,16 @@ use thiserror::Error;
 pub(crate) const MIB: u64 = 1024 * 1024;
 pub(crate) const VRAM_TARGET: u64 = 4608 * MIB;
 const RENDER_TARGETS_LIMIT: u64 = 768 * MIB;
+const GEOMETRY_LIMIT: u64 = 512 * MIB;
+const TEXTURES_LIMIT: u64 = 1536 * MIB;
 const DEFAULT_CATEGORY_LIMIT: u64 = 64 * MIB;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MemoryCategory {
     RenderTargets,
     Scene,
+    Geometry,
+    Textures,
     CaptureReadback,
     SceneUploads,
     OtherUploads,
@@ -24,9 +28,11 @@ pub enum MemoryCategory {
 }
 
 impl MemoryCategory {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::RenderTargets,
         Self::Scene,
+        Self::Geometry,
+        Self::Textures,
         Self::CaptureReadback,
         Self::SceneUploads,
         Self::OtherUploads,
@@ -36,6 +42,8 @@ impl MemoryCategory {
     pub fn limit(self) -> u64 {
         match self {
             Self::RenderTargets => RENDER_TARGETS_LIMIT,
+            Self::Geometry => GEOMETRY_LIMIT,
+            Self::Textures => TEXTURES_LIMIT,
             Self::Scene
             | Self::CaptureReadback
             | Self::SceneUploads
@@ -48,10 +56,12 @@ impl MemoryCategory {
         match self {
             Self::RenderTargets => 0,
             Self::Scene => 1,
-            Self::CaptureReadback => 2,
-            Self::SceneUploads => 3,
-            Self::OtherUploads => 4,
-            Self::Overlay => 5,
+            Self::Geometry => 2,
+            Self::Textures => 3,
+            Self::CaptureReadback => 4,
+            Self::SceneUploads => 5,
+            Self::OtherUploads => 6,
+            Self::Overlay => 7,
         }
     }
 }

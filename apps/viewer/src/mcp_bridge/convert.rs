@@ -264,6 +264,8 @@ fn memory_category_name(category: MemoryCategory) -> &'static str {
     match category {
         MemoryCategory::RenderTargets => "render_targets",
         MemoryCategory::Scene => "scene",
+        MemoryCategory::Geometry => "geometry",
+        MemoryCategory::Textures => "textures",
         MemoryCategory::CaptureReadback => "capture_readback",
         MemoryCategory::SceneUploads => "scene_uploads",
         MemoryCategory::OtherUploads => "other_uploads",
