@@ -4,13 +4,28 @@
 
 `Renderer::encode` builds a new `Graph` every frame and records its passes inside the `ViewerLoop` debug group.
 
-| Pass | `GpuCategory` | Writes | Reads | What it does |
-| --- | --- | --- | --- | --- |
-| `DrawOpaqueObjects` | `Opaque` | `scene color` (`Rgba16Float`, or `R32Float` in the Brightness view), `depth` (`Depth32Float`) | | Reversed-Z GGX/Smith PBR or a debug view, with separate pipelines for normal and mirrored-scale faces |
-| `ToneMap` | `PostProcessing` | `display` (`Rgba8Unorm`) | `scene color` | AgX or Khronos PBR Neutral |
-| `FinalBlit` | `Others` | `window` (`Bgra8Unorm` or `Rgba8Unorm`) | `display` | Letterboxed copy, with the viewport clamped inside the target |
+| Pass                | `GpuCategory`    | Writes                                                                                        | Reads         | What it does                                                                                          |
+| ------------------- | ---------------- | --------------------------------------------------------------------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------- |
+| `DrawOpaqueObjects` | `Opaque`         | `scene color` (`Rgba16Float`, or `R32Float` in the Brightness view), `depth` (`Depth32Float`) |               | Reversed-Z GGX/Smith PBR or a debug view, with separate pipelines for normal and mirrored-scale faces |
+| `ToneMap`           | `PostProcessing` | `display` (`Rgba8Unorm`)                                                                      | `scene color` | AgX or Khronos PBR Neutral                                                                            |
+| `FinalBlit`         | `Others`         | `window` (`Bgra8Unorm` or `Rgba8Unorm`)                                                       | `display`     | Letterboxed copy, with the viewport clamped inside the target                                         |
 
 After the graph, `OverlayHost` records `DrawOverlay` (`Ui`) onto the window target. If the F12 profiler window has changed, `ProfilerWindow` records `DrawProfilerWindow` (`Ui`) in the same submission. The viewer redraws the profiler window at most every 33 ms (`REDRAW`).
+
+## Window surface
+
+`WindowSurface` in `surface.rs` owns the surface configuration on the render thread.
+
+| Setting   | Present mode                                                       | `desired_maximum_frame_latency`                                                       |
+| --------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| Vsync on  | `Fifo`                                                             | 2                                                                                     |
+| Vsync off | The first of `Immediate`, `Mailbox` or `Fifo` the surface supports | 2, or 3 for `Mailbox`, because Vulkan limits `Mailbox` to twice the refresh rate at 2 |
+
+- **An image dropped without presenting marks the surface as needing a reconfigure**, and no image is taken until a `configure` at a valid size succeeds. On Vulkan, `wgpu` doesn't return dropped images, so skipping this runs the window out of images.
+- `configure` doesn't return errors, so it runs inside an `ErrorScope`, followed by a device-loss check. An image is only requested after a configure that worked.
+- `Suboptimal` presents, then reconfigures. `Outdated` reconfigures on the next frame. `Lost` asks the main thread for a new surface, because only the main thread can create one.
+- Validation errors are checked for device loss first, because a lost device can report `Validation`. After three in a row, the surface is replaced once. Three more are fatal.
+- A zero-sized surface is never configured. On Windows, Radia can't tell when another window covers it, so it keeps drawing until it's hidden or minimized.
 
 ## Render graph and texture pool
 
@@ -26,15 +41,15 @@ After the graph, `OverlayHost` records `DrawOverlay` (`Ui`) onto the window targ
 
 `GpuMemory` reserves bytes before creating any `wgpu` resource. It releases them only after the last submission that used the resource finishes (`Submissions::completed()`).
 
-| `MemoryCategory` | Limit | Holds |
-| --- | --- | --- |
-| `RenderTargets` | 768 MiB | Pooled graph textures and the off-screen target |
-| `Scene` | 64 MiB | Vertex, index, object and material buffers |
-| `CaptureReadback` | 64 MiB | The one in-flight `MAP_READ` staging buffer |
-| `SceneUploads` | 64 MiB | Staging buffers for scene uploads |
-| `OtherUploads` | 64 MiB | Other staging uploads |
-| `Overlay` | 64 MiB | egui font and UI textures |
-| All categories | `min(OS budget, 4608 MiB)` | Total cap |
+| `MemoryCategory`  | Limit                      | Holds                                           |
+| ----------------- | -------------------------- | ----------------------------------------------- |
+| `RenderTargets`   | 768 MiB                    | Pooled graph textures and the off-screen target |
+| `Scene`           | 64 MiB                     | Vertex, index, object and material buffers      |
+| `CaptureReadback` | 64 MiB                     | The one in-flight `MAP_READ` staging buffer     |
+| `SceneUploads`    | 64 MiB                     | Staging buffers for scene uploads               |
+| `OtherUploads`    | 64 MiB                     | Other staging uploads                           |
+| `Overlay`         | 64 MiB                     | egui font and UI textures                       |
+| All categories    | `min(OS budget, 4608 MiB)` | Total cap                                       |
 
 When `TexturePool` gets a `MemoryError`, it evicts unused targets, advances completed submissions, waits up to 1 s for the GPU (`PollType::Wait`) and retries once.
 

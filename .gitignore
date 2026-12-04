@@ -31,4 +31,5 @@ rustc-ice-*.txt
 .zed
 .claude
 
-docs/plans/
+plans/
+apps/viewer/lib/

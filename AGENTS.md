@@ -1,4 +1,4 @@
-Radia is an original, desktop-only social game where friends spend time together in small, beautiful, well-made places. It runs on its own engine, written in Rust on `wgpu`. Second Life, IMVU, VRChat and s&box are sources of ideas; Radia's own needs decide its design.
+This repository is Radia's game engine, written in Rust on `wgpu`. The end product it serves is an original, desktop-only social game where friends spend time together in small, beautiful, well-made places. Other projects may use the engine later. Build general engine features, such as assets, rendering and scenes, and judge each one by what that game will need. Second Life, IMVU, VRChat and s&box are sources of ideas; the game's own needs decide the design.
 
 Rules start with a keyword. ALWAYS and NEVER have no exceptions. PREFER and AVOID are defaults; break one only for a reason you state in your report.
 
@@ -21,12 +21,12 @@ Rules start with a keyword. ALWAYS and NEVER have no exceptions. PREFER and AVOI
 ## Workflow
 
 1. Find the concept that owns the change and extend the code that already does part of the job. If the structure gets in the way, fix the structure first.
-2. Treat anything hard to reverse or that other systems depend on as an architectural change, including a new crate or Cargo dependency. Compare alternatives and write a spec in `docs/plans/`: data and ownership, interfaces, lifecycle, limits, failures and reasons. NEVER code it before the project owner approves the spec.
+2. Treat anything hard to reverse or that other systems depend on as an architectural change, including a new crate or Cargo dependency. Compare alternatives and write a spec in `plans/`: data and ownership, interfaces, lifecycle, limits, failures and reasons. NEVER code it before the project owner approves the spec.
 3. Delete everything the change leaves unused. `just machete` finds unused dependencies.
 4. Report what changed, each check's result, any check you skipped and why, what you checked live, and what the project owner should try. For a simple feature, describe the approach in a few lines. If tests changed, include the ratio of test lines to product lines. List every new `pub` item another crate can use, with its reason.
 5. Call the feature "ready to try". NEVER call it done or finished; the project owner decides that after using it.
 
-Git ignores `docs/plans/`, so other worktrees don't have it. Put what a delegated task needs in its brief. Once a feature is built, move the lasting facts agents need into this file and delete its spec.
+Git ignores `plans/`, so other worktrees don't have it. Put what a delegated task needs in its brief. Once a feature is built, move the lasting facts agents need into this file and delete its spec.
 
 ## Architecture
 
@@ -36,6 +36,10 @@ Git ignores `docs/plans/`, so other worktrees don't have it. Put what a delegate
 
 ## Design
 
+- ALWAYS read `docs/ui-design.md` before adding or changing UI views, components, chrome, layout, copy or interactions.
+- ALWAYS design APIs and interfaces for clarity at the point of use over brevity. Make common cases work with sensible defaults and disclose advanced options progressively.
+- ALWAYS keep APIs narrow and opinionated. Reject speculative traits, flags and configuration; design for concrete callers.
+- PREFER making invalid states unrepresentable through types and validated constructors rather than runtime checks or conventions.
 - ALWAYS give authoritative mutable state one owner. Share it between threads through immutable snapshots or messages. AVOID broad locks.
 - ALWAYS validate a change and everything it depends on before applying it, so a failure leaves the state and its indexes consistent.
 - ALWAYS give every CPU memory, GPU memory and disk resource one owner, a clear lifetime and a budget.
@@ -46,16 +50,15 @@ Git ignores `docs/plans/`, so other worktrees don't have it. Put what a delegate
 
 ## Code
 
+- ALWAYS read `docs/style-guide.md` before writing or refactoring Rust code, naming items, or changing an API.
 - NEVER write comments or doc comments other than copyright and license notices, `unsafe` blocks included. Remove them from code you change. Make the code explain itself through names, types and structure.
 - ALWAYS give each file one responsibility and group files by concept. Split by responsibility, not length.
-- PREFER putting code that sibling modules share in their parent's `mod.rs` or its own module. AVOID one sibling importing from another.
+- PREFER putting code that sibling modules share in its own module or their parent's `mod.rs`. AVOID one sibling importing from another.
 - ALWAYS order each file as inner attributes, module declarations, imports and re-exports, constants and statics, type aliases, types with their impls, free functions, then tests.
 - ALWAYS put `use` at module scope, under the same `#[cfg(..)]` as the code that needs it.
 - ALWAYS import clearly named types and traits directly, such as `HashMap`. For free functions and generic names, import the module and write `mem::take` or `io::Result`.
 - NEVER write more than one module in a path outside `use`: `wgpu::Buffer`, not `std::time::Duration::from_secs`. NEVER use `super` more than once; use `crate::` for anything higher.
-- PREFER the smallest visibility that works. AVOID `pub` on items only one module uses.
-- PREFER newtypes for IDs that are easy to mix up and for values with their own rules. Use primitives for counts and sizes.
-- PREFER enum variants that carry their own data over flags and `Option` fields for states that can't happen together.
+- PREFER the smallest visibility that works: private inside a module, `pub(crate)` inside a crate, `pub` only for cross-crate APIs.
 - PREFER fixing the code over `#[expect]` on a lint. Clippy already rejects `#[allow]`.
 
 ## Errors and logging
@@ -70,6 +73,7 @@ Git ignores `docs/plans/`, so other worktrees don't have it. Put what a delegate
 
 - NEVER test visuals, the interface, or how the camera and input feel; check them by running Radia. For those changes, adding no test is a complete answer.
 - ALWAYS test likely bugs that are hard to notice while using Radia: untrusted input, permissions, concurrency, cancellation, state that must stay consistent, and recovery after failures.
+- PREFER adding a stress test whenever a change introduces a budget, cap, queue, or scaling path that normal scenes don't exercise: use procedural scenes for live GPU/rendering stress and benchmarks, and targeted unit tests or Divan benchmarks for CPU, allocator, and concurrency stress so `just test` stays fast.
 - ALWAYS make each test protect one behavior, at the lowest level that can catch it and at no other. AVOID testing private details.
 - PREFER tables for cases that differ only in data. PREFER property-based tests where operations interact, such as reordering or ID reuse, with valid inputs and repeatable failures.
 - NEVER wait a fixed time in a test; wait for a signal that work is done. Use a controlled clock for deadlines.
@@ -80,6 +84,7 @@ Git ignores `docs/plans/`, so other worktrees don't have it. Put what a delegate
 ## Performance
 
 - ALWAYS measure before and after when you change code that runs often. Look for a faster approach, and keep it only if the results show a real gain.
+- ALWAYS use the fastest algorithm and native SIMD (`std::arch` intrinsics with runtime feature detection and a portable fallback for x86_64 and aarch64) in hot CPU paths whenever Divan benchmarks show a real gain.
 - ALWAYS time with no builds or tests running. Record the commit, hardware, settings and results, plus the driver for GPU timings, in the PR description.
 - ALWAYS write CPU benchmarks with Divan in the crate's `benches/main.rs`. NEVER put them in `src/` or ignored tests.
 
