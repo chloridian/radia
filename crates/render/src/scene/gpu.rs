@@ -7,8 +7,10 @@ use bytemuck::{Pod, Zeroable};
 use tracing::warn;
 
 use super::{
-    BLOCK_SIDE, LevelShape, Material, Mesh, Part, PlannedWrite, SceneChanges, SceneError,
-    SceneIndex, SceneObject, Texture, TextureDefaults, TextureId, UploadQueue, UploadShape,
+    ATTRIBUTE_STRIDE, BLOCK_SIDE, GeometryGrowthPlan, GeometryGrowthReservations, GeometryPool,
+    INDEX_STRIDE, LevelShape, Material, Mesh, MeshSpan, POSITION_STRIDE, Part, PlannedWrite,
+    SceneChanges, SceneError, SceneIndex, SceneObject, StagedGeometryGrowth, Texture,
+    TextureDefaults, TextureId, UploadQueue, UploadShape,
 };
 use crate::{
     device::{ErrorScope, Gpu},
@@ -77,15 +79,6 @@ impl GpuMaterial {
     }
 }
 
-struct GpuMesh {
-    positions: wgpu::Buffer,
-    attributes: wgpu::Buffer,
-    indices: wgpu::Buffer,
-    index_count: u32,
-    resident: bool,
-    reservation: Reservation,
-}
-
 struct GpuTexture {
     slot: u32,
     view: wgpu::TextureView,
@@ -125,16 +118,14 @@ enum UploadTarget {
 }
 
 struct StagedReservations {
-    meshes: Vec<Reservation>,
+    geometry: GeometryGrowthReservations,
     textures: Vec<Reservation>,
     buffers: Option<Reservation>,
 }
 
 impl StagedReservations {
     fn release_unused(self, memory: &mut GpuMemory) {
-        for reservation in self.meshes {
-            memory.release_unused(reservation);
-        }
+        self.geometry.release_unused(memory);
         for reservation in self.textures {
             memory.release_unused(reservation);
         }
@@ -144,9 +135,7 @@ impl StagedReservations {
     }
 
     fn release_after(self, memory: &mut GpuMemory, after: GpuSerial) {
-        for reservation in self.meshes {
-            memory.release_after(reservation, after);
-        }
+        self.geometry.release_after(memory, after);
         for reservation in self.textures {
             memory.release_after(reservation, after);
         }
@@ -154,13 +143,6 @@ impl StagedReservations {
             memory.release_after(reservation, after);
         }
     }
-}
-
-struct StagedMesh {
-    positions: wgpu::Buffer,
-    attributes: wgpu::Buffer,
-    indices: wgpu::Buffer,
-    index_count: u32,
 }
 
 struct StagedTexture {
@@ -176,7 +158,7 @@ struct StagedObjectBuffers {
 }
 
 struct StagedResources {
-    meshes: Vec<StagedMesh>,
+    geometry: StagedGeometryGrowth,
     textures: Vec<StagedTexture>,
     buffers: Option<StagedObjectBuffers>,
 }
@@ -198,7 +180,8 @@ struct StagedObjectData {
 
 pub(crate) struct GpuScene {
     index: SceneIndex,
-    meshes: Vec<GpuMesh>,
+    geometry: GeometryPool,
+    meshes: Vec<MeshSpan>,
     textures: Vec<GpuTexture>,
     materials: Vec<Material>,
     instances: Vec<GpuInstance>,
@@ -224,13 +207,20 @@ impl GpuScene {
         layouts: &Layouts,
         defaults: &TextureDefaults,
     ) -> Result<Self, SceneError> {
+        let geometry = GeometryPool::new(gpu, memory)?;
         let instance_size = size_of::<GpuInstance>() as u64;
         let material_size = size_of::<GpuMaterial>() as u64;
-        let reservation = memory.reserve(
+        let reservation = match memory.reserve(
             "scene",
             MemoryCategory::Scene,
             instance_size.saturating_add(material_size),
-        )?;
+        ) {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                geometry.release_unused(memory);
+                return Err(error.into());
+            }
+        };
         let scope = ErrorScope::push(&gpu.device);
         let instances = create_buffer(
             &gpu.device,
@@ -249,14 +239,17 @@ impl GpuScene {
         let scope_error = scope.pop();
         if gpu.lost.is_lost() {
             memory.release_unused(reservation);
+            geometry.release_unused(memory);
             return Err(SceneError::DeviceLost);
         }
         if let Some(error) = scope_error {
             memory.release_unused(reservation);
+            geometry.release_unused(memory);
             return Err(SceneError::Gpu(error.to_string()));
         }
         Ok(Self {
             index: SceneIndex::default(),
+            geometry,
             meshes: Vec::new(),
             textures: Vec::new(),
             materials: Vec::new(),
@@ -288,7 +281,7 @@ impl GpuScene {
         &mut self,
         gpu: &Gpu,
         memory: &mut GpuMemory,
-        last_submitted: GpuSerial,
+        submissions: &mut Submissions,
         layouts: &Layouts,
         defaults: &TextureDefaults,
         frame: FrameId,
@@ -311,6 +304,8 @@ impl GpuScene {
                 limit: UploadProgress::MAX_PENDING_BYTES,
             });
         }
+
+        let geometry_plan = self.geometry.plan_growth(&changes.meshes, limits.max_buffer_size)?;
 
         let mut next_index = self.index.clone();
         let committed = next_index.commit(&changes);
@@ -375,28 +370,36 @@ impl GpuScene {
         };
 
         let growth = object_data.as_ref().and_then(|data| data.growth.as_ref());
-        let reservations =
-            reserve_changes(memory, &changes, growth, limits.max_texture_dimension_2d)?;
+        let reservations = reserve_changes(
+            memory,
+            &geometry_plan,
+            &changes,
+            growth,
+            limits.max_texture_dimension_2d,
+        )?;
 
-        let resources = match create_resources(gpu, layouts, &changes, &next_index, growth) {
-            Ok(resources) => resources,
-            Err(error) => {
-                reservations.release_after(memory, last_submitted);
-                return Err(error);
-            }
-        };
+        let resources =
+            match create_resources(gpu, layouts, &geometry_plan, &changes, &next_index, growth) {
+                Ok(resources) => resources,
+                Err(error) => {
+                    reservations.release_after(memory, submissions.last_submitted());
+                    return Err(error);
+                }
+            };
+
+        self.geometry.commit_growth(
+            gpu,
+            memory,
+            submissions,
+            resources.geometry,
+            reservations.geometry,
+        );
+        let last_submitted = submissions.last_submitted();
 
         self.index = next_index;
         let mesh_base = self.meshes.len();
-        for (mesh, reservation) in resources.meshes.into_iter().zip(reservations.meshes) {
-            self.meshes.push(GpuMesh {
-                positions: mesh.positions,
-                attributes: mesh.attributes,
-                indices: mesh.indices,
-                index_count: mesh.index_count,
-                resident: false,
-                reservation,
-            });
+        for (_, mesh) in &changes.meshes {
+            self.meshes.push(self.geometry.allocate(&mesh.positions, &mesh.indices));
         }
         let texture_base = self.textures.len();
         let textures_added = !resources.textures.is_empty();
@@ -577,9 +580,7 @@ impl GpuScene {
     }
 
     pub(crate) fn release(self, memory: &mut GpuMemory, after: GpuSerial) {
-        for mesh in self.meshes {
-            memory.release_after(mesh.reservation, after);
-        }
+        self.geometry.release(memory, after);
         for texture in self.textures {
             memory.release_after(texture.reservation, after);
         }
@@ -587,6 +588,18 @@ impl GpuScene {
         if let Some(grown) = self.grown {
             memory.release_after(grown.reservation, after);
         }
+    }
+
+    pub(crate) fn draw_depth(
+        &self,
+        pass: &mut PassEncoder<'_>,
+        pipelines: DrawPipelines<'_>,
+        show_ground: bool,
+    ) {
+        pass.set_bind_group(1, &self.buffers.bind_group);
+        pass.set_vertex_buffer(0, self.geometry.positions.slice(..));
+        pass.set_index_buffer(self.geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
+        self.draw_groups(pass, pipelines, show_ground);
     }
 
     pub(crate) fn draw(
@@ -597,23 +610,41 @@ impl GpuScene {
     ) {
         pass.set_bind_group(1, &self.buffers.bind_group);
         pass.set_bind_group(2, &self.textures_group);
+        pass.set_vertex_buffer(0, self.geometry.positions.slice(..));
+        pass.set_vertex_buffer(1, self.geometry.attributes.slice(..));
+        pass.set_index_buffer(self.geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
+        self.draw_groups(pass, pipelines, show_ground);
+    }
+
+    fn draw_groups(
+        &self,
+        pass: &mut PassEncoder<'_>,
+        pipelines: DrawPipelines<'_>,
+        show_ground: bool,
+    ) {
         let groups = [(pipelines.normal, &self.normal), (pipelines.mirrored, &self.mirrored)];
-        let mut bound_mesh = None;
         for (pipeline, draws) in groups {
             pass.set_pipeline(pipeline);
             for draw in draws.iter().filter(|draw| {
                 (show_ground || !draw.ground) && (draw.instance as usize) < self.written_instances
             }) {
-                let Some(mesh) = self.meshes.get(draw.mesh).filter(|mesh| mesh.resident) else {
+                let Some(span) = self.meshes.get(draw.mesh).filter(|span| span.resident) else {
                     continue;
                 };
-                if bound_mesh != Some(draw.mesh) {
-                    pass.set_vertex_buffer(0, mesh.positions.slice(..));
-                    pass.set_vertex_buffer(1, mesh.attributes.slice(..));
-                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    bound_mesh = Some(draw.mesh);
-                }
-                pass.draw_indexed(0..mesh.index_count, 0, draw.instance..draw.instance + 1);
+                let Ok(base_vertex) = i32::try_from(span.first_vertex) else {
+                    continue;
+                };
+                let Some(end_index) = span.first_index.checked_add(span.index_count) else {
+                    continue;
+                };
+                let Some(end_instance) = draw.instance.checked_add(1) else {
+                    continue;
+                };
+                pass.draw_indexed(
+                    span.first_index..end_index,
+                    base_vertex,
+                    draw.instance..end_instance,
+                );
             }
         }
     }
@@ -638,29 +669,33 @@ impl GpuScene {
             (UploadTarget::Mesh(position), Part::Buffer { buffer, range }) => {
                 let slice =
                     self.meshes.get(position).zip(self.pending_meshes.get(&position)).and_then(
-                        |(gpu_mesh, pending)| {
-                            let (target, bytes) = match buffer {
+                        |(span, pending)| {
+                            let (target, base_offset, bytes) = match buffer {
                                 0 => (
-                                    &gpu_mesh.positions,
+                                    &self.geometry.positions,
+                                    u64::from(span.first_vertex).checked_mul(POSITION_STRIDE)?,
                                     bytemuck::cast_slice::<_, u8>(&pending.mesh.positions),
                                 ),
                                 1 => (
-                                    &gpu_mesh.attributes,
+                                    &self.geometry.attributes,
+                                    u64::from(span.first_vertex).checked_mul(ATTRIBUTE_STRIDE)?,
                                     bytemuck::cast_slice::<_, u8>(&pending.mesh.attributes),
                                 ),
                                 2 => (
-                                    &gpu_mesh.indices,
+                                    &self.geometry.indices,
+                                    u64::from(span.first_index).checked_mul(INDEX_STRIDE)?,
                                     bytemuck::cast_slice::<_, u8>(&pending.mesh.indices),
                                 ),
                                 _ => return None,
                             };
+                            let dst_offset = base_offset.checked_add(range.start)?;
                             let start = usize::try_from(range.start).ok()?;
                             let end = usize::try_from(range.end).ok()?;
-                            Some((target, bytes.get(start..end)?))
+                            Some((target, dst_offset, bytes.get(start..end)?))
                         },
                     );
-                if let Some((target, data)) = slice {
-                    gpu.queue.write_buffer(target, range.start, data);
+                if let Some((target, dst_offset, data)) = slice {
+                    gpu.queue.write_buffer(target, dst_offset, data);
                 } else {
                     self.warn_missing_slice();
                 }
@@ -803,28 +838,17 @@ fn grown_capacity(needed: usize, max_binding_bytes: u64, stride: usize) -> usize
 
 fn reserve_changes(
     memory: &mut GpuMemory,
+    geometry_plan: &GeometryGrowthPlan,
     changes: &SceneChanges,
     growth: Option<&StagedObjectGrowth>,
     max_texture_dimension: u32,
 ) -> Result<StagedReservations, SceneError> {
+    let geometry = geometry_plan.reserve(memory)?;
     let mut staged = StagedReservations {
-        meshes: Vec::with_capacity(changes.meshes.len()),
+        geometry,
         textures: Vec::with_capacity(changes.textures.len()),
         buffers: None,
     };
-    for (_, mesh) in &changes.meshes {
-        let positions = bytemuck::cast_slice::<_, u8>(&mesh.positions).len() as u64;
-        let attributes = bytemuck::cast_slice::<_, u8>(&mesh.attributes).len() as u64;
-        let indices = bytemuck::cast_slice::<_, u8>(&mesh.indices).len() as u64;
-        let total = positions.saturating_add(attributes).saturating_add(indices);
-        match memory.reserve("scene geometry", MemoryCategory::Geometry, total) {
-            Ok(reservation) => staged.meshes.push(reservation),
-            Err(error) => {
-                staged.release_unused(memory);
-                return Err(error.into());
-            }
-        }
-    }
     for (id, texture) in &changes.textures {
         let Some(bytes) = texture.checked_bytes(max_texture_dimension) else {
             staged.release_unused(memory);
@@ -854,34 +878,13 @@ fn reserve_changes(
 fn create_resources(
     gpu: &Gpu,
     layouts: &Layouts,
+    geometry_plan: &GeometryGrowthPlan,
     changes: &SceneChanges,
     next_index: &SceneIndex,
     growth: Option<&StagedObjectGrowth>,
 ) -> Result<StagedResources, SceneError> {
     let scope = ErrorScope::push(&gpu.device);
-    let mut meshes = Vec::with_capacity(changes.meshes.len());
-    for (_, mesh) in &changes.meshes {
-        let positions = create_buffer(
-            &gpu.device,
-            "scene positions",
-            bytemuck::cast_slice::<_, u8>(&mesh.positions).len() as u64,
-            wgpu::BufferUsages::VERTEX,
-        );
-        let attributes = create_buffer(
-            &gpu.device,
-            "scene attributes",
-            bytemuck::cast_slice::<_, u8>(&mesh.attributes).len() as u64,
-            wgpu::BufferUsages::VERTEX,
-        );
-        let indices = create_buffer(
-            &gpu.device,
-            "scene indices",
-            bytemuck::cast_slice::<_, u8>(&mesh.indices).len() as u64,
-            wgpu::BufferUsages::INDEX,
-        );
-        let index_count = u32::try_from(mesh.indices.len()).unwrap_or(u32::MAX);
-        meshes.push(StagedMesh { positions, attributes, indices, index_count });
-    }
+    let geometry = geometry_plan.create_buffers(&gpu.device);
     let mut textures = Vec::with_capacity(changes.textures.len());
     for (id, texture) in &changes.textures {
         let Some(first) = texture.levels.first() else {
@@ -930,7 +933,7 @@ fn create_resources(
     if let Some(error) = scope_error {
         return Err(SceneError::Gpu(error.to_string()));
     }
-    Ok(StagedResources { meshes, textures, buffers })
+    Ok(StagedResources { geometry, textures, buffers })
 }
 
 fn create_buffer(

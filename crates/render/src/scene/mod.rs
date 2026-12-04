@@ -1,3 +1,4 @@
+mod geometry;
 mod gpu;
 mod index;
 #[cfg(test)]
@@ -7,6 +8,10 @@ mod texture;
 mod uploads;
 
 use bytemuck::{Pod, Zeroable};
+use geometry::{
+    ATTRIBUTE_STRIDE, GeometryGrowthPlan, GeometryGrowthReservations, GeometryPool, INDEX_STRIDE,
+    MeshSpan, POSITION_STRIDE, StagedGeometryGrowth,
+};
 use glam::{Affine3A, Vec3};
 pub(crate) use gpu::{GpuInstance, GpuMaterial, GpuScene};
 pub(crate) use index::SceneIndex;

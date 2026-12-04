@@ -48,6 +48,14 @@ const SPECULAR_AA_THRESHOLD: f32 = 0.2;
 @group(2) @binding(1) var material_sampler: sampler;
 
 @vertex
+fn vs_depth(@location(0) position: vec3f, @builtin(instance_index) index: u32) -> @builtin(position) vec4f {
+    let instance = instances[index];
+    let local = vec4f(position, 1.0);
+    let world = vec3f(dot(instance.row0, local), dot(instance.row1, local), dot(instance.row2, local));
+    return frame.view_projection * vec4f(world, 1.0);
+}
+
+@vertex
 fn vs_opaque(vertex: VertexIn, @builtin(instance_index) index: u32) -> VertexOut {
     let instance = instances[index];
     let position = vec4f(vertex.position, 1.0);

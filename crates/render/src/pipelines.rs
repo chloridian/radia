@@ -101,6 +101,7 @@ impl<'p> DrawPipelines<'p> {
 }
 
 pub(crate) struct Pipelines {
+    pub(crate) depth: FacePipelines,
     pub(crate) lit: FacePipelines,
     pub(crate) brightness: FacePipelines,
     pub(crate) wireframe: Option<Pipeline>,
@@ -118,6 +119,8 @@ impl Pipelines {
 
     pub(crate) fn names(&self) -> Vec<&'static str> {
         let mut names = vec![
+            "depth_prepass",
+            "depth_prepass_mirrored",
             "lit",
             "lit_mirrored",
             "brightness",
@@ -144,6 +147,8 @@ pub(crate) fn build(
     let tone_map = compile(device, sources, &shader::TONE_MAP)?;
     let copy = compile(device, sources, &shader::COPY)?;
     let scope = ErrorScope::push(device);
+    let depth_layout =
+        pipeline_layout(device, "depth", &[Some(&layouts.frame), Some(&layouts.scene)]);
     let opaque_layout = pipeline_layout(
         device,
         "opaque",
@@ -152,9 +157,54 @@ pub(crate) fn build(
     let tone_map_layout =
         pipeline_layout(device, "tone map", &[Some(&layouts.frame), Some(&layouts.tone_map)]);
     let copy_layout = pipeline_layout(device, "copy", &[Some(&layouts.copy)]);
+    let depth = |label, front_face| {
+        Pipeline::new(
+            device,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&depth_layout),
+                vertex: wgpu::VertexState {
+                    module: &opaque,
+                    entry_point: Some("vs_depth"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<[f32; 3]>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face,
+                    cull_mode: Some(wgpu::Face::Back),
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache,
+            },
+        )
+    };
     let scene = |label, entry, format: wgpu::TextureFormat, front_face, polygon_mode| {
-        let cull_mode =
-            if polygon_mode == wgpu::PolygonMode::Line { None } else { Some(wgpu::Face::Back) };
+        let is_wireframe = polygon_mode == wgpu::PolygonMode::Line;
+        let cull_mode = if is_wireframe { None } else { Some(wgpu::Face::Back) };
+        let depth_write_enabled = Some(is_wireframe);
+        let depth_compare = Some(if is_wireframe {
+            wgpu::CompareFunction::GreaterEqual
+        } else {
+            wgpu::CompareFunction::Equal
+        });
         Pipeline::new(
             device,
             &wgpu::RenderPipelineDescriptor {
@@ -188,8 +238,8 @@ pub(crate) fn build(
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    depth_write_enabled,
+                    depth_compare,
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
@@ -233,6 +283,10 @@ pub(crate) fn build(
     };
     let fill = wgpu::PolygonMode::Fill;
     let pipelines = Pipelines {
+        depth: FacePipelines {
+            normal: depth("depth prepass", wgpu::FrontFace::Ccw),
+            mirrored: depth("depth prepass mirrored", wgpu::FrontFace::Cw),
+        },
         lit: FacePipelines {
             normal: scene("lit", "fs_lit", SCENE_COLOR, wgpu::FrontFace::Ccw, fill),
             mirrored: scene("lit mirrored", "fs_lit", SCENE_COLOR, wgpu::FrontFace::Cw, fill),

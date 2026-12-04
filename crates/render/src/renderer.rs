@@ -275,7 +275,7 @@ impl Renderer {
             scene.apply(
                 gpu,
                 &mut self.memory,
-                self.submissions.last_submitted(),
+                &mut self.submissions,
                 &self.layouts,
                 &self.texture_defaults,
                 frame,
@@ -506,10 +506,33 @@ impl Renderer {
             (DebugView::Wireframe, Some(wireframe)) => DrawPipelines::uniform(wireframe),
             _ => pipelines.lit.as_draw(),
         };
+        let prepass = debug_view != DebugView::Wireframe;
+        let depth_pipelines = pipelines.depth.as_draw();
+        let opaque_depth_load = if prepass { DepthLoad::Load } else { DepthLoad::Clear(0.0) };
         let tone_map_cell = &tone_map_group;
         let copy_cell = &copy_group;
         let viewport = letterbox(size, window);
         graph.group(VIEWER_LOOP, |graph| {
+            if prepass {
+                graph.render(
+                    RenderPassDesc {
+                        marker: profiler::marker!("DepthPrepass", shadows_and_depth),
+                        color: &[],
+                        depth: Some(DepthTarget {
+                            texture: depth,
+                            load: DepthLoad::Clear(0.0),
+                            layer: 0,
+                        }),
+                        reads: &[],
+                    },
+                    move |pass, _| {
+                        if let Some(scene) = scene {
+                            pass.set_bind_group(0, frame_group);
+                            scene.draw_depth(pass, depth_pipelines, settings.show_ground);
+                        }
+                    },
+                );
+            }
             graph.render(
                 RenderPassDesc {
                     marker: profiler::marker!("DrawOpaqueObjects", opaque),
@@ -517,11 +540,7 @@ impl Renderer {
                         texture: scene_color,
                         load: ColorLoad::Clear(background(settings, debug_view)),
                     }],
-                    depth: Some(DepthTarget {
-                        texture: depth,
-                        load: DepthLoad::Clear(0.0),
-                        layer: 0,
-                    }),
+                    depth: Some(DepthTarget { texture: depth, load: opaque_depth_load, layer: 0 }),
                     reads: &[],
                 },
                 move |pass, _| {
