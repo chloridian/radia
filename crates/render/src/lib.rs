@@ -20,6 +20,7 @@ mod settings;
 mod shader;
 mod shadows;
 mod surface;
+mod taa;
 mod thread;
 mod timing;
 

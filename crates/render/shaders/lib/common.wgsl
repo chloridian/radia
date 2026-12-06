@@ -1,5 +1,7 @@
 struct Frame {
     view_projection: mat4x4f,
+    unjittered_view_projection: mat4x4f,
+    prev_view_projection: mat4x4f,
     camera_position: vec3f,
     exposure: f32,
     to_light: vec3f,
@@ -20,6 +22,7 @@ const VIEW_BRIGHTNESS: u32 = 6u;
 const VIEW_WIREFRAME: u32 = 7u;
 const VIEW_SHADOW_CASCADES: u32 = 8u;
 const VIEW_CONTACT_SHADOWS: u32 = 9u;
+const VIEW_VELOCITY: u32 = 10u;
 
 const TONE_MAP_AGX: u32 = 0u;
 const TONE_MAP_PBR_NEUTRAL: u32 = 1u;

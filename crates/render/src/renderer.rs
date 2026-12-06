@@ -8,7 +8,7 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use profiler::{Allocated, GpuMarker, OsBudget, Vram};
 use thiserror::Error;
 use tracing::{error, info};
@@ -35,7 +35,7 @@ use crate::{
     pipeline_cache::PipelineCache,
     pipelines::{
         self, BRIGHTNESS, CONTACT_SHADOWS, DEPTH, DISPLAY, DrawPipelines, HIZ, Layouts, Pipelines,
-        SCENE_COLOR,
+        SCENE_COLOR, VELOCITY,
     },
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
@@ -44,6 +44,10 @@ use crate::{
     shadows::{
         CONTACT_SHADOW_WORKGROUP_SIZE, ContactShadowParams, SHADOW_CASCADES, SHADOW_RESOLUTION,
         ShadowCascadeUniform, ShadowUniforms, compute_cascades,
+    },
+    taa::{
+        TAA_WORKGROUP_SIZE, TaaHistory, TaaHistoryError, TaaParams, camera_jumped, halton_jitter,
+        jittered_projection,
     },
     timing::FrameQueries,
 };
@@ -65,6 +69,8 @@ const SUN_SHADOW_MARKERS: [GpuMarker; SHADOW_CASCADES] = [
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct FrameUniforms {
     view_projection: [[f32; 4]; 4],
+    unjittered_view_projection: [[f32; 4]; 4],
+    prev_view_projection: [[f32; 4]; 4],
     camera_position: [f32; 3],
     exposure: f32,
     to_light: [f32; 3],
@@ -83,6 +89,8 @@ enum DrawError {
     Graph(#[from] GraphError),
     #[error(transparent)]
     Targets(#[from] PoolError),
+    #[error(transparent)]
+    TaaHistory(#[from] TaaHistoryError),
 }
 
 pub(crate) struct DrawTarget<'t> {
@@ -100,6 +108,7 @@ struct GraphKey {
     wireframe: bool,
     shadows_enabled: bool,
     contact_shadows_enabled: bool,
+    taa_enabled: bool,
 }
 
 #[derive(Clone)]
@@ -108,6 +117,15 @@ struct HiZBuildGroups {
     downsample: Vec<(wgpu::BindGroup, u32, u32)>,
     width: u32,
     height: u32,
+}
+
+struct TaaViews<'a> {
+    scene: &'a PooledView,
+    velocity: &'a PooledView,
+    depth: &'a PooledView,
+    history_read: &'a wgpu::TextureView,
+    history_write: &'a wgpu::TextureView,
+    write_index: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -125,6 +143,7 @@ pub(crate) struct Renderer {
     frame_group: wgpu::BindGroup,
     shadow_uniforms: wgpu::Buffer,
     contact_shadow_uniforms: wgpu::Buffer,
+    taa_uniforms: wgpu::Buffer,
     shadow_cascade_uniforms: [wgpu::Buffer; SHADOW_CASCADES],
     shadow_cascade_groups: [wgpu::BindGroup; SHADOW_CASCADES],
     shadow_sampler: wgpu::Sampler,
@@ -138,6 +157,14 @@ pub(crate) struct Renderer {
     hiz_read_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     contact_shadow_build_groups: HashMap<(PooledTextureId, PooledTextureId), wgpu::BindGroup>,
     shadow_groups: HashMap<(PooledTextureId, Option<PooledTextureId>), wgpu::BindGroup>,
+    taa_groups:
+        HashMap<(PooledTextureId, PooledTextureId, PooledTextureId, usize), wgpu::BindGroup>,
+    taa_history: TaaHistory,
+    taa_frame_index: u64,
+    prev_view_projection: Option<Mat4>,
+    prev_camera: Option<Camera>,
+    prev_taa_active: bool,
+    prev_debug_view: Option<DebugView>,
     memory: GpuMemory,
     submissions: Submissions,
     scene: Option<GpuScene>,
@@ -214,6 +241,12 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let taa_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("taa uniforms"),
+            size: size_of::<TaaParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let shadow_cascade_uniforms: [wgpu::Buffer; SHADOW_CASCADES] = array::from_fn(|_| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow cascade uniforms"),
@@ -266,6 +299,7 @@ impl Renderer {
             frame_group,
             shadow_uniforms,
             contact_shadow_uniforms,
+            taa_uniforms,
             shadow_cascade_uniforms,
             shadow_cascade_groups,
             shadow_sampler,
@@ -279,6 +313,13 @@ impl Renderer {
             hiz_read_groups: HashMap::new(),
             contact_shadow_build_groups: HashMap::new(),
             shadow_groups: HashMap::new(),
+            taa_groups: HashMap::new(),
+            taa_history: TaaHistory::default(),
+            taa_frame_index: 0,
+            prev_view_projection: None,
+            prev_camera: None,
+            prev_taa_active: false,
+            prev_debug_view: None,
             memory,
             submissions: Submissions::default(),
             scene: None,
@@ -350,6 +391,7 @@ impl Renderer {
                     if let Some(old) = self.scene.take() {
                         old.release(&mut self.memory, self.submissions.last_submitted());
                     }
+                    self.taa_history.mark_reset();
                     changes
                 }
                 SceneUpdate::Add(changes) => changes,
@@ -501,7 +543,8 @@ impl Renderer {
                 clear(&mut encoder, &view);
                 if let Some(request) = encode_capture {
                     let capture_error = match error {
-                        DrawError::Targets(PoolError::Memory(memory)) => {
+                        DrawError::Targets(PoolError::Memory(memory))
+                        | DrawError::TaaHistory(TaaHistoryError::Memory(memory)) => {
                             CaptureError::Memory(memory)
                         }
                         other => CaptureError::BufferCreate(other.to_string()),
@@ -563,9 +606,56 @@ impl Renderer {
         let aspect = size.width.get() as f32 / size.height.get() as f32;
         let (width, height) = (size.width.get(), size.height.get());
         let prepass = debug_view != DebugView::Wireframe;
+        let uses_lit = !matches!(debug_view, DebugView::Brightness | DebugView::Wireframe);
         let shadows_active = prepass && settings.shadows && settings.light.illuminance > 0.0;
         let contact_active = shadows_active && settings.contact_shadows;
-        let uniforms = frame_uniforms(target.camera, settings, debug_view, aspect);
+        let taa_active = settings.taa && debug_view == DebugView::Lit;
+        let unjittered_vp = target.camera.view_projection(aspect);
+        let view_projection = if taa_active {
+            let view =
+                Mat4::from_rotation_translation(target.camera.rotation, target.camera.position)
+                    .inverse();
+            let jitter_px = halton_jitter(self.taa_frame_index);
+            jittered_projection(aspect, target.camera.fov_y, jitter_px, width, height) * view
+        } else {
+            unjittered_vp
+        };
+        let taa_reset = if taa_active {
+            let recreated = self.taa_history.ensure(
+                gpu,
+                &mut self.memory,
+                self.submissions.last_submitted(),
+                &self.layouts.tone_map,
+                width,
+                height,
+            )?;
+            if recreated {
+                self.taa_groups.clear();
+            }
+            let reset = recreated
+                || self.taa_history.take_reset()
+                || !self.prev_taa_active
+                || self.prev_debug_view != Some(debug_view)
+                || camera_jumped(self.prev_camera.as_ref(), target.camera);
+            let taa_params = TaaParams::new(width, height, reset);
+            gpu.queue.write_buffer(&self.taa_uniforms, 0, bytemuck::bytes_of(&taa_params));
+            reset
+        } else {
+            false
+        };
+        let prev_view_projection = if taa_reset {
+            unjittered_vp
+        } else {
+            self.prev_view_projection.unwrap_or(unjittered_vp)
+        };
+        let uniforms = frame_uniforms(
+            target.camera,
+            settings,
+            debug_view,
+            view_projection,
+            unjittered_vp,
+            prev_view_projection,
+        );
         gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let shadow_frame = compute_cascades(
             target.camera,
@@ -606,6 +696,7 @@ impl Renderer {
         let hiz_read_group = OnceCell::new();
         let contact_shadow_build_group = OnceCell::new();
         let shadow_group = OnceCell::new();
+        let taa_group = OnceCell::new();
         let limits = GraphLimits {
             max_dimension: gpu.device.limits().max_texture_dimension_2d,
             max_array_layers: gpu.device.limits().max_texture_array_layers,
@@ -623,6 +714,7 @@ impl Renderer {
         let scene_format =
             if debug_view == DebugView::Brightness { BRIGHTNESS } else { SCENE_COLOR };
         let scene_color = graph.texture("scene color", desc(scene_format, width, height));
+        let velocity = uses_lit.then(|| graph.texture("velocity", desc(VELOCITY, width, height)));
         let depth = graph.texture("depth", desc(DEPTH, width, height));
         let hiz = prepass.then(|| {
             graph.texture(
@@ -673,8 +765,20 @@ impl Renderer {
         let hiz_read_cell = &hiz_read_group;
         let contact_shadow_build_cell = &contact_shadow_build_group;
         let shadow_cell = &shadow_group;
+        let taa_cell = &taa_group;
         let viewport = letterbox(size, window);
         let opaque_reads: Vec<_> = sun_shadows.into_iter().chain(contact_shadows).collect();
+        let mut opaque_colors = vec![ColorTarget {
+            texture: scene_color,
+            load: ColorLoad::Clear(background(settings, debug_view)),
+        }];
+        if let Some(velocity) = velocity {
+            opaque_colors.push(ColorTarget {
+                texture: velocity,
+                load: ColorLoad::Clear(wgpu::Color::TRANSPARENT),
+            });
+        }
+        let tone_map_reads = if taa_active { &[][..] } else { &[scene_color][..] };
         graph.group(VIEWER_LOOP, |graph| {
             if let Some(sun_shadows) = sun_shadows {
                 graph.compute(
@@ -846,10 +950,7 @@ impl Renderer {
             graph.render(
                 RenderPassDesc {
                     marker: profiler::marker!("OpaquePass", opaque),
-                    color: &[ColorTarget {
-                        texture: scene_color,
-                        load: ColorLoad::Clear(background(settings, debug_view)),
-                    }],
+                    color: &opaque_colors,
                     depth: Some(DepthTarget { texture: depth, load: opaque_depth_load, layer: 0 }),
                     reads: &opaque_reads,
                 },
@@ -865,6 +966,27 @@ impl Renderer {
                     }
                 },
             );
+            if taa_active && let Some(velocity) = velocity {
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("TaaResolve", post_processing),
+                        reads: &[scene_color, velocity, depth],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        let Some(group) = taa_cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.taa);
+                        pass.set_bind_group(0, group, &[]);
+                        pass.dispatch_workgroups(
+                            width.div_ceil(TAA_WORKGROUP_SIZE),
+                            height.div_ceil(TAA_WORKGROUP_SIZE),
+                            1,
+                        );
+                    },
+                );
+            }
             graph.render(
                 RenderPassDesc {
                     marker: profiler::marker!("ToneMappingPass", post_processing),
@@ -873,7 +995,7 @@ impl Renderer {
                         load: ColorLoad::Clear(wgpu::Color::BLACK),
                     }],
                     depth: None,
-                    reads: &[scene_color],
+                    reads: tone_map_reads,
                 },
                 move |pass, _| {
                     let Some(group) = tone_map_cell.get() else {
@@ -918,6 +1040,9 @@ impl Renderer {
                 .retain(|&(depth_id, contact_id), _| depth_id != id && contact_id != id);
             self.shadow_groups
                 .retain(|&(shadow_id, contact_id), _| shadow_id != id && contact_id != Some(id));
+            self.taa_groups.retain(|&(scene_id, velocity_id, depth_id, _), _| {
+                scene_id != id && velocity_id != id && depth_id != id
+            });
         }
         let views = acquired?;
         let contact_pooled =
@@ -997,7 +1122,35 @@ impl Renderer {
                 );
             }
         }
-        if let Some(pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot)) {
+        if taa_active {
+            if let Some(scene_pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot))
+                && let Some(velocity) = velocity
+                && let Some(velocity_pooled) = plan.slot(velocity).and_then(|slot| views.get(slot))
+                && let Some(depth_pooled) = plan.slot(depth).and_then(|slot| views.get(slot))
+                && let (Some(history_read), Some(history_write)) =
+                    (self.taa_history.read_view(), self.taa_history.write_view())
+            {
+                let group = cached_taa_group(
+                    &mut self.taa_groups,
+                    &gpu.device,
+                    &self.layouts.taa,
+                    &self.taa_uniforms,
+                    &self.sampler,
+                    TaaViews {
+                        scene: scene_pooled,
+                        velocity: velocity_pooled,
+                        depth: depth_pooled,
+                        history_read,
+                        history_write,
+                        write_index: self.taa_history.write_index(),
+                    },
+                );
+                taa_group.get_or_init(|| group);
+            }
+            if let Some(group) = self.taa_history.write_tone_map_group() {
+                tone_map_group.get_or_init(|| group.clone());
+            }
+        } else if let Some(pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot)) {
             let group = cached_tone_map_group(
                 &mut self.tone_map_groups,
                 &gpu.device,
@@ -1024,6 +1177,7 @@ impl Renderer {
             wireframe: pipelines.wireframe.is_some(),
             shadows_enabled: shadows_active,
             contact_shadows_enabled: contact_active,
+            taa_enabled: taa_active,
         };
         if self.graph_cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
             let (textures, passes) = graph.describe(&plan);
@@ -1067,6 +1221,14 @@ impl Renderer {
         graph.record(&plan, &gpu.device, encoder, &views, output_view, queries, capture_copy);
         if prepass && let Some(scene) = self.scene.as_mut() {
             scene.swap_visibility();
+        }
+        self.prev_view_projection = Some(unjittered_vp);
+        self.prev_camera = Some(*target.camera);
+        self.prev_taa_active = taa_active;
+        self.prev_debug_view = Some(debug_view);
+        if taa_active {
+            self.taa_history.swap();
+            self.taa_frame_index = self.taa_frame_index.wrapping_add(1);
         }
         Ok(capture_result)
     }
@@ -1284,6 +1446,55 @@ fn cached_hiz_read_group(
         .clone()
 }
 
+fn cached_taa_group(
+    groups: &mut HashMap<
+        (PooledTextureId, PooledTextureId, PooledTextureId, usize),
+        wgpu::BindGroup,
+    >,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+    sampler: &wgpu::Sampler,
+    views: TaaViews<'_>,
+) -> wgpu::BindGroup {
+    groups
+        .entry((views.scene.id, views.velocity.id, views.depth.id, views.write_index))
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("taa"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&views.scene.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(views.history_read),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&views.velocity.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&views.depth.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(views.history_write),
+                    },
+                ],
+            })
+        })
+        .clone()
+}
+
 fn cached_tone_map_group(
     groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
     device: &wgpu::Device,
@@ -1368,11 +1579,15 @@ fn frame_uniforms(
     camera: &Camera,
     settings: &RenderSettings,
     debug_view: DebugView,
-    aspect: f32,
+    view_projection: Mat4,
+    unjittered_view_projection: Mat4,
+    prev_view_projection: Mat4,
 ) -> FrameUniforms {
     let light = settings.light;
     FrameUniforms {
-        view_projection: camera.view_projection(aspect).to_cols_array_2d(),
+        view_projection: view_projection.to_cols_array_2d(),
+        unjittered_view_projection: unjittered_view_projection.to_cols_array_2d(),
+        prev_view_projection: prev_view_projection.to_cols_array_2d(),
         camera_position: camera.position.to_array(),
         exposure: settings.exposure(),
         to_light: light.to_light.to_array(),

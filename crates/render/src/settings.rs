@@ -34,6 +34,7 @@ pub enum DebugView {
     Wireframe,
     ShadowCascades,
     ContactShadows,
+    Velocity,
 }
 
 impl DebugView {
@@ -49,6 +50,7 @@ impl DebugView {
             Self::Wireframe => 7,
             Self::ShadowCascades => 8,
             Self::ContactShadows => 9,
+            Self::Velocity => 10,
         }
     }
 }
@@ -89,6 +91,7 @@ pub struct RenderSettings {
     pub show_ground: bool,
     pub shadows: bool,
     pub contact_shadows: bool,
+    pub taa: bool,
     pub render_size: RenderSize,
 }
 
@@ -114,6 +117,7 @@ impl Default for RenderSettings {
             show_ground: true,
             shadows: true,
             contact_shadows: true,
+            taa: true,
             render_size: RenderSize::Window,
         }
     }

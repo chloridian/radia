@@ -4,6 +4,9 @@ struct Instance {
     row0: vec4f,
     row1: vec4f,
     row2: vec4f,
+    prev_row0: vec4f,
+    prev_row1: vec4f,
+    prev_row2: vec4f,
     material: u32,
     mesh: u32,
     reserved: vec2u,
@@ -35,6 +38,13 @@ struct VertexOut {
     @location(2) @interpolate(flat) material: u32,
     @location(3) uv: vec2f,
     @location(4) tangent: vec4f,
+    @location(5) curr_clip: vec4f,
+    @location(6) prev_clip: vec4f,
+}
+
+struct LitOut {
+    @location(0) color: vec4f,
+    @location(1) velocity: vec2f,
 }
 
 const DEPTH_VIEW_NEAR: f32 = 0.05;
@@ -60,6 +70,11 @@ fn vs_opaque(vertex: VertexIn, @builtin(instance_index) index: u32) -> VertexOut
     let instance = instances[index];
     let position = vec4f(vertex.position, 1.0);
     let world = vec3f(dot(instance.row0, position), dot(instance.row1, position), dot(instance.row2, position));
+    let prev_world = vec3f(
+        dot(instance.prev_row0, position),
+        dot(instance.prev_row1, position),
+        dot(instance.prev_row2, position),
+    );
     let col0 = vec3f(instance.row0.x, instance.row1.x, instance.row2.x);
     let col1 = vec3f(instance.row0.y, instance.row1.y, instance.row2.y);
     let col2 = vec3f(instance.row0.z, instance.row1.z, instance.row2.z);
@@ -74,6 +89,8 @@ fn vs_opaque(vertex: VertexIn, @builtin(instance_index) index: u32) -> VertexOut
     out.tangent = vec4f(mat3x3f(col0, col1, col2) * tangent_frame.tangent, tangent_frame.handedness * mirror_sign);
     out.uv = vertex.uv;
     out.material = instance.material;
+    out.curr_clip = frame.unjittered_view_projection * vec4f(world, 1.0);
+    out.prev_clip = frame.prev_view_projection * vec4f(prev_world, 1.0);
     return out;
 }
 
@@ -110,33 +127,48 @@ fn depth_shade(world: vec3f) -> f32 {
     return 1.0 - saturate(log2(distance / DEPTH_VIEW_NEAR) / log2(DEPTH_VIEW_RANGE));
 }
 
+fn compute_velocity(curr_clip: vec4f, prev_clip: vec4f) -> vec2f {
+    if curr_clip.w <= 1e-6 || prev_clip.w <= 1e-6 {
+        return vec2f(0.0);
+    }
+    let curr_ndc = curr_clip.xy / curr_clip.w;
+    let prev_ndc = prev_clip.xy / prev_clip.w;
+    let curr_uv = vec2f(curr_ndc.x * 0.5 + 0.5, 0.5 - curr_ndc.y * 0.5);
+    let prev_uv = vec2f(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
+    return curr_uv - prev_uv;
+}
+
 @fragment
-fn fs_lit(in: VertexOut) -> @location(0) vec4f {
+fn fs_lit(in: VertexOut) -> LitOut {
+    let velocity = compute_velocity(in.curr_clip, in.prev_clip);
     let geometric = safe_normalize(in.normal, vec3f(0.0, 1.0, 0.0));
     let surface = surface_at(in, geometric);
     let to_view = safe_normalize(frame.camera_position - in.world, surface.normal);
     let view_depth = dot(in.world - frame.camera_position, shadows.camera_forward);
     switch frame.debug_view {
         case VIEW_BASE_COLOR: {
-            return vec4f(surface.base_color, 1.0);
+            return LitOut(vec4f(surface.base_color, 1.0), velocity);
         }
         case VIEW_NORMAL: {
-            return vec4f(surface.normal * 0.5 + 0.5, 1.0);
+            return LitOut(vec4f(surface.normal * 0.5 + 0.5, 1.0), velocity);
         }
         case VIEW_ROUGHNESS: {
-            return vec4f(vec3f(surface.roughness), 1.0);
+            return LitOut(vec4f(vec3f(surface.roughness), 1.0), velocity);
         }
         case VIEW_METALLIC: {
-            return vec4f(vec3f(surface.metallic), 1.0);
+            return LitOut(vec4f(vec3f(surface.metallic), 1.0), velocity);
         }
         case VIEW_DEPTH: {
-            return vec4f(vec3f(depth_shade(in.world)), 1.0);
+            return LitOut(vec4f(vec3f(depth_shade(in.world)), 1.0), velocity);
         }
         case VIEW_SHADOW_CASCADES: {
-            return vec4f(cascade_debug_color(in.world, geometric, view_depth, in.clip.xy), 1.0);
+            return LitOut(vec4f(cascade_debug_color(in.world, geometric, view_depth, in.clip.xy), 1.0), velocity);
         }
         case VIEW_CONTACT_SHADOWS: {
-            return vec4f(vec3f(contact_shadow_debug(in.clip.xy)), 1.0);
+            return LitOut(vec4f(vec3f(contact_shadow_debug(in.clip.xy)), 1.0), velocity);
+        }
+        case VIEW_VELOCITY: {
+            return LitOut(vec4f(abs(velocity) * 20.0, 0.0, 1.0), velocity);
         }
         default: {
             let to_light = safe_normalize(frame.to_light, vec3f(0.0, 1.0, 0.0));
@@ -144,7 +176,7 @@ fn fs_lit(in: VertexOut) -> @location(0) vec4f {
             if dot(geometric, to_light) > 0.0 {
                 shadow = sample_sun_shadow(in.world, geometric, view_depth, in.clip.xy);
             }
-            return vec4f(limit_half(shade(surface, to_view, shadow) * frame.exposure), 1.0);
+            return LitOut(vec4f(limit_half(shade(surface, to_view, shadow) * frame.exposure), 1.0), velocity);
         }
     }
 }

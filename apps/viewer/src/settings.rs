@@ -38,6 +38,7 @@ pub struct SettingsPatch {
     pub show_ground: Option<bool>,
     pub shadows: Option<bool>,
     pub contact_shadows: Option<bool>,
+    pub taa: Option<bool>,
     pub panels: Option<bool>,
     pub profiler_window: Option<bool>,
 }
@@ -107,6 +108,9 @@ impl Settings {
         if let Some(contact_shadows) = patch.contact_shadows {
             render.contact_shadows = contact_shadows;
         }
+        if let Some(taa) = patch.taa {
+            render.taa = taa;
+        }
         if let Some(fov) = patch.fov_degrees {
             next.fov_degrees = within("the field of view", fov, FOV_DEGREES)?;
         }
@@ -143,6 +147,7 @@ impl Settings {
             show_ground: changed(from.show_ground, to.show_ground),
             shadows: changed(from.shadows, to.shadows),
             contact_shadows: changed(from.contact_shadows, to.contact_shadows),
+            taa: changed(from.taa, to.taa),
             panels: changed(self.panels, other.panels),
             profiler_window: changed(self.profiler_window, other.profiler_window),
         }
@@ -250,6 +255,20 @@ mod tests {
             applied.apply(&patch).unwrap();
             assert_eq!(applied.render.shadows, shadows);
             assert_eq!(applied.render.contact_shadows, contact_shadows);
+        }
+    }
+
+    #[test]
+    fn taa_toggle_round_trips_through_patch_to() {
+        let from = Settings::default();
+        assert!(from.render.taa);
+        for taa in [false, true] {
+            let mut to = from;
+            to.render.taa = taa;
+            let patch = from.patch_to(&to);
+            let mut applied = from;
+            applied.apply(&patch).unwrap();
+            assert_eq!(applied.render.taa, taa);
         }
     }
 }

@@ -152,6 +152,7 @@ pub enum DebugView {
     Wireframe,
     ShadowCascades,
     ContactShadows,
+    Velocity,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -270,6 +271,7 @@ pub struct SettingsChange {
     pub show_ground: Option<bool>,
     pub shadows: Option<bool>,
     pub contact_shadows: Option<bool>,
+    pub taa: Option<bool>,
     pub panels: Option<bool>,
     pub profiler_window: Option<bool>,
 }
@@ -393,6 +395,7 @@ pub struct SettingsState {
     pub show_ground: bool,
     pub shadows: bool,
     pub contact_shadows: bool,
+    pub taa: bool,
     pub panels: bool,
     pub profiler_window: bool,
 }
@@ -750,6 +753,7 @@ mod tests {
                 show_ground: true,
                 shadows: true,
                 contact_shadows: true,
+                taa: true,
                 panels: false,
                 profiler_window: false,
             },

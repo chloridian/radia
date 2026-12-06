@@ -8,6 +8,7 @@ use crate::{
 };
 
 pub(crate) const SCENE_COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) const VELOCITY: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 pub(crate) const BRIGHTNESS: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub(crate) const HIZ: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
@@ -25,6 +26,7 @@ pub(crate) struct Layouts {
     pub(crate) shadow_cascade: wgpu::BindGroupLayout,
     pub(crate) shadow_cull: wgpu::BindGroupLayout,
     pub(crate) contact_shadows: wgpu::BindGroupLayout,
+    pub(crate) taa: wgpu::BindGroupLayout,
     pub(crate) tone_map: wgpu::BindGroupLayout,
     pub(crate) copy: wgpu::BindGroupLayout,
     pub(crate) cull: wgpu::BindGroupLayout,
@@ -101,14 +103,20 @@ impl Layouts {
             },
             count: None,
         };
-        let compute_storage_texture = |binding| wgpu::BindGroupLayoutEntry {
+        let compute_storage_texture = |binding, format| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::StorageTexture {
                 access: wgpu::StorageTextureAccess::WriteOnly,
-                format: HIZ,
+                format,
                 view_dimension: wgpu::TextureViewDimension::D2,
             },
+            count: None,
+        };
+        let compute_sampler = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         };
         let fragment_uniform = wgpu::BindGroupLayoutEntry {
@@ -187,7 +195,19 @@ impl Layouts {
                 &[
                     compute_uniform,
                     compute_texture(1, wgpu::TextureSampleType::Depth),
-                    compute_storage_texture(2),
+                    compute_storage_texture(2, HIZ),
+                ],
+            ),
+            taa: layout(
+                "taa",
+                &[
+                    compute_uniform,
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_texture(2, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_texture(3, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_texture(4, wgpu::TextureSampleType::Depth),
+                    compute_sampler(5),
+                    compute_storage_texture(6, SCENE_COLOR),
                 ],
             ),
             tone_map: layout("tone map", &[texture(false, None)]),
@@ -210,12 +230,15 @@ impl Layouts {
             ),
             hiz_copy: layout(
                 "hiz copy",
-                &[compute_texture(0, wgpu::TextureSampleType::Depth), compute_storage_texture(1)],
+                &[
+                    compute_texture(0, wgpu::TextureSampleType::Depth),
+                    compute_storage_texture(1, HIZ),
+                ],
             ),
             hiz_downsample: layout(
                 "hiz downsample",
                 &[
-                    compute_storage_texture(1),
+                    compute_storage_texture(1, HIZ),
                     compute_texture(2, wgpu::TextureSampleType::Float { filterable: false }),
                 ],
             ),
@@ -258,6 +281,7 @@ pub(crate) struct Pipelines {
     pub(crate) cull_phase2: wgpu::ComputePipeline,
     pub(crate) shadow_cull: wgpu::ComputePipeline,
     pub(crate) contact_shadows: wgpu::ComputePipeline,
+    pub(crate) taa: wgpu::ComputePipeline,
     pub(crate) hiz_copy: wgpu::ComputePipeline,
     pub(crate) hiz_downsample: wgpu::ComputePipeline,
 }
@@ -286,6 +310,7 @@ impl Pipelines {
             "lit_mirrored",
             "brightness",
             "brightness_mirrored",
+            "taa",
             "tone_map",
             "copy_bgra8",
             "copy_rgba8",
@@ -312,6 +337,7 @@ pub(crate) fn build(
     let shadow_cull_module = compile(device, sources, &shader::SHADOW_CULL)?;
     let shadow_depth_module = compile(device, sources, &shader::SHADOW_DEPTH)?;
     let contact_shadows_module = compile(device, sources, &shader::CONTACT_SHADOWS)?;
+    let taa_module = compile(device, sources, &shader::TAA)?;
     let scope = ErrorScope::push(device);
     let depth_layout =
         pipeline_layout(device, "depth", &[Some(&layouts.frame), Some(&layouts.scene)]);
@@ -339,6 +365,7 @@ pub(crate) fn build(
     let shadow_cull_layout = pipeline_layout(device, "shadow cull", &[Some(&layouts.shadow_cull)]);
     let contact_shadows_layout =
         pipeline_layout(device, "contact shadows", &[Some(&layouts.contact_shadows)]);
+    let taa_layout = pipeline_layout(device, "taa", &[Some(&layouts.taa)]);
     let hiz_copy_layout = pipeline_layout(device, "hiz copy", &[Some(&layouts.hiz_copy)]);
     let hiz_downsample_layout =
         pipeline_layout(device, "hiz downsample", &[Some(&layouts.hiz_downsample)]);
@@ -381,7 +408,7 @@ pub(crate) fn build(
             },
         )
     };
-    let scene = |label, entry, format: wgpu::TextureFormat, front_face, polygon_mode| {
+    let scene = |label, entry, formats: &[wgpu::TextureFormat], front_face, polygon_mode| {
         let is_wireframe = polygon_mode == wgpu::PolygonMode::Line;
         let cull_mode = if is_wireframe { None } else { Some(wgpu::Face::Back) };
         let depth_write_enabled = Some(is_wireframe);
@@ -390,6 +417,8 @@ pub(crate) fn build(
         } else {
             wgpu::CompareFunction::Equal
         });
+        let targets: Vec<Option<wgpu::ColorTargetState>> =
+            formats.iter().copied().map(|format| Some(format.into())).collect();
         Pipeline::new(
             device,
             &wgpu::RenderPipelineDescriptor {
@@ -433,7 +462,7 @@ pub(crate) fn build(
                     module: &opaque,
                     entry_point: Some(entry),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(format.into())],
+                    targets: &targets,
                 }),
                 multiview_mask: None,
                 cache,
@@ -526,15 +555,21 @@ pub(crate) fn build(
             mirrored: shadow_depth("shadow depth mirrored", wgpu::FrontFace::Cw),
         },
         lit: FacePipelines {
-            normal: scene("lit", "fs_lit", SCENE_COLOR, wgpu::FrontFace::Ccw, fill),
-            mirrored: scene("lit mirrored", "fs_lit", SCENE_COLOR, wgpu::FrontFace::Cw, fill),
+            normal: scene("lit", "fs_lit", &[SCENE_COLOR, VELOCITY], wgpu::FrontFace::Ccw, fill),
+            mirrored: scene(
+                "lit mirrored",
+                "fs_lit",
+                &[SCENE_COLOR, VELOCITY],
+                wgpu::FrontFace::Cw,
+                fill,
+            ),
         },
         brightness: FacePipelines {
-            normal: scene("brightness", "fs_brightness", BRIGHTNESS, wgpu::FrontFace::Ccw, fill),
+            normal: scene("brightness", "fs_brightness", &[BRIGHTNESS], wgpu::FrontFace::Ccw, fill),
             mirrored: scene(
                 "brightness mirrored",
                 "fs_brightness",
-                BRIGHTNESS,
+                &[BRIGHTNESS],
                 wgpu::FrontFace::Cw,
                 fill,
             ),
@@ -543,7 +578,7 @@ pub(crate) fn build(
             scene(
                 "wireframe",
                 "fs_wireframe",
-                SCENE_COLOR,
+                &[SCENE_COLOR],
                 wgpu::FrontFace::Ccw,
                 wgpu::PolygonMode::Line,
             )
@@ -565,6 +600,7 @@ pub(crate) fn build(
             &contact_shadows_module,
             "cs_contact_shadows",
         ),
+        taa: compute("taa", &taa_layout, &taa_module, "cs_taa"),
         hiz_copy: compute("hiz copy", &hiz_copy_layout, &hiz, "cs_copy_depth"),
         hiz_downsample: compute("hiz downsample", &hiz_downsample_layout, &hiz, "cs_downsample"),
     };
