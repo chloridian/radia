@@ -55,7 +55,7 @@ pub enum OpenedMap {
     Test,
     ShadowTest,
     CullingStress,
-    File(MapFile),
+    File(Box<MapFile>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -235,7 +235,7 @@ fn open_target(library: &Path, target: &MapTarget) -> Result<OpenedMap, OpenErro
 
 fn read_file(path: &Path) -> Result<OpenedMap, OpenError> {
     match assets::read_map(path) {
-        Ok(file) => Ok(OpenedMap::File(file)),
+        Ok(file) => Ok(OpenedMap::File(Box::new(file))),
         Err(MapError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
             Err(OpenError::NotFound(format!("map {} wasn't found", path.display())))
         }

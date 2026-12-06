@@ -21,6 +21,7 @@ use crate::{
         Begin, Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output, Ready,
         SurfaceReply, SurfaceRequestId, SurfaceSize, ToRender, UploadProgress,
     },
+    ibl::EnvironmentMap,
     in_flight::{InFlight, SlotError},
     off_screen::OffScreen,
     overlay::{Overlay, OverlayError, OverlayHost, OverlayPass},
@@ -423,6 +424,7 @@ struct RenderLoop<O: Overlay> {
     next_request: SurfaceRequestId,
     generation: DeviceGeneration,
     recovery: RecoveryBudget,
+    environment: Option<Arc<EnvironmentMap>>,
     #[cfg(debug_assertions)]
     working_sources: Option<Sources>,
     #[cfg(debug_assertions)]
@@ -436,6 +438,13 @@ impl<O: Overlay> RenderLoop<O> {
             ToRender::Frame(frame) => self.draw(*frame),
             ToRender::Skip { frame, generation } => self.skip(frame, generation),
             ToRender::Surface(reply) => self.surface_arrived(reply),
+            ToRender::SetEnvironment(environment) => {
+                self.environment = environment.clone();
+                if let LoopState::Active(active) = &mut self.state {
+                    active.renderer.set_environment(environment);
+                }
+                Ok(())
+            }
             ToRender::SimulateDeviceLoss => self.simulate_device_loss(),
             #[cfg(debug_assertions)]
             ToRender::SetShaderReloadPaused(paused) => {
@@ -928,8 +937,11 @@ impl<O: Overlay> RenderLoop<O> {
         }
         let capabilities = active.gpu.capabilities;
         self.state = LoopState::Active(Box::new(active));
-        #[cfg(debug_assertions)]
         if let LoopState::Active(active) = &mut self.state {
+            if let Some(environment) = &self.environment {
+                active.renderer.set_environment(Some(Arc::clone(environment)));
+            }
+            #[cfg(debug_assertions)]
             active.renderer.set_shader_reload_paused(self.shader_reload_paused);
         }
         info!(generation = generation.get(), "GPU device recovered");
@@ -1156,6 +1168,7 @@ fn run<O: Overlay>(
         next_request: SurfaceRequestId::FIRST,
         generation,
         recovery: RecoveryBudget::default(),
+        environment: None,
         #[cfg(debug_assertions)]
         working_sources,
         #[cfg(debug_assertions)]

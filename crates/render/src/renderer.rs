@@ -23,8 +23,9 @@ use crate::thread::WakeMain;
 use crate::{
     atmosphere::{
         AERIAL_SIZE, AERIAL_WORKGROUP_SIZE, AtmosphereDirty, AtmosphereError, AtmosphereResources,
-        AtmosphereUniforms, MULTISCATTER_SIZE, SKY_VIEW_SIZE, SKY_WORKGROUP_SIZE,
-        SOLAR_EXPOSURE_SCALE, TRANSMITTANCE_SIZE, camera_altitude_km, sun_transmittance,
+        AtmosphereUniforms, MULTISCATTER_SIZE, SKY_MODE_EQUIRECTANGULAR, SKY_MODE_PROCEDURAL,
+        SKY_VIEW_SIZE, SKY_WORKGROUP_SIZE, SOLAR_EXPOSURE_SCALE, SkyParams, TRANSMITTANCE_SIZE,
+        camera_altitude_km, sun_transmittance,
     },
     budget,
     camera::Camera,
@@ -38,8 +39,8 @@ use crate::{
         TexturePool,
     },
     ibl::{
-        BRDF_LUT_SIZE, ENV_CUBE_FACES, ENV_CUBE_SIZE, IBL_WORKGROUP_SIZE, IblDirty, IblError,
-        IblOpaqueBindings, SkyIblResources, env_cube_mip_size,
+        BRDF_LUT_SIZE, ENV_CUBE_FACES, ENV_CUBE_SIZE, EnvironmentMap, IBL_WORKGROUP_SIZE, IblDirty,
+        IblEnsureOutcome, IblError, IblOpaqueBindings, SkyIblResources, env_cube_mip_size,
     },
     memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, MemoryError, Reservation, Submissions},
     pass::PassEncoder,
@@ -571,6 +572,10 @@ impl Renderer {
         Some(result)
     }
 
+    pub(crate) fn set_environment(&mut self, environment: Option<Arc<EnvironmentMap>>) {
+        self.ibl.set_environment(environment);
+    }
+
     pub(crate) fn error(&self) -> Option<&str> {
         self.draw_error.as_deref().or(self.shader_error.as_deref())
     }
@@ -831,44 +836,75 @@ impl Renderer {
         let altitude_km = camera_altitude_km(target.camera.position.y);
         let solar_irradiance =
             settings.light.color * settings.light.illuminance * SOLAR_EXPOSURE_SCALE;
-        let uniforms =
-            frame_uniforms(target.camera, settings, debug_view, view_projection, altitude_km);
-        gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let atmosphere_created = self.atmosphere.ensure(
             gpu,
             &mut self.memory,
             &self.layouts,
             &self.atmosphere_uniforms,
         )?;
-        let ibl_created = if let Some(sky_view) = self.atmosphere.sky_view_view() {
+        let ibl_outcome = if let Some(sky_view) = self.atmosphere.sky_view_view() {
             self.ibl.ensure(
                 gpu,
                 &mut self.memory,
+                self.submissions.last_submitted(),
                 &self.layouts,
                 &self.atmosphere_uniforms,
                 sky_view,
                 atmosphere_created,
             )?
         } else {
-            false
+            IblEnsureOutcome { targets_created: false, equirect_changed: false }
         };
-        if atmosphere_created || ibl_created {
+        if (atmosphere_created || ibl_outcome.targets_created || ibl_outcome.equirect_changed)
+            && let Some((equirect_view, equirect_sampler)) = self.ibl.equirect_binding()
+        {
+            self.atmosphere.update_sky_pass(
+                &gpu.device,
+                &self.layouts.sky_pass,
+                &self.atmosphere_uniforms,
+                equirect_view,
+                equirect_sampler,
+            );
+        }
+        if atmosphere_created || ibl_outcome.targets_created {
             self.shadow_groups.clear();
         }
+        let equirect = self.ibl.is_equirectangular();
+        let uniforms = frame_uniforms(
+            target.camera,
+            settings,
+            debug_view,
+            view_projection,
+            altitude_km,
+            equirect,
+        );
+        gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let atmosphere_uniforms = AtmosphereUniforms::new(
             inv_view_projection,
             target.camera.position,
             sun_dir,
             solar_irradiance,
+            SkyParams {
+                mode: if equirect { SKY_MODE_EQUIRECTANGULAR } else { SKY_MODE_PROCEDURAL },
+                intensity: settings.sky_intensity,
+                rotation_radians: settings.sky_rotation_degrees.to_radians(),
+            },
         );
         gpu.queue.write_buffer(
             &self.atmosphere_uniforms,
             0,
             bytemuck::bytes_of(&atmosphere_uniforms),
         );
-        let atmosphere_dirty =
-            self.atmosphere.prepare(sun_dir, solar_irradiance, altitude_km, view_projection);
-        let ibl_dirty = self.ibl.prepare(atmosphere_dirty.sky_view);
+        let atmosphere_dirty = if equirect {
+            AtmosphereDirty { transmittance: false, sky_view: false, aerial: false }
+        } else {
+            self.atmosphere.prepare(sun_dir, solar_irradiance, altitude_km, view_projection)
+        };
+        let ibl_dirty = self.ibl.prepare(
+            atmosphere_dirty.sky_view,
+            settings.sky_intensity,
+            settings.sky_rotation_degrees,
+        );
         let temporal_frame = self.shadow_frame_index % 64;
         if shadows_active {
             if self.cached_shadow_map.ensure(gpu, &mut self.memory)? {
@@ -1718,12 +1754,17 @@ fn record_ibl_passes(
         );
     }
     if dirty.env {
+        let (capture_pipeline, capture_group) = if ibl.is_equirectangular() {
+            (&pipelines.ibl_env_capture_equirect, &groups.env_capture_equirect)
+        } else {
+            (&pipelines.ibl_env_capture, &groups.env_capture)
+        };
         dispatch_compute_pass(
             encoder,
             queries.as_deref_mut(),
             profiler::marker!("IblEnvCapture", other),
-            &pipelines.ibl_env_capture,
-            &groups.env_capture,
+            capture_pipeline,
+            capture_group,
             [
                 ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
                 ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
@@ -2332,11 +2373,16 @@ fn frame_uniforms(
     debug_view: DebugView,
     view_projection: Mat4,
     altitude_km: f32,
+    equirect: bool,
 ) -> FrameUniforms {
     let light = settings.light;
-    let sun_dir = light.to_light.normalize_or(Vec3::Y);
-    let transmittance = sun_transmittance(altitude_km, sun_dir.y);
-    let attenuated_light = light.color * light.illuminance * transmittance * SOLAR_EXPOSURE_SCALE;
+    let attenuated_light = if equirect {
+        light.color * light.illuminance
+    } else {
+        let sun_dir = light.to_light.normalize_or(Vec3::Y);
+        let transmittance = sun_transmittance(altitude_km, sun_dir.y);
+        light.color * light.illuminance * transmittance * SOLAR_EXPOSURE_SCALE
+    };
     FrameUniforms {
         view_projection: view_projection.to_cols_array_2d(),
         camera_position: camera.position.to_array(),

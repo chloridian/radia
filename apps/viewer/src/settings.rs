@@ -7,6 +7,8 @@ use thiserror::Error;
 
 pub const EV100: RangeInclusive<f32> = -10.0..=24.0;
 pub const ILLUMINANCE: RangeInclusive<f32> = 0.0..=200_000.0;
+pub const SKY_INTENSITY: RangeInclusive<f32> = 0.0..=100_000.0;
+pub const SKY_ROTATION_DEGREES: RangeInclusive<f32> = 0.0..=360.0;
 pub const FOV_DEGREES: RangeInclusive<f32> = 30.0..=100.0;
 pub const FRAME_LIMIT: RangeInclusive<u32> = 30..=1000;
 
@@ -33,6 +35,8 @@ pub struct SettingsPatch {
     pub show_ground: Option<bool>,
     pub shadows: Option<bool>,
     pub contact_shadows: Option<bool>,
+    pub sky_intensity: Option<f32>,
+    pub sky_rotation_degrees: Option<f32>,
     pub panels: Option<bool>,
     pub profiler_window: Option<bool>,
 }
@@ -96,6 +100,13 @@ impl Settings {
         if let Some(contact_shadows) = patch.contact_shadows {
             render.contact_shadows = contact_shadows;
         }
+        if let Some(sky_intensity) = patch.sky_intensity {
+            render.sky_intensity = within("the sky intensity", sky_intensity, SKY_INTENSITY)?;
+        }
+        if let Some(sky_rotation_degrees) = patch.sky_rotation_degrees {
+            render.sky_rotation_degrees =
+                within("the sky rotation", sky_rotation_degrees, SKY_ROTATION_DEGREES)?;
+        }
         if let Some(fov) = patch.fov_degrees {
             next.fov_degrees = within("the field of view", fov, FOV_DEGREES)?;
         }
@@ -130,6 +141,8 @@ impl Settings {
             show_ground: changed(from.show_ground, to.show_ground),
             shadows: changed(from.shadows, to.shadows),
             contact_shadows: changed(from.contact_shadows, to.contact_shadows),
+            sky_intensity: changed(from.sky_intensity, to.sky_intensity),
+            sky_rotation_degrees: changed(from.sky_rotation_degrees, to.sky_rotation_degrees),
             panels: changed(self.panels, other.panels),
             profiler_window: changed(self.profiler_window, other.profiler_window),
         }
@@ -192,6 +205,10 @@ mod tests {
                 render_size: SurfaceSize::new(256, 8192).map(RenderSize::Fixed),
                 ..SettingsPatch::default()
             },
+            SettingsPatch { sky_intensity: Some(-1.0), ..SettingsPatch::default() },
+            SettingsPatch { sky_intensity: Some(100_001.0), ..SettingsPatch::default() },
+            SettingsPatch { sky_rotation_degrees: Some(-0.1), ..SettingsPatch::default() },
+            SettingsPatch { sky_rotation_degrees: Some(360.1), ..SettingsPatch::default() },
         ];
         for invalid in cases {
             let mut settings = Settings::default();

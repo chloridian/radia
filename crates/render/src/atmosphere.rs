@@ -41,6 +41,16 @@ const ALTITUDE_EPSILON_KM: f32 = 1e-5;
 const VIEW_PROJ_EPSILON: f32 = 1e-6;
 const HORIZONTAL_BASIS_EPSILON_SQ: f32 = 1e-8;
 
+pub(crate) const SKY_MODE_PROCEDURAL: u32 = 0;
+pub(crate) const SKY_MODE_EQUIRECTANGULAR: u32 = 1;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SkyParams {
+    pub(crate) mode: u32,
+    pub(crate) intensity: f32,
+    pub(crate) rotation_radians: f32,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct AtmosphereUniforms {
@@ -52,9 +62,11 @@ pub(crate) struct AtmosphereUniforms {
     pub(crate) solar_irradiance: [f32; 3],
     pub(crate) aerial_max_distance_km: f32,
     pub(crate) sky_view_basis_x: [f32; 3],
-    pub(crate) _pad0: f32,
+    pub(crate) sky_mode: u32,
     pub(crate) sky_view_basis_z: [f32; 3],
-    pub(crate) _pad1: f32,
+    pub(crate) sky_intensity: f32,
+    pub(crate) sky_rotation_radians: f32,
+    pub(crate) _pad: [f32; 3],
 }
 
 impl AtmosphereUniforms {
@@ -64,6 +76,7 @@ impl AtmosphereUniforms {
         camera_position: Vec3,
         sun_direction: Vec3,
         solar_irradiance: Vec3,
+        sky: SkyParams,
     ) -> Self {
         let sun_dir = sun_direction.normalize_or(Vec3::Y);
         let (basis_x, basis_z) = sky_view_basis(sun_dir);
@@ -76,9 +89,11 @@ impl AtmosphereUniforms {
             solar_irradiance: solar_irradiance.max(Vec3::ZERO).to_array(),
             aerial_max_distance_km: AERIAL_MAX_DISTANCE_KM,
             sky_view_basis_x: basis_x.to_array(),
-            _pad0: 0.0,
+            sky_mode: sky.mode,
             sky_view_basis_z: basis_z.to_array(),
-            _pad1: 0.0,
+            sky_intensity: sky.intensity,
+            sky_rotation_radians: sky.rotation_radians,
+            _pad: [0.0; 3],
         }
     }
 }
@@ -110,7 +125,6 @@ pub(crate) struct AtmosphereBindGroups {
     pub(crate) multiscatter: wgpu::BindGroup,
     pub(crate) sky_view: wgpu::BindGroup,
     pub(crate) aerial: wgpu::BindGroup,
-    pub(crate) sky_pass: wgpu::BindGroup,
 }
 
 struct AtmosphereTargets {
@@ -118,12 +132,13 @@ struct AtmosphereTargets {
     _multiscatter: wgpu::Texture,
     _sky_view: wgpu::Texture,
     _aerial: wgpu::Texture,
-    _transmittance_view: wgpu::TextureView,
+    transmittance_view: wgpu::TextureView,
     _multiscatter_view: wgpu::TextureView,
     sky_view_view: wgpu::TextureView,
     aerial_view: wgpu::TextureView,
-    _sampler: wgpu::Sampler,
+    sampler: wgpu::Sampler,
     groups: AtmosphereBindGroups,
+    sky_pass_group: Option<wgpu::BindGroup>,
     reservation: Reservation,
 }
 
@@ -277,25 +292,6 @@ impl AtmosphereResources {
                 },
             ],
         });
-        let sky_pass_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sky pass"),
-            layout: &layouts.sky_pass,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&sky_view_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&transmittance_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
         if let Some(error) = scope.pop() {
             memory.release_unused(reservation);
             return Err(AtmosphereError::Create(error.to_string()));
@@ -305,22 +301,62 @@ impl AtmosphereResources {
             _multiscatter: multiscatter,
             _sky_view: sky_view,
             _aerial: aerial,
-            _transmittance_view: transmittance_view,
+            transmittance_view,
             _multiscatter_view: multiscatter_view,
             sky_view_view,
             aerial_view,
-            _sampler: sampler,
+            sampler,
             groups: AtmosphereBindGroups {
                 transmittance: transmittance_group,
                 multiscatter: multiscatter_group,
                 sky_view: sky_view_group,
                 aerial: aerial_group,
-                sky_pass: sky_pass_group,
             },
+            sky_pass_group: None,
             reservation,
         });
         self.invalidate();
         Ok(true)
+    }
+
+    pub(crate) fn update_sky_pass(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        uniforms: &wgpu::Buffer,
+        equirect_view: &wgpu::TextureView,
+        equirect_sampler: &wgpu::Sampler,
+    ) {
+        let Some(targets) = &mut self.targets else {
+            return;
+        };
+        targets.sky_pass_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky pass"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&targets.sky_view_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&targets.transmittance_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&targets.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(equirect_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(equirect_sampler),
+                },
+            ],
+        }));
     }
 
     pub(crate) fn prepare(
@@ -385,7 +421,7 @@ impl AtmosphereResources {
 
     #[must_use]
     pub(crate) fn sky_pass_group(&self) -> Option<&wgpu::BindGroup> {
-        self.targets.as_ref().map(|targets| &targets.groups.sky_pass)
+        self.targets.as_ref()?.sky_pass_group.as_ref()
     }
 
     #[must_use]
@@ -504,7 +540,7 @@ mod tests {
     #[test]
     fn atmosphere_uniforms_is_16_byte_aligned() {
         assert_eq!(size_of::<AtmosphereUniforms>() % 16, 0);
-        assert_eq!(size_of::<AtmosphereUniforms>(), 144);
+        assert_eq!(size_of::<AtmosphereUniforms>(), 160);
     }
 
     #[test]

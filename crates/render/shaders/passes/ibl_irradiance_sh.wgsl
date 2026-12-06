@@ -1,7 +1,7 @@
 const PI: f32 = 3.14159265358979;
 const SH_WORKGROUP_SIZE: u32 = 64u;
 
-@group(0) @binding(0) var env_mip2: texture_2d_array<f32>;
+@group(0) @binding(0) var env_mip: texture_2d_array<f32>;
 @group(0) @binding(1) var<storage, read_write> irradiance_sh: array<vec4f, 9>;
 
 var<workgroup> sh_accum: array<array<vec4f, 9>, 64>;
@@ -21,7 +21,7 @@ fn cube_face_direction(face: u32, uv: vec2f) -> vec3f {
 
 @compute @workgroup_size(64, 1, 1)
 fn cs_ibl_irradiance_sh(@builtin(local_invocation_index) lid: u32) {
-    let dims = textureDimensions(env_mip2);
+    let dims = textureDimensions(env_mip);
     let face_texels = dims.x * dims.y;
     let total_texels = face_texels * 6u;
 
@@ -40,7 +40,7 @@ fn cs_ibl_irradiance_sh(@builtin(local_invocation_index) lid: u32) {
         let uv = (vec2f(f32(x), f32(y)) + vec2f(0.5)) / vec2f(dims) * 2.0 - vec2f(1.0);
         let n = cube_face_direction(face, uv);
         let d_omega = 4.0 / pow(1.0 + uv.x * uv.x + uv.y * uv.y, 1.5);
-        let radiance = textureLoad(env_mip2, vec2i(i32(x), i32(y)), i32(face), 0).rgb;
+        let radiance = textureLoad(env_mip, vec2i(i32(x), i32(y)), i32(face), 0).rgb;
         let weighted = radiance * d_omega;
 
         local_sh[0] += weighted * 0.28209479;

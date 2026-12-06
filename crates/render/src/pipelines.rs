@@ -403,6 +403,8 @@ impl Layouts {
                     fragment_filterable_texture(1),
                     fragment_filterable_texture(2),
                     fragment_filtering_sampler(3),
+                    fragment_filterable_texture(4),
+                    fragment_filtering_sampler(5),
                 ],
             ),
             ibl_brdf_lut: layout("ibl brdf lut", &[compute_storage_texture(0, IBL_LUT_FORMAT)]),
@@ -478,6 +480,7 @@ pub(crate) struct Pipelines {
     pub(crate) sky_pass: Pipeline,
     pub(crate) ibl_brdf_lut: wgpu::ComputePipeline,
     pub(crate) ibl_env_capture: wgpu::ComputePipeline,
+    pub(crate) ibl_env_capture_equirect: wgpu::ComputePipeline,
     pub(crate) ibl_prefilter: wgpu::ComputePipeline,
     pub(crate) ibl_irradiance_sh: wgpu::ComputePipeline,
 }
@@ -506,6 +509,7 @@ impl Pipelines {
             "sky_aerial",
             "ibl_brdf_lut",
             "ibl_env_capture",
+            "ibl_env_capture_equirect",
             "ibl_prefilter",
             "ibl_irradiance_sh",
             "depth_prepass",
@@ -552,6 +556,8 @@ pub(crate) fn build(
     let sky_pass_module = compile(device, sources, &shader::SKY_PASS)?;
     let ibl_brdf_lut_module = compile(device, sources, &shader::IBL_BRDF_LUT)?;
     let ibl_env_capture_module = compile(device, sources, &shader::IBL_ENV_CAPTURE)?;
+    let ibl_env_capture_equirect_module =
+        compile(device, sources, &shader::IBL_ENV_CAPTURE_EQUIRECT)?;
     let ibl_prefilter_module = compile(device, sources, &shader::IBL_PREFILTER)?;
     let ibl_irradiance_sh_module = compile(device, sources, &shader::IBL_IRRADIANCE_SH)?;
     let scope = ErrorScope::push(device);
@@ -891,6 +897,12 @@ pub(crate) fn build(
             &ibl_env_capture_layout,
             &ibl_env_capture_module,
             "cs_ibl_env_capture",
+        ),
+        ibl_env_capture_equirect: compute(
+            "ibl env capture equirect",
+            &ibl_env_capture_layout,
+            &ibl_env_capture_equirect_module,
+            "cs_ibl_env_capture_equirect",
         ),
         ibl_prefilter: compute(
             "ibl prefilter",

@@ -32,6 +32,7 @@ pub enum PanelAction {
     OpenMap(MapTarget),
     OpenLibraryFolder,
     JumpToView(String),
+    ClearEnvironment,
 }
 
 pub fn show_maps(

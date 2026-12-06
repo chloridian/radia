@@ -34,9 +34,13 @@ struct AtmosphereUniforms {
     solar_irradiance: vec3f,
     aerial_max_distance_km: f32,
     sky_view_basis_x: vec3f,
-    _pad0: f32,
+    sky_mode: u32,
     sky_view_basis_z: vec3f,
+    sky_intensity: f32,
+    sky_rotation_radians: f32,
+    _pad0: f32,
     _pad1: f32,
+    _pad2: f32,
 }
 
 struct MediumSample {
@@ -216,4 +220,21 @@ fn reconstruct_view_ray(atmosphere: AtmosphereUniforms, uv: vec2f) -> vec3f {
         return atmo_safe_normalize(far.xyz / far.w - atmosphere.camera_position, vec3f(0.0, 0.0, -1.0));
     }
     return atmo_safe_normalize(far.xyz, vec3f(0.0, 0.0, -1.0));
+}
+
+fn equirectangular_uv(dir: vec3f, rotation_radians: f32) -> vec2f {
+    let cos_r = cos(rotation_radians);
+    let sin_r = sin(rotation_radians);
+    let rot_dir = vec3f(
+        dir.x * cos_r + dir.z * sin_r,
+        dir.y,
+        -dir.x * sin_r + dir.z * cos_r,
+    );
+    var phi = 0.0;
+    if abs(rot_dir.x) > 1e-7 || abs(rot_dir.z) > 1e-7 {
+        phi = atan2(rot_dir.z, rot_dir.x);
+    }
+    let u = fract(phi / (2.0 * ATMO_PI) + 0.5);
+    let v = acos(clamp(rot_dir.y, -1.0, 1.0)) / ATMO_PI;
+    return vec2f(u, v);
 }

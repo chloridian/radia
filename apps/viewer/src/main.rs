@@ -1,6 +1,7 @@
 mod app;
 mod benchmark;
 mod captures;
+mod environment;
 mod fatal;
 mod frames;
 mod input;

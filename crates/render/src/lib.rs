@@ -44,6 +44,7 @@ pub use graph::{
     GraphLimits, MAX_PASSES, MAX_TEXTURES, PassResources, Plan, RenderPassDesc, SlotDesc,
     TextureDesc, TextureId as GraphTextureId,
 };
+pub use ibl::{EnvironmentMap, EnvironmentMapError, MAX_ENVIRONMENT_HEIGHT, MAX_ENVIRONMENT_WIDTH};
 pub use memory::{MemoryCategory, MemoryError, Reservation};
 pub use overlay::{Overlay, OverlayError, OverlayGpu};
 pub use pass::{PassEncoder, Pipeline};

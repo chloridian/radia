@@ -37,6 +37,7 @@ egui-wgpu = { version = "0.38.0", default-features = false }
 egui-winit = { version = "0.38.0", default-features = false, features = [
     "clipboard",
 ] }
+exr = { version = "1.74.3", default-features = false }
 futures-executor = { version = "0.3.34", default-features = false, features = [
     "std",
 ] }

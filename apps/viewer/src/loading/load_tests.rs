@@ -24,6 +24,7 @@ fn test_map(models: Vec<PathBuf>) -> MapFile {
         light: None,
         ev100: None,
         start: None,
+        environment: None,
     }
 }
 

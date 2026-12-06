@@ -189,20 +189,22 @@ fn fs_lit(in: VertexOut) -> @location(0) vec4f {
             );
             let shadow = select(0.0, mask_shadow, dot(geometric, to_light) > 0.0);
             var lit = shade_surface(surface, to_view, shadow);
-            let dist_km = length(in.world - frame.camera_position) * 0.001;
-            let ap_fade = smoothstep(0.005, 0.025, dist_km);
-            if ap_fade > 0.0 {
-                let slice = sqrt(saturate(dist_km / max(atmosphere.aerial_max_distance_km, 0.001)));
-                let clip_pos = frame.view_projection * vec4f(in.world, 1.0);
-                let ndc = clip_pos.xy / max(abs(clip_pos.w), 1e-6);
-                let screen_uv = saturate(vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5));
-                let ap = textureSampleLevel(
-                    aerial_perspective_lut,
-                    env_sampler,
-                    vec3f(screen_uv, slice),
-                    0.0,
-                );
-                lit = mix(lit, lit * ap.a + ap.rgb, ap_fade);
+            if atmosphere.sky_mode == 0u {
+                let dist_km = length(in.world - frame.camera_position) * 0.001;
+                let ap_fade = smoothstep(0.005, 0.025, dist_km);
+                if ap_fade > 0.0 {
+                    let slice = sqrt(saturate(dist_km / max(atmosphere.aerial_max_distance_km, 0.001)));
+                    let clip_pos = frame.view_projection * vec4f(in.world, 1.0);
+                    let ndc = clip_pos.xy / max(abs(clip_pos.w), 1e-6);
+                    let screen_uv = saturate(vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5));
+                    let ap = textureSampleLevel(
+                        aerial_perspective_lut,
+                        env_sampler,
+                        vec3f(screen_uv, slice),
+                        0.0,
+                    );
+                    lit = mix(lit, lit * ap.a + ap.rgb, ap_fade);
+                }
             }
             return vec4f(limit_half(lit * frame.exposure), 1.0);
         }

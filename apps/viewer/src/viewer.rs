@@ -1,7 +1,7 @@
 #[cfg(debug_assertions)]
 use std::mem;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process,
     sync::Arc,
     time::{Duration, Instant},
@@ -11,15 +11,15 @@ use anyhow::Context;
 use assets::MapFile;
 use glam::{Vec2, Vec3};
 use mcp::{
-    CameraChange, CameraState, Change, MapState, Pending, Read, Reply, Request, SavedViewState,
-    State, ToolError,
+    CameraChange, CameraState, Change, EnvironmentState, MapState, Pending, Read, Reply, Request,
+    SavedViewState, State, ToolError,
 };
 use profiler::Profiler;
 use render::{
     AdapterSummary, Begin, Camera, Capabilities, CloseOutcome, DeviceGeneration, DirectionalLight,
-    Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output, ProfilerWindowUpdate,
-    Ready, RenderStart, RenderThread, ResourcesSnapshot, SendFailure, SurfaceReply, SurfaceSize,
-    ThreadExit, ToRender, WakeMain,
+    EnvironmentMap, Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output,
+    ProfilerWindowUpdate, Ready, RenderStart, RenderThread, ResourcesSnapshot, SendFailure,
+    SurfaceReply, SurfaceSize, ThreadExit, ToRender, WakeMain,
 };
 #[cfg(debug_assertions)]
 use render::{ShaderCheck, ShaderCheckError};
@@ -38,6 +38,7 @@ use crate::{
     Launch,
     benchmark::{Benchmark, FrameAction, ReportContext, SavedState, StartError},
     captures::Captures,
+    environment::EnvironmentLoader,
     frames::FrameClock,
     input::{Command, Input},
     loading::{
@@ -95,6 +96,7 @@ pub struct Viewer {
     profiler_error: Option<String>,
     world: World,
     loader: Loader,
+    environment: EnvironmentLoader,
     map_picker: MapPickerState,
     launch_open: Option<Ticket>,
     ui_list_ticket: Option<Ticket>,
@@ -163,6 +165,8 @@ impl Viewer {
         )
         .context("starting the render thread")?;
         let captures = Captures::start(Arc::clone(&wake));
+        let environment =
+            EnvironmentLoader::start(Arc::clone(&wake)).context("starting environment loader")?;
         let mcp = McpBridge::start(wake, launch.mcp);
         Ok(Self {
             ui: Ui::new(&window),
@@ -183,6 +187,7 @@ impl Viewer {
             profiler_error: None,
             world,
             loader,
+            environment,
             map_picker: MapPickerState::default(),
             launch_open,
             ui_list_ticket: None,
@@ -230,6 +235,8 @@ impl Viewer {
         let capture_outcome = self.captures.close(capture_limit);
         let loader_limit = deadline.saturating_duration_since(Instant::now());
         self.loader.close(loader_limit);
+        let environment_limit = deadline.saturating_duration_since(Instant::now());
+        self.environment.close(environment_limit);
         let outcome = if render_outcome == CloseOutcome::TimedOut
             || capture_outcome == CloseOutcome::TimedOut
         {
@@ -372,6 +379,7 @@ impl Viewer {
         self.check_shader_check_timeouts(now);
         self.loader.pump(&mut self.world);
         self.drain_map_files();
+        self.drain_environment()?;
         while let Some(message) = self.render.receive() {
             match message {
                 FromRender::DeviceReady { generation, adapter, capabilities } => {
@@ -485,6 +493,7 @@ impl Viewer {
             let mut handler = McpHandler {
                 world: &self.world,
                 loader: &mut self.loader,
+                environment: &mut self.environment,
                 map_requests: &mut self.map_requests,
                 profiler: &mut self.profiler,
                 logs: &self.logs,
@@ -495,6 +504,7 @@ impl Viewer {
                 settings: &mut self.settings,
                 frames: &mut self.frames,
                 last_step: &mut self.last_step,
+                needs_device_frame: &mut self.needs_device_frame,
                 benchmark: &mut self.benchmark,
                 capabilities: self.capabilities,
                 draw_error: self.draw_error.as_deref(),
@@ -593,6 +603,7 @@ impl Viewer {
             mcp_error: self.mcp.error(),
             mcp_address: self.mcp.address(),
             map_status: map_status.as_ref(),
+            environment: self.environment.ui_status(),
             views: &views,
             benchmark_running: self.benchmark.is_running(),
         };
@@ -652,6 +663,13 @@ impl Viewer {
                 {
                     self.last_step = None;
                 }
+            }
+            PanelAction::ClearEnvironment => {
+                if self.benchmark.is_running() {
+                    return;
+                }
+                self.environment.clear();
+                self.send_environment_best_effort(None);
             }
         }
     }
@@ -877,6 +895,7 @@ impl Viewer {
         let reply = match &check.result {
             Ok(()) | Err(ShaderCheckError::Shader(_)) => Ok(build_state(StateInputs {
                 map: self.loader.status().as_ref().map(mcp_bridge::map_status),
+                environment: self.environment.mcp_state(),
                 saved_views: mcp_bridge::saved_views(&self.loader.views()),
                 benchmark: &self.benchmark,
                 navigation: &self.navigation,
@@ -1033,11 +1052,52 @@ impl Viewer {
         self.map_requests.finish_loads(self.loader.status().as_ref());
     }
 
+    fn drain_environment(&mut self) -> Result<(), String> {
+        if let Some(loaded) = self.environment.poll() {
+            match self.render.send(ToRender::SetEnvironment(Some(loaded.map))) {
+                Ok(()) => {
+                    self.needs_device_frame = true;
+                    if let Some(waiter) = loaded.waiter
+                        && !waiter.is_abandoned()
+                    {
+                        waiter.reply(Ok(Reply::Environment(loaded.state)));
+                    }
+                }
+                Err(failure) => {
+                    if let Some(waiter) = loaded.waiter
+                        && !waiter.is_abandoned()
+                    {
+                        let error = match failure {
+                            SendFailure::Full => ToolError::Busy,
+                            SendFailure::Stopped => ToolError::Closed,
+                        };
+                        waiter.reply(Err(error));
+                    }
+                    return Err(match failure {
+                        SendFailure::Full => "the queue to the render thread is full".to_owned(),
+                        SendFailure::Stopped => "the render thread stopped".to_owned(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn send_environment_best_effort(&mut self, environment: Option<Arc<EnvironmentMap>>) {
+        if let Err(failure) = self.render.send(ToRender::SetEnvironment(environment)) {
+            warn!(?failure, "failed to update environment on render thread");
+        } else {
+            self.needs_device_frame = true;
+        }
+    }
+
     fn switch_map(&mut self, map: OpenedMap) -> Option<OpenId> {
+        let mut map_environment = None;
         let open = match map {
             OpenedMap::File(file) => {
                 apply_map_settings(&mut self.settings, Some(&file));
-                self.loader.open_map(file, &mut self.world)
+                map_environment = file.environment.as_ref().map(|env| env.path.clone());
+                self.loader.open_map(*file, &mut self.world)
             }
             OpenedMap::Test => {
                 let test_scene = match default::build() {
@@ -1085,6 +1145,13 @@ impl Viewer {
                 self.loader.open_procedural("culling_stress", scene_changes, culling::views())
             }
         };
+        self.environment.clear();
+        self.send_environment_best_effort(None);
+        if let Some(env_path) = map_environment
+            && let Err(error) = self.environment.request_load(env_path.clone(), None)
+        {
+            warn!(path = %env_path.display(), %error, "failed to queue map environment load");
+        }
         self.navigation = initial_view(&self.loader.views(), &mut self.settings);
         self.last_step = None;
         Some(open)
@@ -1101,6 +1168,7 @@ impl Viewer {
 struct McpHandler<'v> {
     world: &'v World,
     loader: &'v mut Loader,
+    environment: &'v mut EnvironmentLoader,
     map_requests: &'v mut MapRequests,
     profiler: &'v mut Profiler,
     logs: &'v LogBuffer,
@@ -1111,6 +1179,7 @@ struct McpHandler<'v> {
     settings: &'v mut Settings,
     frames: &'v mut FrameClock,
     last_step: &'v mut Option<Instant>,
+    needs_device_frame: &'v mut bool,
     benchmark: &'v mut Benchmark,
     capabilities: Option<Capabilities>,
     draw_error: Option<&'v str>,
@@ -1182,6 +1251,29 @@ impl McpHandler<'_> {
                     }
                 }
             }
+            Request::SetEnvironment { .. } if self.benchmark.is_running() => {
+                pending.reply(Err(ToolError::BenchmarkRunning));
+            }
+            Request::SetEnvironment { path } => match path.clone() {
+                Some(path) => {
+                    if let Err(error) =
+                        self.environment.request_load(PathBuf::from(path), Some(pending))
+                    {
+                        warn!(%error, "failed to queue environment load");
+                    }
+                }
+                None => {
+                    let state = self.environment.clear();
+                    match self.render.send(ToRender::SetEnvironment(None)) {
+                        Ok(()) => {
+                            *self.needs_device_frame = true;
+                            pending.reply(Ok(Reply::Environment(state)));
+                        }
+                        Err(SendFailure::Full) => pending.reply(Err(ToolError::Busy)),
+                        Err(SendFailure::Stopped) => pending.reply(Err(ToolError::Closed)),
+                    }
+                }
+            },
             Request::Capture(_) if self.benchmark.is_running() => {
                 pending.reply(Err(ToolError::BenchmarkRunning));
             }
@@ -1366,6 +1458,7 @@ impl McpHandler<'_> {
     fn state(&self) -> State {
         build_state(StateInputs {
             map: self.loader.status().as_ref().map(mcp_bridge::map_status),
+            environment: self.environment.mcp_state(),
             saved_views: mcp_bridge::saved_views(&self.loader.views()),
             benchmark: self.benchmark,
             navigation: self.navigation,
@@ -1382,6 +1475,7 @@ impl McpHandler<'_> {
 
 struct StateInputs<'a> {
     map: Option<MapState>,
+    environment: EnvironmentState,
     saved_views: Vec<SavedViewState>,
     benchmark: &'a Benchmark,
     navigation: &'a Navigation,
@@ -1404,6 +1498,7 @@ fn build_state(inputs: StateInputs<'_>) -> State {
         frame: inputs.last_frame,
         build: if cfg!(debug_assertions) { "dev" } else { "release" },
         map: inputs.map,
+        environment: inputs.environment,
         camera: CameraState {
             position: camera.position.to_array(),
             forward: forward.to_array(),
@@ -1521,14 +1616,27 @@ fn apply_map_settings(settings: &mut Settings, map: Option<&MapFile>) {
         })
         .unwrap_or(defaults.light);
     let ev100 = map.and_then(|file| file.ev100).unwrap_or(defaults.ev100);
-    let patch =
-        SettingsPatch { ev100: Some(ev100), light: Some(light), ..SettingsPatch::default() };
+    let sky_intensity = map
+        .and_then(|file| file.environment.as_ref().map(|env| env.intensity))
+        .unwrap_or(defaults.sky_intensity);
+    let sky_rotation_degrees = map
+        .and_then(|file| file.environment.as_ref().map(|env| env.rotation_degrees))
+        .unwrap_or(defaults.sky_rotation_degrees);
+    let patch = SettingsPatch {
+        ev100: Some(ev100),
+        light: Some(light),
+        sky_intensity: Some(sky_intensity),
+        sky_rotation_degrees: Some(sky_rotation_degrees),
+        ..SettingsPatch::default()
+    };
     if let Err(error) = settings.apply(&patch) {
         let name = map.map_or("test", |file| file.name.as_str());
         warn!(map = %name, %error, "the map's settings weren't applied");
         let fallback = SettingsPatch {
             ev100: Some(defaults.ev100),
             light: Some(defaults.light),
+            sky_intensity: Some(defaults.sky_intensity),
+            sky_rotation_degrees: Some(defaults.sky_rotation_degrees),
             ..SettingsPatch::default()
         };
         if let Err(fallback_error) = settings.apply(&fallback) {

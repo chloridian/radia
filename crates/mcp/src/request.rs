@@ -47,6 +47,7 @@ pub enum Request {
     Change(ChangeId, Change),
     ListMaps(Page),
     OpenMap { target: MapTarget, wait: bool },
+    SetEnvironment { path: Option<String> },
     Capture(CaptureArgs),
     ReadPixels(ReadPixelsArgs),
     CompareCaptures(CompareCapturesArgs),
@@ -259,6 +260,10 @@ pub struct SettingsChange {
     pub show_ground: Option<bool>,
     pub shadows: Option<bool>,
     pub contact_shadows: Option<bool>,
+    #[schemars(description = "HDR environment intensity multiplier, from 0 to 100,000.")]
+    pub sky_intensity: Option<f32>,
+    #[schemars(description = "HDR environment azimuth rotation in degrees, from 0 to 360.")]
+    pub sky_rotation_degrees: Option<f32>,
     pub panels: Option<bool>,
     pub profiler_window: Option<bool>,
 }
@@ -270,6 +275,7 @@ pub enum Reply {
     Objects(Objects),
     Maps(MapList),
     Map(Box<MapState>),
+    Environment(EnvironmentState),
     Resources(Box<Resources>),
     Logs(Logs),
     Profile(Box<Profile>),
@@ -297,6 +303,7 @@ pub struct State {
     pub frame: Option<u64>,
     pub build: &'static str,
     pub map: Option<MapState>,
+    pub environment: EnvironmentState,
     pub camera: CameraState,
     pub saved_views: Vec<SavedViewState>,
     pub settings: SettingsState,
@@ -353,6 +360,14 @@ pub struct MapState {
     pub cpu_budget_bytes: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EnvironmentState {
+    pub mode: &'static str,
+    pub path: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CameraState {
     pub position: [f32; 3],
@@ -380,6 +395,8 @@ pub struct SettingsState {
     pub show_ground: bool,
     pub shadows: bool,
     pub contact_shadows: bool,
+    pub sky_intensity: f32,
+    pub sky_rotation_degrees: f32,
     pub panels: bool,
     pub profiler_window: bool,
 }
@@ -729,6 +746,8 @@ mod tests {
                 show_ground: true,
                 shadows: true,
                 contact_shadows: true,
+                sky_intensity: 1.0,
+                sky_rotation_degrees: 0.0,
                 panels: false,
                 profiler_window: false,
             },

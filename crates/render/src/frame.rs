@@ -1,4 +1,4 @@
-use std::{fmt, num::NonZeroU32, time::Instant};
+use std::{fmt, num::NonZeroU32, sync::Arc, time::Instant};
 
 use profiler::{RenderFrame, RenderProfile};
 #[cfg(debug_assertions)]
@@ -8,6 +8,7 @@ use crate::{
     camera::Camera,
     capture::{CaptureRequest, CaptureResult},
     device::{AdapterSummary, Capabilities, DeviceGeneration},
+    ibl::EnvironmentMap,
     memory::MIB,
     overlay::{Overlay, OverlayError},
     profiler_window::{ProfilerWindowOutcome, ProfilerWindowUpdate},
@@ -107,6 +108,7 @@ pub enum ToRender<O: Overlay> {
         generation: DeviceGeneration,
     },
     Surface(SurfaceReply),
+    SetEnvironment(Option<Arc<EnvironmentMap>>),
     SimulateDeviceLoss,
     #[cfg(debug_assertions)]
     SetShaderReloadPaused(bool),

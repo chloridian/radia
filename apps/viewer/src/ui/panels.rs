@@ -1,6 +1,9 @@
 use std::net::SocketAddr;
 
-use egui::{Checkbox, CollapsingHeader, ComboBox, DragValue, Grid, RichText, ScrollArea, Slider};
+use egui::{
+    Button, Checkbox, CollapsingHeader, ComboBox, DragValue, Grid, Label, RichText, ScrollArea,
+    Slider,
+};
 use glam::Vec3;
 use profiler::Profiler;
 use render::{DebugView, RenderSize, SurfaceSize, ToneMapper};
@@ -8,8 +11,12 @@ use world::World;
 
 use super::maps::{self, MapPickerState, PanelAction};
 use crate::{
+    environment::EnvironmentUiStatus,
     loading::MapStatus,
-    settings::{EV100, FOV_DEGREES, FRAME_LIMIT, ILLUMINANCE, RENDER_SIDE, Settings},
+    settings::{
+        EV100, FOV_DEGREES, FRAME_LIMIT, ILLUMINANCE, RENDER_SIDE, SKY_INTENSITY,
+        SKY_ROTATION_DEGREES, Settings,
+    },
     views::View,
 };
 
@@ -57,6 +64,7 @@ pub struct Panels<'a> {
     pub mcp_error: Option<&'a str>,
     pub mcp_address: Option<SocketAddr>,
     pub map_status: Option<&'a MapStatus>,
+    pub environment: EnvironmentUiStatus<'a>,
     pub views: &'a [View],
     pub benchmark_running: bool,
 }
@@ -85,9 +93,15 @@ pub fn show_panels(
                 picker,
                 &mut actions,
             );
-            CollapsingHeader::new("Settings")
-                .default_open(true)
-                .show(ui, |ui| settings_editor(ui, &mut edited));
+            CollapsingHeader::new("Settings").default_open(true).show(ui, |ui| {
+                settings_editor(
+                    ui,
+                    &mut edited,
+                    panels.environment,
+                    panels.benchmark_running,
+                    &mut actions,
+                );
+            });
             CollapsingHeader::new("Objects").show(ui, |ui| objects(ui, panels.world));
         });
     });
@@ -121,7 +135,13 @@ fn profiler(ui: &mut egui::Ui, panels: &Panels<'_>, open: &mut bool) {
     }
 }
 
-fn settings_editor(ui: &mut egui::Ui, edited: &mut Settings) {
+fn settings_editor(
+    ui: &mut egui::Ui,
+    edited: &mut Settings,
+    environment: EnvironmentUiStatus<'_>,
+    benchmark_running: bool,
+    actions: &mut Vec<PanelAction>,
+) {
     let render = &mut edited.render;
     Grid::new("settings").num_columns(2).show(ui, |ui| {
         ui.label("EV100");
@@ -178,6 +198,49 @@ fn settings_editor(ui: &mut egui::Ui, edited: &mut Settings) {
         ui.end_row();
         direction(ui, &mut render.light.to_light);
     });
+    ui.separator();
+    ui.label("Environment");
+    match environment.active {
+        Some(active) => {
+            let name = active
+                .path
+                .file_name()
+                .map_or_else(|| active.path.to_string_lossy(), |name| name.to_string_lossy());
+            ui.horizontal(|ui| {
+                ui.add(Label::new(name.as_ref()).truncate())
+                    .on_hover_text(active.path.display().to_string());
+                let clear = ui
+                    .add_enabled(!benchmark_running, Button::new("Clear"))
+                    .on_disabled_hover_text("Unavailable while a benchmark is running");
+                if clear.clicked() {
+                    actions.push(PanelAction::ClearEnvironment);
+                }
+            });
+            Grid::new("environment").num_columns(2).show(ui, |ui| {
+                ui.label("Sky intensity");
+                ui.add(Slider::new(&mut render.sky_intensity, SKY_INTENSITY).logarithmic(true));
+                ui.end_row();
+                ui.label("Sky rotation");
+                ui.add(
+                    Slider::new(&mut render.sky_rotation_degrees, SKY_ROTATION_DEGREES).suffix("°"),
+                );
+                ui.end_row();
+            });
+        }
+        None => {
+            ui.label("Procedural sky");
+        }
+    }
+    if let Some(loading) = environment.loading {
+        let name = loading
+            .file_name()
+            .map_or_else(|| loading.to_string_lossy(), |name| name.to_string_lossy());
+        ui.add(Label::new(format!("Loading {name}…")).truncate())
+            .on_hover_text(loading.display().to_string());
+    }
+    if let Some(error) = environment.error {
+        ui.label(RichText::new(error).color(ui.visuals().error_fg_color));
+    }
     ui.separator();
     if ui.button("Restore defaults").clicked() {
         let (panels, profiler_window) = (edited.panels, edited.profiler_window);

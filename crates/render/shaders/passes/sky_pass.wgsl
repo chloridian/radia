@@ -7,6 +7,8 @@ struct SkyVertexOut {
 @group(1) @binding(1) var sky_view_lut: texture_2d<f32>;
 @group(1) @binding(2) var transmittance_lut: texture_2d<f32>;
 @group(1) @binding(3) var sky_sampler: sampler;
+@group(1) @binding(4) var env_equirect: texture_2d<f32>;
+@group(1) @binding(5) var equirect_sampler: sampler;
 
 @vertex
 fn vs_sky(@builtin(vertex_index) index: u32) -> SkyVertexOut {
@@ -20,6 +22,14 @@ fn vs_sky(@builtin(vertex_index) index: u32) -> SkyVertexOut {
 @fragment
 fn fs_sky(in: SkyVertexOut) -> @location(0) vec4f {
     let dir = reconstruct_view_ray(atmosphere, in.uv);
+    if atmosphere.sky_mode == 1u {
+        let equirect_uv = equirectangular_uv(dir, atmosphere.sky_rotation_radians);
+        let radiance = textureSampleLevel(env_equirect, equirect_sampler, equirect_uv, 0.0).rgb
+            * atmosphere.sky_intensity;
+        let exposed = clamp(radiance * frame.exposure, vec3f(0.0), vec3f(ATMO_MAX_RADIANCE));
+        return vec4f(exposed, 1.0);
+    }
+
     let r = clamp_atmosphere_radius(BOTTOM_RADIUS + atmosphere.camera_altitude_km);
     let dir_local = vec3f(
         dot(dir, atmosphere.sky_view_basis_x),

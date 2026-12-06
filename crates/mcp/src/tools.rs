@@ -98,6 +98,15 @@ struct OpenMapArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct SetEnvironmentArgs {
+    #[schemars(
+        description = "Path to a local .hdr or .exr equirectangular environment map, or omit/null to restore the procedural sky."
+    )]
+    path: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct LogArgs {
     #[schemars(description = "Return entries numbered after this. Defaults to 0.")]
     after: Option<u64>,
@@ -288,6 +297,24 @@ impl Tools {
     }
 
     #[tool(
+        description = "Loads a local .hdr or .exr equirectangular environment map for skybox and IBL, or clears back to the procedural sky when path is omitted or null."
+    )]
+    async fn set_environment(
+        &self,
+        Parameters(args): Parameters<SetEnvironmentArgs>,
+        cancel: CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        if let Some(path) = &args.path
+            && (path.is_empty() || path.len() > MAX_MAP_PATH || path.contains('\0'))
+        {
+            return Ok(failed(&ToolError::InvalidArguments(
+                "path must be 1 to 1024 bytes with no NUL".to_owned(),
+            )));
+        }
+        self.call(Request::SetEnvironment { path: args.path }, cancel, WAIT_LIMIT).await
+    }
+
+    #[tool(
         description = "Lists the current render graph textures and passes, active pipelines, and GPU memory use."
     )]
     async fn list_resources(&self, cancel: CancellationToken) -> Result<CallToolResult, ErrorData> {
@@ -467,6 +494,7 @@ impl Tools {
             Ok(Reply::Objects(objects)) => json(objects),
             Ok(Reply::Maps(maps)) => json(maps),
             Ok(Reply::Map(map)) => json(map),
+            Ok(Reply::Environment(environment)) => json(environment),
             Ok(Reply::Resources(resources)) => json(resources),
             Ok(Reply::Logs(logs)) => json(logs),
             Ok(Reply::Profile(profile)) => json(profile),

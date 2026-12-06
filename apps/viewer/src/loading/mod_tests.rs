@@ -22,6 +22,7 @@ fn empty_map(name: &str) -> MapFile {
         light: None,
         ev100: None,
         start: None,
+        environment: None,
     }
 }
 

@@ -25,6 +25,9 @@ const MAP_FORMAT_VERSION: u32 = 1;
 const MAX_MODELS: usize = 256;
 const MAX_MAP_BYTES: u64 = 1 << 20;
 const MAX_START_DISTANCE: f64 = 10_000.0;
+const DEFAULT_ENVIRONMENT_INTENSITY: f32 = 1.0;
+const MAX_ENVIRONMENT_INTENSITY: f32 = 100_000.0;
+const MAX_ENVIRONMENT_ROTATION_DEGREES: f32 = 360.0;
 
 #[derive(Debug, Error)]
 pub enum MapError {
@@ -46,6 +49,10 @@ pub enum MapError {
     ModelPath { path: PathBuf, model: String, rule: PathRule },
     #[error("map {} has a bad start view: {problem}", path.display())]
     BadStart { path: PathBuf, problem: &'static str },
+    #[error("map {} names environment \"{environment}\": {rule}", path.display())]
+    EnvironmentPath { path: PathBuf, environment: String, rule: PathRule },
+    #[error("map {} has a bad environment: {problem}", path.display())]
+    BadEnvironment { path: PathBuf, problem: &'static str },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +64,14 @@ pub struct MapFile {
     pub light: Option<MapLight>,
     pub ev100: Option<f32>,
     pub start: Option<MapStart>,
+    pub environment: Option<MapEnvironment>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapEnvironment {
+    pub path: PathBuf,
+    pub intensity: f32,
+    pub rotation_degrees: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -76,12 +91,27 @@ pub struct MapStart {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawMapEnvironment {
+    path: String,
+    #[serde(default = "default_environment_intensity")]
+    intensity: f32,
+    #[serde(default)]
+    rotation_degrees: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawMap {
     version: u32,
     models: Vec<String>,
     light: Option<MapLight>,
     ev100: Option<f32>,
     start: Option<MapStart>,
+    environment: Option<RawMapEnvironment>,
+}
+
+fn default_environment_intensity() -> f32 {
+    DEFAULT_ENVIRONMENT_INTENSITY
 }
 
 pub fn read_map(path: &Path) -> Result<MapFile, MapError> {
@@ -116,6 +146,29 @@ pub fn read_map(path: &Path) -> Result<MapFile, MapError> {
             Err(rule) => return Err(MapError::ModelPath { path, model, rule }),
         }
     }
+    let environment = match raw.environment {
+        Some(raw_env) => {
+            if let Err(problem) = validate_environment(&raw_env) {
+                return Err(MapError::BadEnvironment { path, problem });
+            }
+            let relative = match check_relative(&raw_env.path) {
+                Ok(relative) => relative,
+                Err(rule) => {
+                    return Err(MapError::EnvironmentPath {
+                        path,
+                        environment: raw_env.path,
+                        rule,
+                    });
+                }
+            };
+            Some(MapEnvironment {
+                path: folder.join(relative),
+                intensity: raw_env.intensity,
+                rotation_degrees: raw_env.rotation_degrees,
+            })
+        }
+        None => None,
+    };
     Ok(MapFile {
         name,
         path: shown,
@@ -124,7 +177,22 @@ pub fn read_map(path: &Path) -> Result<MapFile, MapError> {
         light: raw.light,
         ev100: raw.ev100,
         start: raw.start,
+        environment,
     })
+}
+
+fn validate_environment(environment: &RawMapEnvironment) -> Result<(), &'static str> {
+    if !environment.intensity.is_finite()
+        || !(0.0..=MAX_ENVIRONMENT_INTENSITY).contains(&environment.intensity)
+    {
+        return Err("environment intensity must be finite and between 0 and 100000");
+    }
+    if !environment.rotation_degrees.is_finite()
+        || !(0.0..=MAX_ENVIRONMENT_ROTATION_DEGREES).contains(&environment.rotation_degrees)
+    {
+        return Err("environment rotation_degrees must be finite and between 0 and 360");
+    }
+    Ok(())
 }
 
 fn validate_start(start: MapStart) -> Result<(), &'static str> {
@@ -184,7 +252,8 @@ mod tests {
         "models": ["sponza.gltf", "sponza_curtains.gltf"],
         "light": { "illuminance": 100000, "direction": [0.3, -1.0, 0.2], "color": [1, 1, 1] },
         "ev100": 14,
-        "start": { "position": [0, 1.7, 5], "look_at": [0, 1.7, 0] }
+        "start": { "position": [0, 1.7, 5], "look_at": [0, 1.7, 0] },
+        "environment": { "path": "sky.hdr", "intensity": 2.5, "rotation_degrees": 90 }
     }"#;
 
     type ErrorCheck = fn(&MapError) -> bool;
@@ -205,6 +274,11 @@ mod tests {
             name: "sponza".to_owned(),
             path: path::absolute(&path).expect("making the path absolute failed"),
             models: vec![folder.join("sponza.gltf"), folder.join("sponza_curtains.gltf")],
+            environment: Some(MapEnvironment {
+                path: folder.join("sky.hdr"),
+                intensity: 2.5,
+                rotation_degrees: 90.0,
+            }),
             folder,
             light: Some(MapLight {
                 illuminance: 100_000.0,
@@ -226,6 +300,26 @@ mod tests {
         assert_eq!(map.light, None);
         assert_eq!(map.ev100, None);
         assert_eq!(map.start, None);
+        assert_eq!(map.environment, None);
+    }
+
+    #[test]
+    fn read_map_defaults_environment_intensity_and_rotation() {
+        let dir = TempDir::new();
+        let path = write_map(
+            &dir.0,
+            "studio",
+            br#"{"version": 1, "models": [], "environment": {"path": "env/studio.exr"}}"#,
+        );
+        let map = read_map(&path).expect("reading the map failed");
+        assert_eq!(
+            map.environment,
+            Some(MapEnvironment {
+                path: map.folder.join("env").join("studio.exr"),
+                intensity: 1.0,
+                rotation_degrees: 0.0,
+            })
+        );
     }
 
     #[test]
@@ -233,7 +327,7 @@ mod tests {
         let too_many: Vec<String> =
             (0..=MAX_MODELS).map(|index| format!("m{index}.gltf")).collect();
         let too_many = format!(r#"{{"version": 1, "models": {too_many:?}}}"#);
-        let cases: [(&str, ErrorCheck); 10] = [
+        let cases: [(&str, ErrorCheck); 13] = [
             ("not json", |error| matches!(error, MapError::Json { .. })),
             (r#"{"version": 1, "models": [], "extra": 1}"#, |error| {
                 matches!(error, MapError::Json { .. })
@@ -264,6 +358,17 @@ mod tests {
             (
                 r#"{"version": 1, "models": [], "start": {"position": [1, 2, 3], "look_at": [1, 2, 3]}}"#,
                 |error| matches!(error, MapError::BadStart { .. }),
+            ),
+            (r#"{"version": 1, "models": [], "environment": {"path": "../sky.hdr"}}"#, |error| {
+                matches!(error, MapError::EnvironmentPath { rule: PathRule::Parent, .. })
+            }),
+            (
+                r#"{"version": 1, "models": [], "environment": {"path": "sky.hdr", "intensity": -1}}"#,
+                |error| matches!(error, MapError::BadEnvironment { .. }),
+            ),
+            (
+                r#"{"version": 1, "models": [], "environment": {"path": "sky.hdr", "rotation_degrees": 400}}"#,
+                |error| matches!(error, MapError::BadEnvironment { .. }),
             ),
         ];
         let dir = TempDir::new();

@@ -69,6 +69,8 @@ pub fn settings_state(settings: &Settings) -> SettingsState {
         show_ground: render.show_ground,
         shadows: render.shadows,
         contact_shadows: render.contact_shadows,
+        sky_intensity: render.sky_intensity,
+        sky_rotation_degrees: render.sky_rotation_degrees,
         panels: settings.panels,
         profiler_window: settings.profiler_window,
     }
@@ -108,6 +110,8 @@ pub fn settings_patch(
         show_ground: change.show_ground,
         shadows: change.shadows,
         contact_shadows: change.contact_shadows,
+        sky_intensity: change.sky_intensity,
+        sky_rotation_degrees: change.sky_rotation_degrees,
         panels: change.panels,
         profiler_window: change.profiler_window,
     })

@@ -116,6 +116,7 @@ impl McpBridge {
                 Request::Read(_)
                 | Request::ListMaps(_)
                 | Request::OpenMap { .. }
+                | Request::SetEnvironment { .. }
                 | Request::Capture(_)
                 | Request::ReadPixels(_)
                 | Request::CompareCaptures(_)

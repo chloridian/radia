@@ -2,6 +2,7 @@ mod budget;
 mod cache;
 mod cancel;
 mod gltf;
+mod hdr;
 mod import;
 mod le_bytes;
 mod map;
@@ -24,13 +25,17 @@ pub use gltf::{
     AccessorProblem, Attribute, BufferProblem, CameraProblem, GltfError, Limit, MaterialProblem,
     NodeProblem, PrimitiveProblem, SceneProblem, read_gltf,
 };
+pub use hdr::{
+    DecodedHdr, HdrError, MAX_HDR_BYTES, MAX_HDR_HEIGHT, MAX_HDR_WIDTH, decode_environment_map,
+};
 pub use import::{
     ImportError, ImportNote, Importer, LoadedCompiledMap, ModelImport, TextureImport,
 };
 pub use map::{
     CompiledMap, CompiledMapError, CompiledView, CompiledWorld, CompiledWorldNode, Library,
-    LibraryError, LibraryMap, MAP_COMPILER_VERSION, MAX_RECENT_MAPS, MapError, MapFile, MapLight,
-    MapStart, NodeMaterial, NodeObject, NodeTexture, RecentMap, RecentMaps, WorldNodeRef, read_map,
+    LibraryError, LibraryMap, MAP_COMPILER_VERSION, MAX_RECENT_MAPS, MapEnvironment, MapError,
+    MapFile, MapLight, MapStart, NodeMaterial, NodeObject, NodeTexture, RecentMap, RecentMaps,
+    WorldNodeRef, read_map,
 };
 pub use material::{
     AlphaMode, Image, ImageProblem, MIN_ROUGHNESS, Material, MaterialTextures, TextureJob,

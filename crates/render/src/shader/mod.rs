@@ -15,7 +15,7 @@ use thiserror::Error;
 use crate::device::ErrorScope;
 
 #[cfg(debug_assertions)]
-const FILES: [&str; 25] = [
+const FILES: [&str; 26] = [
     "lib/common.wgsl",
     "lib/brdf.wgsl",
     "lib/fullscreen.wgsl",
@@ -36,6 +36,7 @@ const FILES: [&str; 25] = [
     "passes/sky_pass.wgsl",
     "passes/ibl_brdf_lut.wgsl",
     "passes/ibl_env_capture.wgsl",
+    "passes/ibl_env_capture_equirect.wgsl",
     "passes/ibl_prefilter.wgsl",
     "passes/ibl_irradiance_sh.wgsl",
     "passes/opaque.wgsl",
@@ -43,7 +44,7 @@ const FILES: [&str; 25] = [
     "passes/copy.wgsl",
 ];
 #[cfg(not(debug_assertions))]
-const BUILT_IN: [(&str, &str); 25] = [
+const BUILT_IN: [(&str, &str); 26] = [
     ("lib/common.wgsl", include_str!("../../shaders/lib/common.wgsl")),
     ("lib/brdf.wgsl", include_str!("../../shaders/lib/brdf.wgsl")),
     ("lib/fullscreen.wgsl", include_str!("../../shaders/lib/fullscreen.wgsl")),
@@ -64,6 +65,10 @@ const BUILT_IN: [(&str, &str); 25] = [
     ("passes/sky_pass.wgsl", include_str!("../../shaders/passes/sky_pass.wgsl")),
     ("passes/ibl_brdf_lut.wgsl", include_str!("../../shaders/passes/ibl_brdf_lut.wgsl")),
     ("passes/ibl_env_capture.wgsl", include_str!("../../shaders/passes/ibl_env_capture.wgsl")),
+    (
+        "passes/ibl_env_capture_equirect.wgsl",
+        include_str!("../../shaders/passes/ibl_env_capture_equirect.wgsl"),
+    ),
     ("passes/ibl_prefilter.wgsl", include_str!("../../shaders/passes/ibl_prefilter.wgsl")),
     ("passes/ibl_irradiance_sh.wgsl", include_str!("../../shaders/passes/ibl_irradiance_sh.wgsl")),
     ("passes/opaque.wgsl", include_str!("../../shaders/passes/opaque.wgsl")),
@@ -127,6 +132,10 @@ pub(crate) const IBL_BRDF_LUT: Program =
 pub(crate) const IBL_ENV_CAPTURE: Program = Program {
     name: "ibl env capture",
     files: &["lib/atmosphere.wgsl", "passes/ibl_env_capture.wgsl"],
+};
+pub(crate) const IBL_ENV_CAPTURE_EQUIRECT: Program = Program {
+    name: "ibl env capture equirect",
+    files: &["lib/atmosphere.wgsl", "passes/ibl_env_capture_equirect.wgsl"],
 };
 pub(crate) const IBL_PREFILTER: Program =
     Program { name: "ibl prefilter", files: &["passes/ibl_prefilter.wgsl"] };

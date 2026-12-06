@@ -1,4 +1,4 @@
-use std::{array, num::NonZeroU64};
+use std::{array, mem, num::NonZeroU64, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use thiserror::Error;
@@ -9,10 +9,14 @@ use crate::{
     pipelines::Layouts,
 };
 
+pub const MAX_ENVIRONMENT_WIDTH: u32 = 8192;
+pub const MAX_ENVIRONMENT_HEIGHT: u32 = 4096;
+
 pub(crate) const BRDF_LUT_SIZE: u32 = 128;
-pub(crate) const ENV_CUBE_SIZE: u32 = 64;
-pub(crate) const ENV_CUBE_MIPS: u32 = 6;
+pub(crate) const ENV_CUBE_SIZE: u32 = 128;
+pub(crate) const ENV_CUBE_MIPS: u32 = 7;
 pub(crate) const ENV_CUBE_FACES: u32 = 6;
+pub(crate) const IRRADIANCE_SH_MIP: u32 = 3;
 pub(crate) const PREFILTER_MIP_COUNT: usize = (ENV_CUBE_MIPS - 1) as usize;
 pub(crate) const IBL_WORKGROUP_SIZE: u32 = 8;
 pub(crate) const IBL_LUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -20,6 +24,67 @@ pub(crate) const IRRADIANCE_SH_COEFFS: usize = 9;
 pub(crate) const IRRADIANCE_SH_BYTES: u64 = (IRRADIANCE_SH_COEFFS * size_of::<[f32; 4]>()) as u64;
 
 const IBL_NAME: &str = "sky IBL resources";
+const EQUIRECT_NAME: &str = "environment map texture";
+const RGBA16F_BYTES_PER_PIXEL: usize = 8;
+const SKY_INTENSITY_EPSILON: f32 = 1e-6;
+const SKY_ROTATION_EPSILON: f32 = 1e-5;
+
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+pub enum EnvironmentMapError {
+    #[error(
+        "environment map dimensions {width}x{height} must be within 1..={MAX_ENVIRONMENT_WIDTH} x 1..={MAX_ENVIRONMENT_HEIGHT}"
+    )]
+    InvalidDimensions { width: u32, height: u32 },
+    #[error("environment map has {actual} bytes, expected {expected} for Rgba16Float")]
+    InvalidByteLength { actual: usize, expected: usize },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnvironmentMap {
+    width: u32,
+    height: u32,
+    rgba16f: Vec<u8>,
+}
+
+impl EnvironmentMap {
+    pub fn new(width: u32, height: u32, rgba16f: Vec<u8>) -> Result<Self, EnvironmentMapError> {
+        if width == 0
+            || height == 0
+            || width > MAX_ENVIRONMENT_WIDTH
+            || height > MAX_ENVIRONMENT_HEIGHT
+        {
+            return Err(EnvironmentMapError::InvalidDimensions { width, height });
+        }
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(RGBA16F_BYTES_PER_PIXEL))
+            .ok_or(EnvironmentMapError::InvalidDimensions { width, height })?;
+        if rgba16f.len() != expected {
+            return Err(EnvironmentMapError::InvalidByteLength { actual: rgba16f.len(), expected });
+        }
+        Ok(Self { width, height, rgba16f })
+    }
+
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    #[must_use]
+    pub fn rgba16f(&self) -> &[u8] {
+        &self.rgba16f
+    }
+
+    #[must_use]
+    pub fn byte_len(&self) -> u64 {
+        self.rgba16f.len() as u64
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -53,8 +118,15 @@ pub(crate) enum IblError {
 pub(crate) struct IblBindGroups {
     pub(crate) brdf_lut: wgpu::BindGroup,
     pub(crate) env_capture: wgpu::BindGroup,
+    pub(crate) env_capture_equirect: wgpu::BindGroup,
     pub(crate) prefilter: [wgpu::BindGroup; PREFILTER_MIP_COUNT],
     pub(crate) irradiance_sh: wgpu::BindGroup,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IblEnsureOutcome {
+    pub(crate) targets_created: bool,
+    pub(crate) equirect_changed: bool,
 }
 
 pub(crate) struct IblOpaqueBindings<'a> {
@@ -64,6 +136,12 @@ pub(crate) struct IblOpaqueBindings<'a> {
     pub(crate) env_sampler: &'a wgpu::Sampler,
 }
 
+struct EquirectTexture {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    reservation: Reservation,
+}
+
 struct IblTargets {
     _brdf_lut: wgpu::Texture,
     brdf_lut_view: wgpu::TextureView,
@@ -71,30 +149,46 @@ struct IblTargets {
     cube_view: wgpu::TextureView,
     _mip0_cube_view: wgpu::TextureView,
     mip_storage_views: [wgpu::TextureView; ENV_CUBE_MIPS as usize],
-    _mip2_read_view: wgpu::TextureView,
+    _irradiance_read_view: wgpu::TextureView,
+    _fallback_equirect: wgpu::Texture,
+    fallback_equirect_view: wgpu::TextureView,
     irradiance_sh: wgpu::Buffer,
     _prefilter_params: wgpu::Buffer,
     env_sampler: wgpu::Sampler,
+    equirect_sampler: wgpu::Sampler,
     groups: IblBindGroups,
     reservation: Reservation,
 }
 
 pub(crate) struct SkyIblResources {
     targets: Option<IblTargets>,
+    environment_source: Option<Arc<EnvironmentMap>>,
+    env_equirect: Option<EquirectTexture>,
+    environment_uploaded: bool,
     brdf_dirty: bool,
     env_dirty: bool,
+    last_sky_intensity: Option<f32>,
+    last_sky_rotation_degrees: Option<f32>,
 }
 
 impl SkyIblResources {
+    pub(crate) fn set_environment(&mut self, environment: Option<Arc<EnvironmentMap>>) {
+        self.environment_source = environment;
+        self.environment_uploaded = false;
+        self.env_dirty = true;
+    }
+
     pub(crate) fn ensure(
         &mut self,
         gpu: &Gpu,
         memory: &mut GpuMemory,
+        after: GpuSerial,
         layouts: &Layouts,
         atmosphere_uniforms: &wgpu::Buffer,
         sky_view_view: &wgpu::TextureView,
         sky_view_recreated: bool,
-    ) -> Result<bool, IblError> {
+    ) -> Result<IblEnsureOutcome, IblError> {
+        let mut targets_created = false;
         if let Some(targets) = &mut self.targets {
             if sky_view_recreated {
                 targets.groups.env_capture = create_env_capture_group(
@@ -107,229 +201,356 @@ impl SkyIblResources {
                 );
                 self.invalidate_env();
             }
-            return Ok(false);
-        }
+        } else {
+            let uniform_align =
+                u64::from(gpu.device.limits().min_uniform_buffer_offset_alignment.max(1));
+            let prefilter_stride =
+                (size_of::<PrefilterParams>() as u64).div_ceil(uniform_align) * uniform_align;
+            let prefilter_bytes = prefilter_stride * PREFILTER_MIP_COUNT as u64;
+            let texel = u64::from(IBL_LUT_FORMAT.block_copy_size(None).unwrap_or(8));
+            let brdf_bytes = u64::from(BRDF_LUT_SIZE) * u64::from(BRDF_LUT_SIZE) * texel;
+            let env_cube_bytes = (0..ENV_CUBE_MIPS)
+                .map(|mip| {
+                    let side = u64::from(env_cube_mip_size(mip));
+                    side * side * u64::from(ENV_CUBE_FACES) * texel
+                })
+                .sum::<u64>();
+            let fallback_bytes = texel;
+            let total_bytes = brdf_bytes
+                + env_cube_bytes
+                + fallback_bytes
+                + IRRADIANCE_SH_BYTES
+                + prefilter_bytes;
+            let reservation =
+                memory.reserve(IBL_NAME, MemoryCategory::RenderTargets, total_bytes)?;
 
-        let uniform_align =
-            u64::from(gpu.device.limits().min_uniform_buffer_offset_alignment.max(1));
-        let prefilter_stride =
-            (size_of::<PrefilterParams>() as u64).div_ceil(uniform_align) * uniform_align;
-        let prefilter_bytes = prefilter_stride * PREFILTER_MIP_COUNT as u64;
-        let texel = u64::from(IBL_LUT_FORMAT.block_copy_size(None).unwrap_or(8));
-        let brdf_bytes = u64::from(BRDF_LUT_SIZE) * u64::from(BRDF_LUT_SIZE) * texel;
-        let env_cube_bytes = (0..ENV_CUBE_MIPS)
-            .map(|mip| {
-                let side = u64::from(env_cube_mip_size(mip));
-                side * side * u64::from(ENV_CUBE_FACES) * texel
-            })
-            .sum::<u64>();
-        let total_bytes = brdf_bytes + env_cube_bytes + IRRADIANCE_SH_BYTES + prefilter_bytes;
-        let reservation = memory.reserve(IBL_NAME, MemoryCategory::RenderTargets, total_bytes)?;
+            let scope = ErrorScope::push(&gpu.device);
+            let tex_usage =
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
+            let brdf_lut = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ibl brdf lut"),
+                size: wgpu::Extent3d {
+                    width: BRDF_LUT_SIZE,
+                    height: BRDF_LUT_SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: IBL_LUT_FORMAT,
+                usage: tex_usage,
+                view_formats: &[],
+            });
+            let brdf_lut_view = brdf_lut.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let scope = ErrorScope::push(&gpu.device);
-        let tex_usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
-        let brdf_lut = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ibl brdf lut"),
-            size: wgpu::Extent3d {
-                width: BRDF_LUT_SIZE,
-                height: BRDF_LUT_SIZE,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: IBL_LUT_FORMAT,
-            usage: tex_usage,
-            view_formats: &[],
-        });
-        let brdf_lut_view = brdf_lut.create_view(&wgpu::TextureViewDescriptor::default());
+            let env_cube = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ibl env cube"),
+                size: wgpu::Extent3d {
+                    width: ENV_CUBE_SIZE,
+                    height: ENV_CUBE_SIZE,
+                    depth_or_array_layers: ENV_CUBE_FACES,
+                },
+                mip_level_count: ENV_CUBE_MIPS,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: IBL_LUT_FORMAT,
+                usage: tex_usage,
+                view_formats: &[],
+            });
+            let cube_view = env_cube.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("ibl env cube view"),
+                format: Some(IBL_LUT_FORMAT),
+                dimension: Some(wgpu::TextureViewDimension::Cube),
+                base_mip_level: 0,
+                mip_level_count: Some(ENV_CUBE_MIPS),
+                base_array_layer: 0,
+                array_layer_count: Some(ENV_CUBE_FACES),
+                ..wgpu::TextureViewDescriptor::default()
+            });
+            let mip0_cube_view = env_cube.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("ibl env cube mip0"),
+                format: Some(IBL_LUT_FORMAT),
+                dimension: Some(wgpu::TextureViewDimension::Cube),
+                base_mip_level: 0,
+                mip_level_count: Some(1),
+                base_array_layer: 0,
+                array_layer_count: Some(ENV_CUBE_FACES),
+                ..wgpu::TextureViewDescriptor::default()
+            });
+            let mip_storage_views: [wgpu::TextureView; ENV_CUBE_MIPS as usize] =
+                array::from_fn(|mip| {
+                    env_cube.create_view(&wgpu::TextureViewDescriptor {
+                        label: Some("ibl env cube mip storage"),
+                        format: Some(IBL_LUT_FORMAT),
+                        dimension: Some(wgpu::TextureViewDimension::D2Array),
+                        base_mip_level: mip as u32,
+                        mip_level_count: Some(1),
+                        base_array_layer: 0,
+                        array_layer_count: Some(ENV_CUBE_FACES),
+                        ..wgpu::TextureViewDescriptor::default()
+                    })
+                });
+            let irradiance_read_view = env_cube.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("ibl env cube mip3 read"),
+                format: Some(IBL_LUT_FORMAT),
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                base_mip_level: IRRADIANCE_SH_MIP,
+                mip_level_count: Some(1),
+                base_array_layer: 0,
+                array_layer_count: Some(ENV_CUBE_FACES),
+                ..wgpu::TextureViewDescriptor::default()
+            });
 
-        let env_cube = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ibl env cube"),
-            size: wgpu::Extent3d {
-                width: ENV_CUBE_SIZE,
-                height: ENV_CUBE_SIZE,
-                depth_or_array_layers: ENV_CUBE_FACES,
-            },
-            mip_level_count: ENV_CUBE_MIPS,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: IBL_LUT_FORMAT,
-            usage: tex_usage,
-            view_formats: &[],
-        });
-        let cube_view = env_cube.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("ibl env cube view"),
-            format: Some(IBL_LUT_FORMAT),
-            dimension: Some(wgpu::TextureViewDimension::Cube),
-            base_mip_level: 0,
-            mip_level_count: Some(ENV_CUBE_MIPS),
-            base_array_layer: 0,
-            array_layer_count: Some(ENV_CUBE_FACES),
-            ..wgpu::TextureViewDescriptor::default()
-        });
-        let mip0_cube_view = env_cube.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("ibl env cube mip0"),
-            format: Some(IBL_LUT_FORMAT),
-            dimension: Some(wgpu::TextureViewDimension::Cube),
-            base_mip_level: 0,
-            mip_level_count: Some(1),
-            base_array_layer: 0,
-            array_layer_count: Some(ENV_CUBE_FACES),
-            ..wgpu::TextureViewDescriptor::default()
-        });
-        let mip_storage_views: [wgpu::TextureView; ENV_CUBE_MIPS as usize] =
-            array::from_fn(|mip| {
-                env_cube.create_view(&wgpu::TextureViewDescriptor {
-                    label: Some("ibl env cube mip storage"),
-                    format: Some(IBL_LUT_FORMAT),
-                    dimension: Some(wgpu::TextureViewDimension::D2Array),
-                    base_mip_level: mip as u32,
-                    mip_level_count: Some(1),
-                    base_array_layer: 0,
-                    array_layer_count: Some(ENV_CUBE_FACES),
-                    ..wgpu::TextureViewDescriptor::default()
+            let fallback_equirect = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ibl equirect fallback"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: IBL_LUT_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &fallback_equirect,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &[0u8; RGBA16F_BYTES_PER_PIXEL],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(RGBA16F_BYTES_PER_PIXEL as u32),
+                    rows_per_image: Some(1),
+                },
+                wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            );
+            let fallback_equirect_view =
+                fallback_equirect.create_view(&wgpu::TextureViewDescriptor::default());
+
+            let irradiance_sh = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ibl irradiance sh"),
+                size: IRRADIANCE_SH_BYTES,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::UNIFORM,
+                mapped_at_creation: false,
+            });
+            let prefilter_params = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ibl prefilter params"),
+                size: prefilter_bytes,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            for slot in 0..PREFILTER_MIP_COUNT {
+                let mip = (slot + 1) as u32;
+                let params = PrefilterParams {
+                    roughness: mip as f32 / PREFILTER_MIP_COUNT as f32,
+                    mip_size: env_cube_mip_size(mip),
+                    _pad: [0; 2],
+                };
+                gpu.queue.write_buffer(
+                    &prefilter_params,
+                    prefilter_stride * slot as u64,
+                    bytemuck::bytes_of(&params),
+                );
+            }
+
+            let env_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("ibl environment"),
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                address_mode_w: wgpu::AddressMode::ClampToEdge,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                ..wgpu::SamplerDescriptor::default()
+            });
+            let equirect_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("ibl equirect"),
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                address_mode_w: wgpu::AddressMode::ClampToEdge,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                ..wgpu::SamplerDescriptor::default()
+            });
+
+            let brdf_lut_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ibl brdf lut"),
+                layout: &layouts.ibl_brdf_lut,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&brdf_lut_view),
+                }],
+            });
+            let env_capture_group = create_env_capture_group(
+                &gpu.device,
+                &layouts.ibl_env_capture,
+                atmosphere_uniforms,
+                sky_view_view,
+                &env_sampler,
+                &mip_storage_views[0],
+            );
+            let env_capture_equirect_group = create_env_capture_group(
+                &gpu.device,
+                &layouts.ibl_env_capture,
+                atmosphere_uniforms,
+                &fallback_equirect_view,
+                &equirect_sampler,
+                &mip_storage_views[0],
+            );
+            let prefilter_groups: [wgpu::BindGroup; PREFILTER_MIP_COUNT] = array::from_fn(|slot| {
+                let mip = slot + 1;
+                gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("ibl prefilter"),
+                    layout: &layouts.ibl_prefilter,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &prefilter_params,
+                                offset: prefilter_stride * slot as u64,
+                                size: NonZeroU64::new(size_of::<PrefilterParams>() as u64),
+                            }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&mip0_cube_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&env_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&mip_storage_views[mip]),
+                        },
+                    ],
                 })
             });
-        let mip2_read_view = env_cube.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("ibl env cube mip2 read"),
-            format: Some(IBL_LUT_FORMAT),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            base_mip_level: 2,
-            mip_level_count: Some(1),
-            base_array_layer: 0,
-            array_layer_count: Some(ENV_CUBE_FACES),
-            ..wgpu::TextureViewDescriptor::default()
-        });
-
-        let irradiance_sh = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ibl irradiance sh"),
-            size: IRRADIANCE_SH_BYTES,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::UNIFORM,
-            mapped_at_creation: false,
-        });
-        let prefilter_params = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ibl prefilter params"),
-            size: prefilter_bytes,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        for slot in 0..PREFILTER_MIP_COUNT {
-            let mip = (slot + 1) as u32;
-            let params = PrefilterParams {
-                roughness: mip as f32 / PREFILTER_MIP_COUNT as f32,
-                mip_size: env_cube_mip_size(mip),
-                _pad: [0; 2],
-            };
-            gpu.queue.write_buffer(
-                &prefilter_params,
-                prefilter_stride * slot as u64,
-                bytemuck::bytes_of(&params),
-            );
-        }
-
-        let env_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("ibl environment"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..wgpu::SamplerDescriptor::default()
-        });
-
-        let brdf_lut_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ibl brdf lut"),
-            layout: &layouts.ibl_brdf_lut,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&brdf_lut_view),
-            }],
-        });
-        let env_capture_group = create_env_capture_group(
-            &gpu.device,
-            &layouts.ibl_env_capture,
-            atmosphere_uniforms,
-            sky_view_view,
-            &env_sampler,
-            &mip_storage_views[0],
-        );
-        let prefilter_groups: [wgpu::BindGroup; PREFILTER_MIP_COUNT] = array::from_fn(|slot| {
-            let mip = slot + 1;
-            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("ibl prefilter"),
-                layout: &layouts.ibl_prefilter,
+            let irradiance_sh_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ibl irradiance sh"),
+                layout: &layouts.ibl_irradiance_sh,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &prefilter_params,
-                            offset: prefilter_stride * slot as u64,
-                            size: NonZeroU64::new(size_of::<PrefilterParams>() as u64),
-                        }),
+                        resource: wgpu::BindingResource::TextureView(&irradiance_read_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&mip0_cube_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&env_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&mip_storage_views[mip]),
+                        resource: irradiance_sh.as_entire_binding(),
                     },
                 ],
-            })
-        });
-        let irradiance_sh_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ibl irradiance sh"),
-            layout: &layouts.ibl_irradiance_sh,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&mip2_read_view),
-                },
-                wgpu::BindGroupEntry { binding: 1, resource: irradiance_sh.as_entire_binding() },
-            ],
-        });
+            });
 
-        if let Some(error) = scope.pop() {
-            memory.release_unused(reservation);
-            return Err(IblError::Create(error.to_string()));
+            if let Some(error) = scope.pop() {
+                memory.release_unused(reservation);
+                return Err(IblError::Create(error.to_string()));
+            }
+
+            self.targets = Some(IblTargets {
+                _brdf_lut: brdf_lut,
+                brdf_lut_view,
+                _env_cube: env_cube,
+                cube_view,
+                _mip0_cube_view: mip0_cube_view,
+                mip_storage_views,
+                _irradiance_read_view: irradiance_read_view,
+                _fallback_equirect: fallback_equirect,
+                fallback_equirect_view,
+                irradiance_sh,
+                _prefilter_params: prefilter_params,
+                env_sampler,
+                equirect_sampler,
+                groups: IblBindGroups {
+                    brdf_lut: brdf_lut_group,
+                    env_capture: env_capture_group,
+                    env_capture_equirect: env_capture_equirect_group,
+                    prefilter: prefilter_groups,
+                    irradiance_sh: irradiance_sh_group,
+                },
+                reservation,
+            });
+            self.environment_uploaded = false;
+            self.invalidate_all();
+            targets_created = true;
         }
 
-        self.targets = Some(IblTargets {
-            _brdf_lut: brdf_lut,
-            brdf_lut_view,
-            _env_cube: env_cube,
-            cube_view,
-            _mip0_cube_view: mip0_cube_view,
-            mip_storage_views,
-            _mip2_read_view: mip2_read_view,
-            irradiance_sh,
-            _prefilter_params: prefilter_params,
-            env_sampler,
-            groups: IblBindGroups {
-                brdf_lut: brdf_lut_group,
-                env_capture: env_capture_group,
-                prefilter: prefilter_groups,
-                irradiance_sh: irradiance_sh_group,
-            },
-            reservation,
-        });
-        self.invalidate_all();
-        Ok(true)
+        let mut equirect_changed = false;
+        if !self.environment_uploaded {
+            let new_equirect = match &self.environment_source {
+                Some(source) => Some(upload_equirect_texture(gpu, memory, source)?),
+                None => None,
+            };
+            if let Some(old) = mem::replace(&mut self.env_equirect, new_equirect) {
+                memory.release_after(old.reservation, after);
+            }
+            if let Some(targets) = &mut self.targets {
+                let equirect_view = self
+                    .env_equirect
+                    .as_ref()
+                    .map_or(&targets.fallback_equirect_view, |equirect| &equirect.view);
+                targets.groups.env_capture_equirect = create_env_capture_group(
+                    &gpu.device,
+                    &layouts.ibl_env_capture,
+                    atmosphere_uniforms,
+                    equirect_view,
+                    &targets.equirect_sampler,
+                    &targets.mip_storage_views[0],
+                );
+            }
+            self.environment_uploaded = true;
+            self.env_dirty = true;
+            self.last_sky_intensity = None;
+            self.last_sky_rotation_degrees = None;
+            equirect_changed = true;
+        }
+
+        Ok(IblEnsureOutcome { targets_created, equirect_changed })
     }
 
-    pub(crate) fn prepare(&mut self, sky_view_dirty: bool) -> IblDirty {
+    pub(crate) fn prepare(
+        &mut self,
+        sky_view_dirty: bool,
+        sky_intensity: f32,
+        sky_rotation_degrees: f32,
+    ) -> IblDirty {
         let brdf_lut = self.brdf_dirty;
-        let env = self.env_dirty || sky_view_dirty;
+        let equirect = self.is_equirectangular();
+        let env = if equirect {
+            let intensity_changed = self
+                .last_sky_intensity
+                .is_none_or(|prev| (sky_intensity - prev).abs() > SKY_INTENSITY_EPSILON);
+            let rotation_changed = self
+                .last_sky_rotation_degrees
+                .is_none_or(|prev| (sky_rotation_degrees - prev).abs() > SKY_ROTATION_EPSILON);
+            self.last_sky_intensity = Some(sky_intensity);
+            self.last_sky_rotation_degrees = Some(sky_rotation_degrees);
+            self.env_dirty || intensity_changed || rotation_changed
+        } else {
+            self.last_sky_intensity = None;
+            self.last_sky_rotation_degrees = None;
+            self.env_dirty || sky_view_dirty
+        };
         self.brdf_dirty = false;
         self.env_dirty = false;
         IblDirty { brdf_lut, env }
+    }
+
+    #[must_use]
+    pub(crate) fn is_equirectangular(&self) -> bool {
+        self.env_equirect.is_some()
+    }
+
+    #[must_use]
+    pub(crate) fn equirect_binding(&self) -> Option<(&wgpu::TextureView, &wgpu::Sampler)> {
+        let targets = self.targets.as_ref()?;
+        let view = self
+            .env_equirect
+            .as_ref()
+            .map_or(&targets.fallback_equirect_view, |equirect| &equirect.view);
+        Some((view, &targets.equirect_sampler))
     }
 
     pub(crate) fn invalidate_env(&mut self) {
@@ -342,9 +563,15 @@ impl SkyIblResources {
     }
 
     pub(crate) fn release(&mut self, memory: &mut GpuMemory, after: GpuSerial) {
+        if let Some(old) = self.env_equirect.take() {
+            memory.release_after(old.reservation, after);
+        }
         if let Some(old) = self.targets.take() {
             memory.release_after(old.reservation, after);
         }
+        self.environment_uploaded = false;
+        self.last_sky_intensity = None;
+        self.last_sky_rotation_degrees = None;
         self.invalidate_all();
     }
 
@@ -366,8 +593,61 @@ impl SkyIblResources {
 
 impl Default for SkyIblResources {
     fn default() -> Self {
-        Self { targets: None, brdf_dirty: true, env_dirty: true }
+        Self {
+            targets: None,
+            environment_source: None,
+            env_equirect: None,
+            environment_uploaded: true,
+            brdf_dirty: true,
+            env_dirty: true,
+            last_sky_intensity: None,
+            last_sky_rotation_degrees: None,
+        }
     }
+}
+
+fn upload_equirect_texture(
+    gpu: &Gpu,
+    memory: &mut GpuMemory,
+    source: &EnvironmentMap,
+) -> Result<EquirectTexture, IblError> {
+    let reservation = memory.reserve(EQUIRECT_NAME, MemoryCategory::Textures, source.byte_len())?;
+    let scope = ErrorScope::push(&gpu.device);
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ibl env equirect"),
+        size: wgpu::Extent3d {
+            width: source.width(),
+            height: source.height(),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: IBL_LUT_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    gpu.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        source.rgba16f(),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(source.width() * RGBA16F_BYTES_PER_PIXEL as u32),
+            rows_per_image: Some(source.height()),
+        },
+        wgpu::Extent3d { width: source.width(), height: source.height(), depth_or_array_layers: 1 },
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    if let Some(error) = scope.pop() {
+        memory.release_unused(reservation);
+        return Err(IblError::Create(error.to_string()));
+    }
+    Ok(EquirectTexture { _texture: texture, view, reservation })
 }
 
 #[must_use]
@@ -435,8 +715,8 @@ mod tests {
         ]
     }
 
-    fn project_mip2_sh(radiance: impl Fn(Vec3) -> Vec3) -> [Vec3; IRRADIANCE_SH_COEFFS] {
-        let side = env_cube_mip_size(2);
+    fn project_irradiance_sh(radiance: impl Fn(Vec3) -> Vec3) -> [Vec3; IRRADIANCE_SH_COEFFS] {
+        let side = env_cube_mip_size(IRRADIANCE_SH_MIP);
         let mut accum = [Vec3::ZERO; IRRADIANCE_SH_COEFFS];
         let mut total_weight = 0.0_f32;
         for face in 0..ENV_CUBE_FACES {
@@ -488,7 +768,7 @@ mod tests {
     #[test]
     fn sh_uniform_sky_energy_conservation() {
         let sky = Vec3::new(1.5, 2.25, 4.0);
-        let coeffs = project_mip2_sh(|_| sky);
+        let coeffs = project_irradiance_sh(|_| sky);
         for (index, coeff) in coeffs.iter().enumerate().skip(1) {
             assert!(
                 coeff.abs().max_element() < 1e-4,
@@ -518,12 +798,53 @@ mod tests {
     #[test]
     fn dirty_flags_rebuild_brdf_once_and_track_sky_view() {
         let mut ibl = SkyIblResources::default();
-        assert_eq!(ibl.prepare(true), IblDirty { brdf_lut: true, env: true });
-        assert_eq!(ibl.prepare(false), IblDirty { brdf_lut: false, env: false });
-        assert_eq!(ibl.prepare(true), IblDirty { brdf_lut: false, env: true });
+        assert_eq!(ibl.prepare(true, 1.0, 0.0), IblDirty { brdf_lut: true, env: true });
+        assert_eq!(ibl.prepare(false, 1.0, 0.0), IblDirty { brdf_lut: false, env: false });
+        assert_eq!(ibl.prepare(true, 1.0, 0.0), IblDirty { brdf_lut: false, env: true });
         ibl.invalidate_env();
-        assert_eq!(ibl.prepare(false), IblDirty { brdf_lut: false, env: true });
+        assert_eq!(ibl.prepare(false, 1.0, 0.0), IblDirty { brdf_lut: false, env: true });
         ibl.invalidate_all();
-        assert_eq!(ibl.prepare(false), IblDirty { brdf_lut: true, env: true });
+        assert_eq!(ibl.prepare(false, 1.0, 0.0), IblDirty { brdf_lut: true, env: true });
+    }
+
+    #[test]
+    fn environment_map_validates_dimensions_and_byte_length() {
+        let ok = EnvironmentMap::new(4, 2, vec![0u8; 4 * 2 * 8]).expect("valid env map");
+        assert_eq!(ok.width(), 4);
+        assert_eq!(ok.height(), 2);
+        assert_eq!(ok.byte_len(), 64);
+
+        assert_eq!(
+            EnvironmentMap::new(0, 2, Vec::new()),
+            Err(EnvironmentMapError::InvalidDimensions { width: 0, height: 2 })
+        );
+        assert_eq!(
+            EnvironmentMap::new(MAX_ENVIRONMENT_WIDTH + 1, 2, Vec::new()),
+            Err(EnvironmentMapError::InvalidDimensions {
+                width: MAX_ENVIRONMENT_WIDTH + 1,
+                height: 2,
+            })
+        );
+        assert_eq!(
+            EnvironmentMap::new(2, MAX_ENVIRONMENT_HEIGHT + 1, Vec::new()),
+            Err(EnvironmentMapError::InvalidDimensions {
+                width: 2,
+                height: MAX_ENVIRONMENT_HEIGHT + 1,
+            })
+        );
+        assert_eq!(
+            EnvironmentMap::new(4, 2, vec![0u8; 16]),
+            Err(EnvironmentMapError::InvalidByteLength { actual: 16, expected: 64 })
+        );
+    }
+
+    #[test]
+    fn env_cube_has_128_base_size_7_mips_and_16_irradiance_mip() {
+        assert_eq!(ENV_CUBE_SIZE, 128);
+        assert_eq!(ENV_CUBE_MIPS, 7);
+        assert_eq!(PREFILTER_MIP_COUNT, 6);
+        let mip_sizes: Vec<u32> = (0..ENV_CUBE_MIPS).map(env_cube_mip_size).collect();
+        assert_eq!(mip_sizes, vec![128, 64, 32, 16, 8, 4, 2]);
+        assert_eq!(env_cube_mip_size(IRRADIANCE_SH_MIP), 16);
     }
 }

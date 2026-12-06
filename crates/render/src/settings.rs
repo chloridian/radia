@@ -76,6 +76,8 @@ pub struct RenderSettings {
     pub shadows: bool,
     pub contact_shadows: bool,
     pub render_size: RenderSize,
+    pub sky_intensity: f32,
+    pub sky_rotation_degrees: f32,
 }
 
 impl RenderSettings {
@@ -99,6 +101,8 @@ impl Default for RenderSettings {
             shadows: true,
             contact_shadows: true,
             render_size: RenderSize::Window,
+            sky_intensity: 1.0,
+            sky_rotation_degrees: 0.0,
         }
     }
 }
