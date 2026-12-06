@@ -15,7 +15,7 @@ use crate::{
 
 const TONE_MAPPERS: [(ToneMapper, &str); 2] =
     [(ToneMapper::AgX, "AgX"), (ToneMapper::PbrNeutral, "PBR Neutral")];
-const DEBUG_VIEWS: [(DebugView, &str); 9] = [
+const DEBUG_VIEWS: [(DebugView, &str); 10] = [
     (DebugView::Lit, "Lit"),
     (DebugView::BaseColor, "Base color"),
     (DebugView::Normal, "Normal"),
@@ -25,6 +25,7 @@ const DEBUG_VIEWS: [(DebugView, &str); 9] = [
     (DebugView::Brightness, "Brightness"),
     (DebugView::Wireframe, "Wireframe"),
     (DebugView::ShadowCascades, "Shadow cascades"),
+    (DebugView::ContactShadows, "Contact shadows"),
 ];
 const DEFAULT_FRAME_LIMIT: u32 = 60;
 

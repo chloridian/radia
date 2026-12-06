@@ -67,6 +67,7 @@ pub fn settings_state(settings: &Settings) -> SettingsState {
             DebugView::Brightness => mcp::DebugView::Brightness,
             DebugView::Wireframe => mcp::DebugView::Wireframe,
             DebugView::ShadowCascades => mcp::DebugView::ShadowCascades,
+            DebugView::ContactShadows => mcp::DebugView::ContactShadows,
         },
         show_ground: render.show_ground,
         shadows: render.shadows,
@@ -128,6 +129,7 @@ pub fn debug_view(view: mcp::DebugView) -> DebugView {
         mcp::DebugView::Brightness => DebugView::Brightness,
         mcp::DebugView::Wireframe => DebugView::Wireframe,
         mcp::DebugView::ShadowCascades => DebugView::ShadowCascades,
+        mcp::DebugView::ContactShadows => DebugView::ContactShadows,
     }
 }
 

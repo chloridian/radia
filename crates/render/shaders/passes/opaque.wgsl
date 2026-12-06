@@ -135,6 +135,9 @@ fn fs_lit(in: VertexOut) -> @location(0) vec4f {
         case VIEW_SHADOW_CASCADES: {
             return vec4f(cascade_debug_color(in.world, geometric, view_depth, in.clip.xy), 1.0);
         }
+        case VIEW_CONTACT_SHADOWS: {
+            return vec4f(vec3f(contact_shadow_debug(in.clip.xy)), 1.0);
+        }
         default: {
             let to_light = safe_normalize(frame.to_light, vec3f(0.0, 1.0, 0.0));
             var shadow = 0.0;

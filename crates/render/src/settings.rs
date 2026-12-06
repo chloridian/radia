@@ -33,6 +33,7 @@ pub enum DebugView {
     Brightness,
     Wireframe,
     ShadowCascades,
+    ContactShadows,
 }
 
 impl DebugView {
@@ -47,6 +48,7 @@ impl DebugView {
             Self::Brightness => 6,
             Self::Wireframe => 7,
             Self::ShadowCascades => 8,
+            Self::ContactShadows => 9,
         }
     }
 }

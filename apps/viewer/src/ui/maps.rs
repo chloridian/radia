@@ -9,7 +9,11 @@ use crate::{
 };
 
 const BENCHMARK_DISABLED: &str = "Unavailable while a benchmark is running";
-const TEST_MAP_NAME: &str = "test";
+const BUILTIN_MAPS: [(&str, &str); 3] = [
+    ("test", "Built-in test scene"),
+    ("shadow_test", "Built-in shadow test scene"),
+    ("culling_stress", "Built-in culling stress scene"),
+];
 const MIB: f64 = (1024 * 1024) as f64;
 
 #[derive(Default)]
@@ -192,14 +196,17 @@ fn show_library_section(
     let needle = picker.filter.trim().to_lowercase();
     let matches = |name: &str| needle.is_empty() || name.to_lowercase().contains(&needle);
     let mut shown = false;
-    if matches(TEST_MAP_NAME) {
+    for (name, description) in BUILTIN_MAPS {
+        if !matches(name) {
+            continue;
+        }
         shown = true;
         let button = ui
-            .add_enabled(!benchmark_running, Button::new(TEST_MAP_NAME).truncate())
-            .on_hover_text("Built-in test scene")
+            .add_enabled(!benchmark_running, Button::new(name).truncate())
+            .on_hover_text(description)
             .on_disabled_hover_text(BENCHMARK_DISABLED);
         if button.clicked() {
-            actions.push(PanelAction::OpenMap(MapTarget::Name(TEST_MAP_NAME.to_owned())));
+            actions.push(PanelAction::OpenMap(MapTarget::Name(name.to_owned())));
         }
     }
     for entry in &picker.library {

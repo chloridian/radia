@@ -38,7 +38,6 @@ use crate::{
     Launch,
     benchmark::{Benchmark, FrameAction, ReportContext, SavedState, StartError},
     captures::Captures,
-    culling_stress,
     frames::FrameClock,
     input::{Command, Input},
     loading::{
@@ -49,7 +48,7 @@ use crate::{
     navigation::Navigation,
     scene,
     settings::{Settings, SettingsPatch},
-    test_scene,
+    stress, test_scene,
     ui::{
         EguiOverlay, FrameTarget, MapPickerState, PanelAction, Panels, ProfilerWindow, Ui, UiFrame,
         show_panels,
@@ -1054,8 +1053,22 @@ impl Viewer {
                 self.world = test_scene.world;
                 self.loader.open_test(scene_changes, test_scene::views())
             }
+            OpenedMap::ShadowTest => {
+                let shadows = match stress::shadows::build() {
+                    Ok(built) => built,
+                    Err(error) => {
+                        error!(%error, "failed to build the shadow test scene");
+                        return None;
+                    }
+                };
+                apply_map_settings(&mut self.settings, None);
+                let scene_changes =
+                    scene::scene_changes(&shadows.world, shadows.assets, Some(shadows.ground));
+                self.world = shadows.world;
+                self.loader.open_procedural("shadow_test", scene_changes, stress::shadows::views())
+            }
             OpenedMap::CullingStress => {
-                let stress = match culling_stress::build() {
+                let stress = match stress::culling::build() {
                     Ok(built) => built,
                     Err(error) => {
                         error!(%error, "failed to build the culling stress scene");
@@ -1069,7 +1082,7 @@ impl Viewer {
                 self.loader.open_procedural(
                     "culling_stress",
                     scene_changes,
-                    culling_stress::views(),
+                    stress::culling::views(),
                 )
             }
         };

@@ -180,3 +180,10 @@ fn cascade_debug_color(
     }
     return tint * shade_factor;
 }
+
+fn contact_shadow_debug(pixel_pos: vec2f) -> f32 {
+    if shadows.contact_enabled != 0u {
+        return textureLoad(contact_shadow_map, vec2i(pixel_pos), 0).r;
+    }
+    return 1.0;
+}

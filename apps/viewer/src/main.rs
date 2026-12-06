@@ -1,7 +1,6 @@
 mod app;
 mod benchmark;
 mod captures;
-mod culling_stress;
 mod fatal;
 mod frames;
 mod input;
@@ -11,6 +10,7 @@ mod mcp_bridge;
 mod navigation;
 mod scene;
 mod settings;
+mod stress;
 mod test_scene;
 mod ui;
 mod viewer;
