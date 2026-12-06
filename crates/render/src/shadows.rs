@@ -22,18 +22,17 @@ pub(crate) const SHADOW_CASTER_PADDING: f32 = 150.0;
 pub(crate) const SHADOW_INDIRECT_LIST_COUNT: usize = SHADOW_CASCADES * 2;
 pub(crate) const SHADOW_DRAW_COUNTS_BYTES: u64 =
     (SHADOW_INDIRECT_LIST_COUNT * size_of::<u32>()) as u64;
-pub(crate) const CONTACT_SHADOW_STEPS: u32 = 12;
 pub(crate) const CONTACT_SHADOW_WORKGROUP_SIZE: u32 = 64;
-pub(crate) const MAX_BEND_DISPATCHES: usize = 4;
+pub(crate) const MAX_BEND_DISPATCHES: usize = 8;
 
 const VERTICAL_SUN_THRESHOLD: f32 = 0.99;
 const SUN_DIR_EPSILON_SQ: f32 = 1e-8;
 const BEND_WAVE_SIZE: i32 = CONTACT_SHADOW_WORKGROUP_SIZE as i32;
-const BEND_LIGHT_XY_LIMIT: f32 = 1_000_000.0;
-const BEND_PARALLEL_W_EPSILON: f32 = 1e-5;
-const CONTACT_SURFACE_THICKNESS: f32 = 0.006;
-const CONTACT_BILINEAR_THRESHOLD: f32 = 0.25;
-const CONTACT_SHADOW_CONTRAST: f32 = 1.0;
+const CONTACT_SURFACE_THICKNESS: f32 = 0.005;
+const CONTACT_BILINEAR_THRESHOLD: f32 = 0.02;
+const CONTACT_SHADOW_CONTRAST: f32 = 4.0;
+const CONTACT_NEAR_DEPTH: f32 = 1.0;
+const CONTACT_FAR_DEPTH: f32 = 0.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -55,33 +54,52 @@ pub(crate) struct ShadowUniforms {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct ContactShadowParams {
-    pub(crate) light_projection: [f32; 4],
+    pub(crate) light_coordinate: [f32; 4],
     pub(crate) inv_depth_texture_size: [f32; 2],
-    pub(crate) near: f32,
+    pub(crate) wave_offset: [i32; 2],
     pub(crate) surface_thickness: f32,
     pub(crate) bilinear_threshold: f32,
     pub(crate) shadow_contrast: f32,
-    pub(crate) wave_offset: [i32; 2],
-    pub(crate) light_xy: [i32; 2],
+    pub(crate) near_depth_value: f32,
+    pub(crate) far_depth_value: f32,
     pub(crate) width: u32,
     pub(crate) height: u32,
-    pub(crate) steps: u32,
-    pub(crate) temporal_frame: u32,
-    pub(crate) dispatch_mode: u32,
     pub(crate) _pad: u32,
+}
+
+impl ContactShadowParams {
+    #[must_use]
+    pub(crate) fn for_dispatch(
+        list: &BendDispatchList,
+        dispatch: &BendDispatch,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        Self {
+            light_coordinate: list.light_coordinate,
+            inv_depth_texture_size: [1.0 / (width.max(1) as f32), 1.0 / (height.max(1) as f32)],
+            wave_offset: dispatch.wave_offset,
+            surface_thickness: CONTACT_SURFACE_THICKNESS,
+            bilinear_threshold: CONTACT_BILINEAR_THRESHOLD,
+            shadow_contrast: CONTACT_SHADOW_CONTRAST,
+            near_depth_value: CONTACT_NEAR_DEPTH,
+            far_depth_value: CONTACT_FAR_DEPTH,
+            width,
+            height,
+            _pad: 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BendDispatch {
-    pub(crate) wave_offset: [i32; 2],
     pub(crate) wave_count: [u32; 3],
-    pub(crate) dispatch_mode: u32,
+    pub(crate) wave_offset: [i32; 2],
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BendDispatchList {
-    pub(crate) light_projection: [f32; 4],
-    pub(crate) light_xy: [i32; 2],
+    pub(crate) light_coordinate: [f32; 4],
     dispatches: [BendDispatch; MAX_BEND_DISPATCHES],
     count: usize,
 }
@@ -90,32 +108,6 @@ impl BendDispatchList {
     #[must_use]
     pub(crate) fn as_slice(&self) -> &[BendDispatch] {
         &self.dispatches[..self.count]
-    }
-
-    #[must_use]
-    pub(crate) fn params(
-        &self,
-        dispatch: BendDispatch,
-        width: u32,
-        height: u32,
-        temporal_frame: u32,
-    ) -> ContactShadowParams {
-        ContactShadowParams {
-            light_projection: self.light_projection,
-            inv_depth_texture_size: [1.0 / (width.max(1) as f32), 1.0 / (height.max(1) as f32)],
-            near: Camera::NEAR,
-            surface_thickness: CONTACT_SURFACE_THICKNESS,
-            bilinear_threshold: CONTACT_BILINEAR_THRESHOLD,
-            shadow_contrast: CONTACT_SHADOW_CONTRAST,
-            wave_offset: dispatch.wave_offset,
-            light_xy: self.light_xy,
-            width,
-            height,
-            steps: CONTACT_SHADOW_STEPS,
-            temporal_frame,
-            dispatch_mode: dispatch.dispatch_mode,
-            _pad: 0,
-        }
     }
 }
 
@@ -424,123 +416,141 @@ pub(crate) fn build_bend_dispatches(
     height: u32,
 ) -> BendDispatchList {
     let mut dispatches = [BendDispatch::default(); MAX_BEND_DISPATCHES];
-    let mut count = 0;
 
     let sun_dir = to_light.normalize_or(Vec3::Y);
-    let light_clip = view_projection * Vec4::new(sun_dir.x, sun_dir.y, sun_dir.z, 0.0);
-    let is_parallel = light_clip.w.abs() < BEND_PARALLEL_W_EPSILON;
-    let w_safe = if is_parallel { BEND_PARALLEL_W_EPSILON } else { light_clip.w };
-    let light_projection = if is_parallel {
-        [light_clip.x, light_clip.y, light_clip.z, 0.0]
-    } else {
-        light_clip.to_array()
-    };
+    let light_projection = view_projection * Vec4::new(sun_dir.x, sun_dir.y, sun_dir.z, 0.0);
+    let wave_size = BEND_WAVE_SIZE;
+
+    let mut xy_light_w = light_projection.w;
+    let fp_limit = 0.000_002 * wave_size as f32;
+    if xy_light_w >= 0.0 && xy_light_w < fp_limit {
+        xy_light_w = fp_limit;
+    } else if xy_light_w < 0.0 && xy_light_w > -fp_limit {
+        xy_light_w = -fp_limit;
+    }
+
+    let light_coordinate = [
+        ((light_projection.x / xy_light_w) * 0.5 + 0.5) * width as f32,
+        ((light_projection.y / xy_light_w) * -0.5 + 0.5) * height as f32,
+        if light_projection.w == 0.0 { 0.0 } else { light_projection.z / light_projection.w },
+        if light_projection.w > 0.0 { 1.0 } else { -1.0 },
+    ];
 
     if width == 0 || height == 0 {
-        return BendDispatchList { light_projection, light_xy: [0, 0], dispatches, count: 0 };
+        return BendDispatchList { light_coordinate, dispatches, count: 0 };
     }
 
-    let ndc_x = light_clip.x / w_safe;
-    let ndc_y = light_clip.y / w_safe;
-    let lx = ((ndc_x * 0.5 + 0.5) * width as f32)
-        .clamp(-BEND_LIGHT_XY_LIMIT, BEND_LIGHT_XY_LIMIT)
-        .round() as i32;
-    let ly = ((0.5 - ndc_y * 0.5) * height as f32)
-        .clamp(-BEND_LIGHT_XY_LIMIT, BEND_LIGHT_XY_LIMIT)
-        .round() as i32;
+    let light_xy = [(light_coordinate[0] + 0.5) as i32, (light_coordinate[1] + 0.5) as i32];
+    let min_bounds = [0_i32, 0_i32];
+    let max_bounds = [width as i32, height as i32];
+    let biased_bounds = [
+        min_bounds[0] - light_xy[0],
+        -(max_bounds[1] - light_xy[1]),
+        max_bounds[0] - light_xy[0],
+        -(min_bounds[1] - light_xy[1]),
+    ];
 
-    let w = width as i32;
-    let h = height as i32;
+    let mut raw_dispatches = [([0_i32; 3], [0_i32; 2]); MAX_BEND_DISPATCHES];
+    let mut count = 0;
 
-    // West wedge (+X inward): x < lx and |y - ly| <= lx - x.
-    let west_x_max = lx.clamp(0, w);
-    if west_x_max > 0 {
-        let max_dx = lx;
-        let y_min = ly.saturating_sub(max_dx).clamp(0, h);
-        let y_max = ly.saturating_add(max_dx).saturating_add(1).clamp(0, h);
-        if y_min < y_max {
-            let y0_min = if y_min < ly { y_min - BEND_WAVE_SIZE } else { y_min };
-            let y0_max = if y_max > ly { y_max + BEND_WAVE_SIZE } else { y_max };
-            dispatches[count] = BendDispatch {
-                wave_offset: [0, y0_min],
-                wave_count: [
-                    (west_x_max as u32).div_ceil(CONTACT_SHADOW_WORKGROUP_SIZE),
-                    (y0_max - y0_min) as u32,
-                    1,
-                ],
-                dispatch_mode: 0,
-            };
+    for q in 0..4 {
+        let vertical = q == 0 || q == 3;
+        let bounds = [
+            0.max(if (q & 1) != 0 { biased_bounds[0] } else { -biased_bounds[2] }) / wave_size,
+            0.max(if (q & 2) != 0 { biased_bounds[1] } else { -biased_bounds[3] }) / wave_size,
+            0.max(
+                (if (q & 1) != 0 { biased_bounds[2] } else { -biased_bounds[0] })
+                    + wave_size * if vertical { 1 } else { 2 }
+                    - 1,
+            ) / wave_size,
+            0.max(
+                (if (q & 2) != 0 { biased_bounds[3] } else { -biased_bounds[1] })
+                    + wave_size * if vertical { 2 } else { 1 }
+                    - 1,
+            ) / wave_size,
+        ];
+
+        if (bounds[2] - bounds[0]) > 0 && (bounds[3] - bounds[1]) > 0 {
+            let bias_x = i32::from(q == 2 || q == 3);
+            let bias_y = i32::from(q == 1 || q == 3);
+
+            let disp_idx = count;
             count += 1;
+            let mut disp = (
+                [wave_size, bounds[2] - bounds[0], bounds[3] - bounds[1]],
+                [
+                    (if (q & 1) != 0 { bounds[0] } else { -bounds[2] }) + bias_x,
+                    (if (q & 2) != 0 { -bounds[3] } else { bounds[1] }) + bias_y,
+                ],
+            );
+
+            let mut axis_delta = match q {
+                0 => biased_bounds[0] - biased_bounds[1],
+                1 => biased_bounds[2] + biased_bounds[1],
+                2 => -biased_bounds[0] - biased_bounds[3],
+                _ => -biased_bounds[2] + biased_bounds[3],
+            };
+            axis_delta = (axis_delta + wave_size - 1) / wave_size;
+
+            if axis_delta > 0 {
+                let disp2_idx = count;
+                count += 1;
+                let mut disp2 = disp;
+
+                match q {
+                    0 => {
+                        disp2.0[2] = disp.0[2].min(axis_delta);
+                        disp.0[2] -= disp2.0[2];
+                        disp2.1[1] = disp.1[1] + disp.0[2];
+                        disp2.1[0] -= 1;
+                        disp2.0[1] += 1;
+                    }
+                    1 => {
+                        disp2.0[1] = disp.0[1].min(axis_delta);
+                        disp.0[1] -= disp2.0[1];
+                        disp2.1[0] = disp.1[0] + disp.0[1];
+                        disp2.0[2] += 1;
+                    }
+                    2 => {
+                        disp2.0[1] = disp.0[1].min(axis_delta);
+                        disp.0[1] -= disp2.0[1];
+                        disp.1[0] += disp2.0[1];
+                        disp2.0[2] += 1;
+                        disp2.1[1] -= 1;
+                    }
+                    _ => {
+                        disp2.0[2] = disp.0[2].min(axis_delta);
+                        disp.0[2] -= disp2.0[2];
+                        disp.1[1] += disp2.0[2];
+                        disp2.0[1] += 1;
+                    }
+                }
+
+                raw_dispatches[disp_idx] = disp;
+                raw_dispatches[disp2_idx] = disp2;
+
+                if raw_dispatches[disp2_idx].0[1] <= 0 || raw_dispatches[disp2_idx].0[2] <= 0 {
+                    count -= 1;
+                    raw_dispatches[disp2_idx] = raw_dispatches[count];
+                }
+                if raw_dispatches[disp_idx].0[1] <= 0 || raw_dispatches[disp_idx].0[2] <= 0 {
+                    count -= 1;
+                    raw_dispatches[disp_idx] = raw_dispatches[count];
+                }
+            } else {
+                raw_dispatches[disp_idx] = disp;
+            }
         }
     }
 
-    // East wedge (-X inward): x >= lx and |y - ly| <= x - lx.
-    let east_x_min = lx.clamp(0, w);
-    if east_x_min < w {
-        let max_dx = (w - 1).saturating_sub(lx);
-        let y_min = ly.saturating_sub(max_dx).clamp(0, h);
-        let y_max = ly.saturating_add(max_dx).saturating_add(1).clamp(0, h);
-        if y_min < y_max {
-            let y0_min = if y_min < ly { y_min - BEND_WAVE_SIZE } else { y_min };
-            let y0_max = if y_max > ly { y_max + BEND_WAVE_SIZE } else { y_max };
-            dispatches[count] = BendDispatch {
-                wave_offset: [w - 1, y0_min],
-                wave_count: [
-                    ((w - east_x_min) as u32).div_ceil(CONTACT_SHADOW_WORKGROUP_SIZE),
-                    (y0_max - y0_min) as u32,
-                    1,
-                ],
-                dispatch_mode: 1,
-            };
-            count += 1;
-        }
+    for (dst, &(wc, wo)) in dispatches.iter_mut().zip(&raw_dispatches[..count]) {
+        *dst = BendDispatch {
+            wave_count: [wc[0] as u32, wc[1] as u32, wc[2] as u32],
+            wave_offset: [wo[0] * wave_size, wo[1] * wave_size],
+        };
     }
 
-    // North wedge (+Y inward): y < ly and |x - lx| < ly - y.
-    let north_y_max = ly.clamp(0, h);
-    if north_y_max > 0 {
-        let max_dy = ly;
-        let x_min = lx.saturating_sub(max_dy).clamp(0, w);
-        let x_max = lx.saturating_add(max_dy).saturating_add(1).clamp(0, w);
-        if x_min < x_max {
-            let x0_min = if x_min < lx { x_min - BEND_WAVE_SIZE } else { x_min };
-            let x0_max = if x_max > lx { x_max + BEND_WAVE_SIZE } else { x_max };
-            dispatches[count] = BendDispatch {
-                wave_offset: [x0_min, 0],
-                wave_count: [
-                    (north_y_max as u32).div_ceil(CONTACT_SHADOW_WORKGROUP_SIZE),
-                    (x0_max - x0_min) as u32,
-                    1,
-                ],
-                dispatch_mode: 2,
-            };
-            count += 1;
-        }
-    }
-
-    // South wedge (-Y inward): y > ly and |x - lx| < y - ly.
-    let south_y_min = ly.saturating_add(1).clamp(0, h);
-    if south_y_min < h {
-        let max_dy = (h - 1).saturating_sub(ly);
-        let x_min = lx.saturating_sub(max_dy).clamp(0, w);
-        let x_max = lx.saturating_add(max_dy).saturating_add(1).clamp(0, w);
-        if x_min < x_max {
-            let x0_min = if x_min < lx { x_min - BEND_WAVE_SIZE } else { x_min };
-            let x0_max = if x_max > lx { x_max + BEND_WAVE_SIZE } else { x_max };
-            dispatches[count] = BendDispatch {
-                wave_offset: [x0_min, h - 1],
-                wave_count: [
-                    ((h - south_y_min) as u32).div_ceil(CONTACT_SHADOW_WORKGROUP_SIZE),
-                    (x0_max - x0_min) as u32,
-                    1,
-                ],
-                dispatch_mode: 3,
-            };
-            count += 1;
-        }
-    }
-
-    BendDispatchList { light_projection, light_xy: [lx, ly], dispatches, count }
+    BendDispatchList { light_coordinate, dispatches, count }
 }
 
 #[must_use]
@@ -679,7 +689,7 @@ mod tests {
         assert_eq!(size_of::<ShadowCascadeUniform>() % 16, 0);
         assert_eq!(size_of::<ShadowCullParams>() % 16, 0);
         assert_eq!(size_of::<ContactShadowParams>() % 16, 0);
-        assert_eq!(size_of::<ContactShadowParams>(), 80);
+        assert_eq!(size_of::<ContactShadowParams>(), 64);
     }
 
     #[test]
@@ -696,59 +706,52 @@ mod tests {
         }
     }
 
-    fn simulate_scanline_pixel(
-        dispatch: BendDispatch,
-        light_xy: [i32; 2],
-        wg_x: u32,
-        wg_y: u32,
-        step_index: i32,
+    fn simulate_bend_pixel(
+        light_coordinate: [f32; 4],
+        wave_offset: [i32; 2],
+        wg: [i32; 3],
+        tid: u32,
     ) -> [i32; 2] {
-        let step_f = step_index as f32;
-        match dispatch.dispatch_mode {
-            0 => {
-                let x_start = dispatch.wave_offset[0] + (wg_x as i32) * BEND_WAVE_SIZE;
-                let y0 = dispatch.wave_offset[1] + (wg_y as i32);
-                let dist = (light_xy[0] - x_start).max(1);
-                let slope = ((light_xy[1] - y0) as f32 / dist as f32).clamp(-2.0, 2.0);
-                [x_start + step_index, y0 + (slope * step_f).round_ties_even() as i32]
-            }
-            1 => {
-                let x_start = dispatch.wave_offset[0] - (wg_x as i32) * BEND_WAVE_SIZE;
-                let y0 = dispatch.wave_offset[1] + (wg_y as i32);
-                let dist = (x_start - light_xy[0]).max(0);
-                let slope = if dist > 0 {
-                    ((light_xy[1] - y0) as f32 / dist as f32).clamp(-2.0, 2.0)
-                } else {
-                    0.0
-                };
-                [x_start - step_index, y0 + (slope * step_f).round_ties_even() as i32]
-            }
-            2 => {
-                let y_start = dispatch.wave_offset[1] + (wg_x as i32) * BEND_WAVE_SIZE;
-                let x0 = dispatch.wave_offset[0] + (wg_y as i32);
-                let dist = (light_xy[1] - y_start).max(1);
-                let slope = ((light_xy[0] - x0) as f32 / dist as f32).clamp(-2.0, 2.0);
-                [x0 + (slope * step_f).round_ties_even() as i32, y_start + step_index]
-            }
-            _ => {
-                let y_start = dispatch.wave_offset[1] - (wg_x as i32) * BEND_WAVE_SIZE;
-                let x0 = dispatch.wave_offset[0] + (wg_y as i32);
-                let dist = (y_start - light_xy[1]).max(1);
-                let slope = ((light_xy[0] - x0) as f32 / dist as f32).clamp(-2.0, 2.0);
-                [x0 + (slope * step_f).round_ties_even() as i32, y_start - step_index]
-            }
-        }
-    }
+        let xy = [wg[1] * BEND_WAVE_SIZE + wave_offset[0], wg[2] * BEND_WAVE_SIZE + wave_offset[1]];
+        let light_xy = [light_coordinate[0].floor() + 0.5, light_coordinate[1].floor() + 0.5];
+        let light_xy_fraction =
+            [light_coordinate[0] - light_xy[0], light_coordinate[1] - light_xy[1]];
+        let reverse_direction = light_coordinate[3] > 0.0;
 
-    fn pixel_in_wedge(mode: u32, coord: [i32; 2], light_xy: [i32; 2]) -> bool {
-        let dx = light_xy[0] - coord[0];
-        let dy = light_xy[1] - coord[1];
-        match mode {
-            0 => dx > 0 && dy.abs() <= dx,
-            1 => dx <= 0 && dy.abs() <= -dx,
-            2 => dy > 0 && dx.abs() < dy,
-            _ => dy < 0 && dx.abs() < -dy,
+        let sign_xy = [xy[0].signum(), xy[1].signum()];
+        let horizontal = (xy[0] + sign_xy[1]).abs() < (xy[1] - sign_xy[0]).abs();
+        let axis = if horizontal { [sign_xy[1], 0] } else { [0, -sign_xy[0]] };
+
+        let stepped_xy = [axis[0] * wg[0] + xy[0], axis[1] * wg[0] + xy[1]];
+        let xy_f = [stepped_xy[0] as f32, stepped_xy[1] as f32];
+
+        let x_axis_major = xy_f[0].abs() > xy_f[1].abs();
+        let major_axis = if x_axis_major { xy_f[0] } else { xy_f[1] };
+
+        let major_axis_start = major_axis.abs();
+        let major_axis_end = major_axis_start - BEND_WAVE_SIZE as f32;
+
+        let mut ma_light_frac =
+            if x_axis_major { light_xy_fraction[0] } else { light_xy_fraction[1] };
+        if major_axis > 0.0 {
+            ma_light_frac = -ma_light_frac;
         }
+
+        let start_xy = [xy_f[0] + light_xy[0], xy_f[1] + light_xy[1]];
+        let t_end = (major_axis_end + ma_light_frac) / (major_axis_start + ma_light_frac);
+        let end_xy = [
+            light_coordinate[0] + (start_xy[0] - light_coordinate[0]) * t_end,
+            light_coordinate[1] + (start_xy[1] - light_coordinate[1]) * t_end,
+        ];
+
+        let thread_step =
+            (tid ^ if reverse_direction { 0 } else { CONTACT_SHADOW_WORKGROUP_SIZE - 1 }) as f32;
+        let t_px = thread_step / BEND_WAVE_SIZE as f32;
+        let pixel_xy = [
+            start_xy[0] + (end_xy[0] - start_xy[0]) * t_px,
+            start_xy[1] + (end_xy[1] - start_xy[1]) * t_px,
+        ];
+        [pixel_xy[0].floor() as i32, pixel_xy[1].floor() as i32]
     }
 
     #[test]
@@ -773,9 +776,9 @@ mod tests {
         for (label, sun_dir) in directions {
             let list = build_bend_dispatches(vp, sun_dir, width, height);
             assert!(
-                list.light_projection.iter().all(|v| v.is_finite()),
-                "{label}: non-finite light_projection {:?}",
-                list.light_projection
+                list.light_coordinate.iter().all(|v| v.is_finite()),
+                "{label}: non-finite light_coordinate {:?}",
+                list.light_coordinate
             );
             assert!(
                 !list.as_slice().is_empty() && list.as_slice().len() <= MAX_BEND_DISPATCHES,
@@ -787,29 +790,53 @@ mod tests {
             for &dispatch in list.as_slice() {
                 assert!(dispatch.wave_count[0] > 0 && dispatch.wave_count[0] <= 65535);
                 assert!(dispatch.wave_count[1] > 0 && dispatch.wave_count[1] <= 65535);
-                assert_eq!(dispatch.wave_count[2], 1);
+                assert!(dispatch.wave_count[2] > 0 && dispatch.wave_count[2] <= 65535);
 
                 for wg_x in 0..dispatch.wave_count[0] {
                     for wg_y in 0..dispatch.wave_count[1] {
-                        for tid in 0..BEND_WAVE_SIZE {
-                            let coord =
-                                simulate_scanline_pixel(dispatch, list.light_xy, wg_x, wg_y, tid);
-                            if coord[0] >= 0
-                                && coord[0] < width as i32
-                                && coord[1] >= 0
-                                && coord[1] < height as i32
-                                && pixel_in_wedge(dispatch.dispatch_mode, coord, list.light_xy)
-                            {
-                                let idx = (coord[1] as u32 * width + coord[0] as u32) as usize;
-                                covered[idx] = true;
+                        for wg_z in 0..dispatch.wave_count[2] {
+                            for tid in 0..CONTACT_SHADOW_WORKGROUP_SIZE {
+                                let coord = simulate_bend_pixel(
+                                    list.light_coordinate,
+                                    dispatch.wave_offset,
+                                    [wg_x as i32, wg_y as i32, wg_z as i32],
+                                    tid,
+                                );
+                                if coord[0] >= 0
+                                    && coord[0] < width as i32
+                                    && coord[1] >= 0
+                                    && coord[1] < height as i32
+                                {
+                                    let idx = (coord[1] as u32 * width + coord[0] as u32) as usize;
+                                    covered[idx] = true;
+                                }
                             }
                         }
                     }
                 }
             }
 
-            let missed = covered.iter().filter(|&&hit| !hit).count();
-            assert_eq!(missed, 0, "{label}: missed {missed} pixels (light_xy={:?})", list.light_xy);
+            let light_pixel =
+                [list.light_coordinate[0].floor() as i32, list.light_coordinate[1].floor() as i32];
+            let missed: Vec<[i32; 2]> = covered
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, &hit)| {
+                    if hit {
+                        None
+                    } else {
+                        Some([(idx as u32 % width) as i32, (idx as u32 / width) as i32])
+                    }
+                })
+                .filter(|&coord| coord != light_pixel)
+                .collect();
+            assert!(
+                missed.is_empty(),
+                "{label}: missed {} non-center pixels {:?} (light_coordinate={:?})",
+                missed.len(),
+                &missed[..missed.len().min(8)],
+                list.light_coordinate
+            );
         }
     }
 

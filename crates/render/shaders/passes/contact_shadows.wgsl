@@ -1,80 +1,81 @@
 struct ContactShadowParams {
-    light_projection: vec4f,
+    light_coordinate: vec4f,
     inv_depth_texture_size: vec2f,
-    near: f32,
+    wave_offset: vec2i,
     surface_thickness: f32,
     bilinear_threshold: f32,
     shadow_contrast: f32,
-    wave_offset: vec2i,
-    light_xy: vec2i,
+    near_depth_value: f32,
+    far_depth_value: f32,
     width: u32,
     height: u32,
-    steps: u32,
-    temporal_frame: u32,
-    dispatch_mode: u32,
     _pad: u32,
 }
 
+struct WavefrontExtents {
+    xy_delta: vec2f,
+    pixel_xy: vec2f,
+    pixel_distance: f32,
+    x_axis_major: bool,
+}
+
 const WAVE_SIZE: u32 = 64u;
-const EXTRA_SAMPLES: u32 = 16u;
-const MAX_DISTANCE: f32 = 35.0;
+const SAMPLE_COUNT: u32 = 24u;
+const HARD_SHADOW_SAMPLES: u32 = 4u;
+const FADE_OUT_SAMPLES: u32 = 8u;
+const READ_COUNT: u32 = 2u;
 
 @group(0) @binding(0) var<uniform> params: ContactShadowParams;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
 @group(0) @binding(2) var dst_mask: texture_storage_2d<r32float, write>;
 
-var<workgroup> depth_cache: array<f32, 80>;
+var<workgroup> depth_data: array<f32, 128>;
 
-fn scanline_pixel(wg: vec2u, step_index: i32) -> vec2i {
-    let step_f = f32(step_index);
-    if params.dispatch_mode == 0u {
-        let x_start = params.wave_offset.x + i32(wg.x) * i32(WAVE_SIZE);
-        let y0 = params.wave_offset.y + i32(wg.y);
-        let dist = max(params.light_xy.x - x_start, 1);
-        let slope = clamp(f32(params.light_xy.y - y0) / f32(dist), -2.0, 2.0);
-        return vec2i(x_start + step_index, y0 + i32(round(slope * step_f)));
-    }
-    if params.dispatch_mode == 1u {
-        let x_start = params.wave_offset.x - i32(wg.x) * i32(WAVE_SIZE);
-        let y0 = params.wave_offset.y + i32(wg.y);
-        let dist = max(x_start - params.light_xy.x, 0);
-        let slope = select(0.0, clamp(f32(params.light_xy.y - y0) / f32(max(dist, 1)), -2.0, 2.0), dist > 0);
-        return vec2i(x_start - step_index, y0 + i32(round(slope * step_f)));
-    }
-    if params.dispatch_mode == 2u {
-        let y_start = params.wave_offset.y + i32(wg.x) * i32(WAVE_SIZE);
-        let x0 = params.wave_offset.x + i32(wg.y);
-        let dist = max(params.light_xy.y - y_start, 1);
-        let slope = clamp(f32(params.light_xy.x - x0) / f32(dist), -2.0, 2.0);
-        return vec2i(x0 + i32(round(slope * step_f)), y_start + step_index);
-    }
-    let y_start = params.wave_offset.y - i32(wg.x) * i32(WAVE_SIZE);
-    let x0 = params.wave_offset.x + i32(wg.y);
-    let dist = max(y_start - params.light_xy.y, 1);
-    let slope = clamp(f32(params.light_xy.x - x0) / f32(dist), -2.0, 2.0);
-    return vec2i(x0 + i32(round(slope * step_f)), y_start - step_index);
-}
-
-fn in_wedge(coord: vec2i) -> bool {
-    let dx = params.light_xy.x - coord.x;
-    let dy = params.light_xy.y - coord.y;
-    if params.dispatch_mode == 0u {
-        return dx > 0 && abs(dy) <= dx;
-    }
-    if params.dispatch_mode == 1u {
-        return dx <= 0 && abs(dy) <= -dx;
-    }
-    if params.dispatch_mode == 2u {
-        return dy > 0 && abs(dx) < dy;
-    }
-    return dy < 0 && abs(dx) < -dy;
-}
-
-fn load_depth_safe(coord: vec2i) -> f32 {
+fn load_depth_border(coord: vec2i) -> f32 {
     if coord.x < 0 || coord.y < 0 || coord.x >= i32(params.width) || coord.y >= i32(params.height) {
-        return 0.0;
+        return params.far_depth_value;
     }
     return textureLoad(depth_tex, coord, 0);
+}
+
+fn compute_wavefront_extents(wg: vec3i, tid: u32) -> WavefrontExtents {
+    let xy = wg.yz * i32(WAVE_SIZE) + params.wave_offset;
+
+    let light_xy = floor(params.light_coordinate.xy) + vec2f(0.5);
+    let light_xy_fraction = params.light_coordinate.xy - light_xy;
+    let reverse_direction = params.light_coordinate.w > 0.0;
+
+    let sign_xy = sign(xy);
+    let horizontal = abs(xy.x + sign_xy.y) < abs(xy.y - sign_xy.x);
+
+    let axis = select(vec2i(0, -sign_xy.x), vec2i(sign_xy.y, 0), horizontal);
+
+    let stepped_xy = axis * wg.x + xy;
+    let xy_f = vec2f(stepped_xy);
+
+    let x_axis_major = abs(xy_f.x) > abs(xy_f.y);
+    let major_axis = select(xy_f.y, xy_f.x, x_axis_major);
+
+    let major_axis_start = abs(major_axis);
+    let major_axis_end = major_axis_start - f32(WAVE_SIZE);
+
+    var ma_light_frac = select(light_xy_fraction.y, light_xy_fraction.x, x_axis_major);
+    ma_light_frac = select(ma_light_frac, -ma_light_frac, major_axis > 0.0);
+
+    let start_xy = xy_f + light_xy;
+    let end_xy = mix(
+        params.light_coordinate.xy,
+        start_xy,
+        (major_axis_end + ma_light_frac) / (major_axis_start + ma_light_frac),
+    );
+
+    let xy_delta = start_xy - end_xy;
+
+    let thread_step = f32(tid ^ select(WAVE_SIZE - 1u, 0u, reverse_direction));
+    let pixel_xy = mix(start_xy, end_xy, thread_step / f32(WAVE_SIZE));
+    let pixel_distance = major_axis_start - thread_step + ma_light_frac;
+
+    return WavefrontExtents(xy_delta, pixel_xy, pixel_distance, x_axis_major);
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -82,99 +83,109 @@ fn cs_contact_shadows(
     @builtin(workgroup_id) wg: vec3u,
     @builtin(local_invocation_index) tid: u32,
 ) {
-    let march_inward = params.light_projection.w >= 0.0;
-    let march_dir = select(-1, 1, march_inward);
-    let cache_base = select(EXTRA_SAMPLES, 0u, march_inward);
+    let ext = compute_wavefront_extents(vec3i(wg), tid);
+    let xy_delta = ext.xy_delta;
+    var pixel_xy = ext.pixel_xy;
+    let pixel_distance = ext.pixel_distance;
+    let x_axis_major = ext.x_axis_major;
 
-    let coord = scanline_pixel(wg.xy, i32(tid));
-    depth_cache[cache_base + tid] = load_depth_safe(coord);
+    var sampling_depth: array<f32, 2>;
+    var shadowing_depth: array<f32, 2>;
+    var depth_thickness_scale: array<f32, 2>;
+    var sample_distance: array<f32, 2>;
 
-    if tid < EXTRA_SAMPLES {
-        let extra_step = select(i32(tid) - i32(EXTRA_SAMPLES), i32(WAVE_SIZE + tid), march_inward);
-        let extra_slot = select(tid, WAVE_SIZE + tid, march_inward);
-        depth_cache[extra_slot] = load_depth_safe(scanline_pixel(wg.xy, extra_step));
+    let direction = -params.light_coordinate.w;
+    let z_sign = select(1.0, -1.0, params.near_depth_value > params.far_depth_value);
+
+    let write_xy = floor(pixel_xy);
+
+    for (var i = 0u; i < READ_COUNT; i = i + 1u) {
+        let read_coord = vec2i(floor(pixel_xy));
+        let minor_axis = select(pixel_xy.x, pixel_xy.y, x_axis_major);
+        let bilinear = fract(minor_axis) - 0.5;
+        let bias = select(-1, 1, bilinear > 0.0);
+        let offset_xy = select(vec2i(bias, 0), vec2i(0, bias), x_axis_major);
+
+        let depth_x = load_depth_border(read_coord);
+        let depth_y = load_depth_border(read_coord + offset_xy);
+
+        depth_thickness_scale[i] = abs(params.far_depth_value - depth_x);
+
+        let use_point_filter =
+            abs(depth_x - depth_y) > depth_thickness_scale[i] * params.bilinear_threshold;
+
+        sampling_depth[i] = depth_x;
+        let shadow_depth = depth_x + abs(depth_x - depth_y) * z_sign;
+        shadowing_depth[i] = select(shadow_depth, depth_x, use_point_filter);
+
+        sample_distance[i] = pixel_distance + f32(WAVE_SIZE * i) * direction;
+
+        pixel_xy += xy_delta * direction;
+    }
+
+    for (var i = 0u; i < READ_COUNT; i = i + 1u) {
+        var stored_depth = (shadowing_depth[i] - params.light_coordinate.z) / sample_distance[i];
+        if i != 0u {
+            stored_depth = select(1e10, stored_depth, sample_distance[i] > 0.0);
+        }
+        let idx = i * WAVE_SIZE + tid;
+        depth_data[idx] = stored_depth;
     }
 
     workgroupBarrier();
 
-    if coord.x < 0 || coord.y < 0 || coord.x >= i32(params.width) || coord.y >= i32(params.height) {
-        return;
-    }
-    if !in_wedge(coord) {
-        return;
-    }
-
-    let surface_z = depth_cache[cache_base + tid];
-    if surface_z <= 0.0 {
-        textureStore(dst_mask, coord, vec4f(1.0, 0.0, 0.0, 0.0));
+    let write_coord = vec2i(write_xy);
+    if write_coord.x < 0
+        || write_coord.y < 0
+        || write_coord.x >= i32(params.width)
+        || write_coord.y >= i32(params.height)
+    {
         return;
     }
 
-    let surface_linear = params.near / surface_z;
-    if surface_linear >= MAX_DISTANCE {
-        textureStore(dst_mask, coord, vec4f(1.0, 0.0, 0.0, 0.0));
+    if sampling_depth[0] <= params.far_depth_value
+        || sampling_depth[0] >= params.near_depth_value
+        || depth_thickness_scale[0] <= 1e-7
+    {
+        textureStore(dst_mask, write_coord, vec4f(1.0, 0.0, 0.0, 0.0));
         return;
     }
 
-    let is_x_major = params.dispatch_mode < 2u;
-    let origin_uv = (vec2f(coord) + vec2f(0.5)) * params.inv_depth_texture_size;
-    let origin_ndc = vec2f(origin_uv.x * 2.0 - 1.0, 1.0 - origin_uv.y * 2.0);
-    let light_major = select(params.light_projection.y, params.light_projection.x, is_x_major);
-    let origin_major = select(origin_ndc.y, origin_ndc.x, is_x_major);
-    let light_w = params.light_projection.w;
-    let numer = light_major - origin_major * light_w;
+    var start_depth = (sampling_depth[0] - params.light_coordinate.z) / sample_distance[0];
+    let sample_index = tid + 1u;
 
-    let steps = min(params.steps, EXTRA_SAMPLES);
-    let inv_steps = 1.0 / f32(max(steps, 1u));
-    let soft_frac = clamp(params.bilinear_threshold, 0.01, 0.49);
+    var shadow_value = vec4f(1.0);
+    var hard_shadow = 1.0;
 
-    var occlusion = 0.0;
-    for (var k = 1u; k <= steps; k = k + 1u) {
-        let sample_step = i32(tid) + march_dir * i32(k);
-        let cache_idx = u32(i32(cache_base) + sample_step);
-        let scene_z = depth_cache[cache_idx];
-        if scene_z <= 0.0 {
-            continue;
-        }
+    let depth_scale = min(sample_distance[0] + direction, 1.0 / params.surface_thickness)
+        * sample_distance[0]
+        / depth_thickness_scale[0];
 
-        let sample_coord = scanline_pixel(wg.xy, sample_step);
-        let sample_uv = (vec2f(sample_coord) + vec2f(0.5)) * params.inv_depth_texture_size;
-        if sample_uv.x < 0.0 || sample_uv.x > 1.0 || sample_uv.y < 0.0 || sample_uv.y > 1.0 {
-            break;
-        }
+    start_depth = start_depth * depth_scale - z_sign;
 
-        var ray_linear = surface_linear;
-        if light_w != 0.0 {
-            let sample_ndc = vec2f(sample_uv.x * 2.0 - 1.0, 1.0 - sample_uv.y * 2.0);
-            let sample_major = select(sample_ndc.y, sample_ndc.x, is_x_major);
-            let denom = light_major - sample_major * light_w;
-            if numer * denom <= 0.0 || abs(denom) < 1e-6 {
-                break;
-            }
-            ray_linear = surface_linear * (numer / denom);
-        }
-        if ray_linear <= params.near {
-            break;
-        }
-
-        let scene_linear = params.near / scene_z;
-        let delta = ray_linear - scene_linear;
-        let bias = clamp(ray_linear * 0.0015, 0.003, 0.02);
-        let thickness = clamp(ray_linear * params.surface_thickness, 0.012, 0.065);
-        if delta > bias && delta < thickness {
-            let entry = smoothstep(bias, bias + thickness * soft_frac, delta);
-            let exit = 1.0 - smoothstep(thickness * (1.0 - soft_frac), thickness, delta);
-            let end_fade = 1.0 - smoothstep(0.45, 1.0, f32(k) * inv_steps);
-            let edge_dist = min(min(sample_uv.x, 1.0 - sample_uv.x), min(sample_uv.y, 1.0 - sample_uv.y));
-            let edge_fade = smoothstep(0.0, 0.05, edge_dist);
-            occlusion = max(occlusion, entry * exit * end_fade * edge_fade);
-            if occlusion >= 0.99 {
-                break;
-            }
-        }
+    for (var i = 0u; i < HARD_SHADOW_SAMPLES; i = i + 1u) {
+        let depth_delta = abs(start_depth - depth_data[sample_index + i] * depth_scale);
+        hard_shadow = min(hard_shadow, depth_delta);
     }
 
-    let dist_fade = 1.0 - smoothstep(25.0, MAX_DISTANCE, surface_linear);
-    let visibility = saturate(1.0 - occlusion * params.shadow_contrast * dist_fade);
-    textureStore(dst_mask, coord, vec4f(visibility, 0.0, 0.0, 0.0));
+    for (var i = HARD_SHADOW_SAMPLES; i < SAMPLE_COUNT - FADE_OUT_SAMPLES; i = i + 1u) {
+        let depth_delta = abs(start_depth - depth_data[sample_index + i] * depth_scale);
+        let lane = i & 3u;
+        shadow_value[lane] = min(shadow_value[lane], depth_delta);
+    }
+
+    for (var i = SAMPLE_COUNT - FADE_OUT_SAMPLES; i < SAMPLE_COUNT; i = i + 1u) {
+        let depth_delta = abs(start_depth - depth_data[sample_index + i] * depth_scale);
+        let fade_out =
+            f32(i + 1u - (SAMPLE_COUNT - FADE_OUT_SAMPLES)) / f32(FADE_OUT_SAMPLES + 1u) * 0.75;
+        let lane = i & 3u;
+        shadow_value[lane] = min(shadow_value[lane], depth_delta + fade_out);
+    }
+
+    shadow_value =
+        saturate(shadow_value * params.shadow_contrast + vec4f(1.0 - params.shadow_contrast));
+    hard_shadow = saturate(hard_shadow * params.shadow_contrast + (1.0 - params.shadow_contrast));
+
+    let result = min(hard_shadow, dot(shadow_value, vec4f(0.25)));
+    textureStore(dst_mask, write_coord, vec4f(result, 0.0, 0.0, 0.0));
 }

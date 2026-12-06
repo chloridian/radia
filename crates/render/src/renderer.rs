@@ -851,8 +851,9 @@ impl Renderer {
             build_bend_dispatches(view_projection, settings.light.to_light, width, height)
         });
         if let Some(list) = &bend_dispatches {
-            for (index, &dispatch) in list.as_slice().iter().enumerate() {
-                let contact_params = list.params(dispatch, width, height, temporal_frame);
+            for (index, dispatch) in list.as_slice().iter().enumerate() {
+                let contact_params =
+                    ContactShadowParams::for_dispatch(list, dispatch, width, height);
                 let offset = u64::from(self.contact_shadow_uniform_stride) * index as u64;
                 gpu.queue.write_buffer(
                     &self.contact_shadow_uniforms,
