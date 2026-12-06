@@ -17,7 +17,7 @@ pub(crate) const SHADOW_RESOLUTION: u32 = 2048;
 pub(crate) const SHADOW_MAX_DISTANCE: f32 = 160.0;
 pub(crate) const SHADOW_SPLIT_LAMBDA: f32 = 0.85;
 pub(crate) const SHADOW_BLEND_FRACTION: f32 = 0.15;
-pub(crate) const SUN_ANGULAR_RADIUS: f32 = 0.012;
+pub(crate) const SUN_ANGULAR_RADIUS: f32 = 0.022;
 pub(crate) const SHADOW_CASTER_PADDING: f32 = 150.0;
 pub(crate) const SHADOW_INDIRECT_LIST_COUNT: usize = SHADOW_CASCADES * 2;
 pub(crate) const SHADOW_DRAW_COUNTS_BYTES: u64 =
@@ -30,7 +30,7 @@ const SUN_DIR_EPSILON_SQ: f32 = 1e-8;
 const BEND_WAVE_SIZE: i32 = CONTACT_SHADOW_WORKGROUP_SIZE as i32;
 const CONTACT_SURFACE_THICKNESS: f32 = 0.005;
 const CONTACT_BILINEAR_THRESHOLD: f32 = 0.02;
-const CONTACT_SHADOW_CONTRAST: f32 = 4.0;
+const CONTACT_SHADOW_CONTRAST: f32 = 2.5;
 const CONTACT_NEAR_DEPTH: f32 = 1.0;
 const CONTACT_FAR_DEPTH: f32 = 0.0;
 

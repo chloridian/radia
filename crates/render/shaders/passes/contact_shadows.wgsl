@@ -21,7 +21,7 @@ struct WavefrontExtents {
 
 const WAVE_SIZE: u32 = 64u;
 const SAMPLE_COUNT: u32 = 24u;
-const HARD_SHADOW_SAMPLES: u32 = 4u;
+const HARD_SHADOW_SAMPLES: u32 = 2u;
 const FADE_OUT_SAMPLES: u32 = 8u;
 const READ_COUNT: u32 = 2u;
 
