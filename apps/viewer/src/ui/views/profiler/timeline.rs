@@ -471,7 +471,7 @@ impl Place {
 
     fn gpu_block(&self, pass: &GpuPass, origin: f64, index: usize) -> Block {
         let opacity = if self.current { 1.0 } else { NEIGHBOR_OPACITY };
-        let color = pass.category().map_or(palette::GPU_OTHERS, palette::gpu_category);
+        let color = pass.category().map_or(palette::GPU_OTHER, palette::gpu_category);
         let start = origin + pass.start.as_secs_f64();
         Block {
             key: BlockKey { frame: self.frame, thread: GPU_LANE_INDEX, span: index },
@@ -585,7 +585,7 @@ mod tests {
                 span: Duration::from_millis(5),
                 passes: vec![GpuPass {
                     entry: GpuEntry {
-                        name: "DrawOpaqueObjects",
+                        name: "OpaquePass",
                         kind: GpuEntryKind::Pass(GpuCategory::Opaque),
                         depth: 1,
                         stats: PassStats::default(),
@@ -603,7 +603,7 @@ mod tests {
         assert_eq!(built[GPU_LANE_INDEX].name.as_ref(), GPU_LANE);
         let block = &built[GPU_LANE_INDEX].blocks[0];
         let expected_start = seconds(submit, zero) + 0.001;
-        assert_eq!(block.name, "DrawOpaqueObjects");
+        assert_eq!(block.name, "OpaquePass");
         assert_eq!(block.depth, 1);
         assert_eq!(block.color, palette::gpu_category(GpuCategory::Opaque));
         assert!((block.start - expected_start).abs() < 1e-9);

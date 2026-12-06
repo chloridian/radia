@@ -52,7 +52,7 @@ const GPU_LEGEND: [(&str, Color32); 7] = [
     (GpuCategory::GlobalIllumination.label(), palette::GPU_GI),
     (GpuCategory::PostProcessing.label(), palette::GPU_POST),
     (GpuCategory::Ui.label(), palette::GPU_UI),
-    (GpuCategory::Others.label(), palette::GPU_OTHERS),
+    (GpuCategory::Other.label(), palette::GPU_OTHER),
 ];
 const MEMORY_LEGEND: [(&str, Color32); 7] = [
     ("GPU Memory", palette::MEM_GPU),
@@ -812,8 +812,8 @@ mod tests {
             span: Duration::from_millis(5),
             passes: vec![
                 pass("ViewerLoop", GpuEntryKind::Group, 0, 5),
-                pass("DrawOpaqueObjects", GpuEntryKind::Pass(GpuCategory::Opaque), 3, 4),
-                pass("ToneMap", GpuEntryKind::Pass(GpuCategory::PostProcessing), 1, 1),
+                pass("OpaquePass", GpuEntryKind::Pass(GpuCategory::Opaque), 3, 4),
+                pass("ToneMappingPass", GpuEntryKind::Pass(GpuCategory::PostProcessing), 1, 1),
             ],
         });
         assert!(history.gpu_arrived(RenderFrame::new(10), measured));

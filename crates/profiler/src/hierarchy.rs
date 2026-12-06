@@ -104,7 +104,7 @@ mod tests {
 
     static RECORD: Marker = Marker::Work { name: "Renderer.Record", category: None };
     static OTHER_RECORD: Marker = Marker::Work { name: "Renderer.Record", category: None };
-    static PASS: Marker = Marker::Work { name: "DrawOpaqueObjects", category: None };
+    static PASS: Marker = Marker::Work { name: "OpaquePass", category: None };
     static OVERLAY: Marker = Marker::Work { name: "Overlay.Draw", category: None };
     static PRESENT: Marker = Marker::Wait { name: "Surface.Present" };
 
@@ -138,7 +138,7 @@ mod tests {
             nodes,
             [
                 ("Renderer.Record", 0, ms(14), ms(5), 2),
-                ("DrawOpaqueObjects", 1, ms(9), ms(9), 3),
+                ("OpaquePass", 1, ms(9), ms(9), 3),
                 ("Overlay.Draw", 0, ms(7), ms(7), 1),
                 ("Surface.Present", 0, ms(20), ms(20), 1),
             ]

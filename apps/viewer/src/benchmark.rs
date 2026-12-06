@@ -531,7 +531,7 @@ mod tests {
             span: Duration::from_millis(4),
             passes: vec![GpuPass {
                 entry: GpuEntry {
-                    name: "DrawOpaqueObjects",
+                    name: "OpaquePass",
                     kind: GpuEntryKind::Pass(GpuCategory::Opaque),
                     depth: 0,
                     stats: PassStats::default(),

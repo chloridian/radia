@@ -66,8 +66,8 @@ macro_rules! marker {
     ($name:literal, ui) => {
         $crate::GpuMarker { name: $name, category: $crate::GpuCategory::Ui }
     };
-    ($name:literal, others) => {
-        $crate::GpuMarker { name: $name, category: $crate::GpuCategory::Others }
+    ($name:literal, other) => {
+        $crate::GpuMarker { name: $name, category: $crate::GpuCategory::Other }
     };
 }
 

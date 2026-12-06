@@ -10,7 +10,7 @@ pub enum GpuCategory {
     GlobalIllumination,
     PostProcessing,
     Ui,
-    Others,
+    Other,
 }
 
 impl GpuCategory {
@@ -21,7 +21,7 @@ impl GpuCategory {
         Self::GlobalIllumination,
         Self::PostProcessing,
         Self::Ui,
-        Self::Others,
+        Self::Other,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -32,7 +32,7 @@ impl GpuCategory {
             Self::GlobalIllumination => "Global Illumination",
             Self::PostProcessing => "Post-processing",
             Self::Ui => "User Interface",
-            Self::Others => "Others",
+            Self::Other => "Other",
         }
     }
 }
@@ -193,9 +193,9 @@ mod tests {
     fn timestamps_become_pass_times_or_none() {
         let entries = [
             entry("ViewerLoop", GpuEntryKind::Group, 0, 0),
-            entry("DrawOpaqueObjects", GpuEntryKind::Pass(GpuCategory::Opaque), 1, 3),
-            entry("ToneMap", GpuEntryKind::Pass(GpuCategory::PostProcessing), 1, 1),
-            entry("DrawOverlay", GpuEntryKind::Pass(GpuCategory::Ui), 0, 5),
+            entry("OpaquePass", GpuEntryKind::Pass(GpuCategory::Opaque), 1, 3),
+            entry("ToneMappingPass", GpuEntryKind::Pass(GpuCategory::PostProcessing), 1, 1),
+            entry("OverlayPass", GpuEntryKind::Pass(GpuCategory::Ui), 0, 5),
         ];
         let cases: [(&[u64], Expected); 4] = [
             (&[10, 30, 40, 45, 50, 52], Some([(0, 35, 4), (0, 20, 3), (30, 5, 1), (40, 2, 5)])),

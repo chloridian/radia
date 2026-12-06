@@ -1,8 +1,6 @@
-Radia's Rust APIs and code follow idiomatic Rust conventions and the [Rust Style Guide](https://doc.rust-lang.org/style-guide/items.html), prioritizing clarity at the point of use, progressive disclosure, and restraint. Because Radia forbids comments and doc comments, names and types carry all of an API's meaning.
+Radia's Rust APIs and code follow idiomatic Rust conventions and the [Rust Style Guide](https://doc.rust-lang.org/style-guide/items.html), prioritizing clarity at the point of use, progressive disclosure, and restraint. Formatting and baseline lints live in `rustfmt.toml` and the workspace `Cargo.toml`. This guide covers what tooling does not enforce.
 
 Apply these rules strictly to `pub` items at crate boundaries in `crates/*`. Use lighter judgment for private and `pub(crate)` helpers where a single caller already makes the intent obvious.
-
-Formatting and baseline lints live in `rustfmt.toml` and workspace `Cargo.toml`. This guide covers what tooling does not enforce.
 
 ## Clarity at the point of use
 
@@ -36,8 +34,11 @@ impl TexturePool {
 
 Common operations should take minimal ceremony. Advanced configuration should stay out of sight until a caller asks for it.
 
-- Provide a simple `new` constructor or `Default` for the standard path.
-- When a constructor or function takes more than three parameters, or has multiple optional knobs, group them into a descriptor or builder struct with sensible defaults.
+- Provide `new` for the standard construction path when a type needs a constructor.
+- Implement `Default` only when a meaningful, valid default exists. Do not add `Default` merely to make construction easier when it would create an invalid or misleading state.
+- Group related configuration into a descriptor when it improves call-site clarity or when options form a cohesive configuration.
+- Prefer a descriptor for multiple optional settings or a group of configuration values that callers commonly customize together.
+- Do not introduce a builder or configuration struct solely to reduce the number of function parameters. A function with four clear, related parameters can be easier to use than an unnecessary descriptor.
 - Avoid boolean arguments whose meaning is opaque at the call site. Replace them with an enum or a distinct method name.
 
 ```rust
@@ -66,6 +67,7 @@ enum Projection {
     Perspective { fov_y: f32, near: f32 },
     Orthographic { height: f32, near: f32 },
 }
+
 camera.set_projection(Projection::Perspective { fov_y, near: Camera::NEAR });
 ```
 
@@ -96,16 +98,16 @@ enum CaptureJob {
 
 ## Ownership and cost signaling
 
-Follow Rust's naming conventions so callers can see allocation, borrowing, fallibility, and mutation from the method name alone.
+Follow Rust's naming conventions so callers can see borrowing, ownership, fallibility, and mutation from the method name and signature.
 
-| Prefix or form | Meaning |
-| --- | --- |
-| `as_` | Free or cheap borrowed view (`&self -> &T`) |
-| `to_` | Expensive or allocating conversion from a borrow (`&self -> T`) |
-| `into_` | Consuming conversion (`self -> T`) |
-| `try_` | Fallible operation returning `Result` or `Option` |
-| `is_`, `has_` | Cheap boolean query (`&self -> bool`) |
-| `&mut self` | In-place mutation; pair with an owned variant only when needed |
+| Prefix or form | Meaning                                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------------------ |
+| `as_`          | Borrowed view or cheap borrowed conversion (`&self -> &T`)                                                   |
+| `to_`          | Owned conversion from a borrowed value (`&self -> T`); it may allocate, but does not imply a particular cost |
+| `into_`        | Consuming conversion (`self -> T`)                                                                           |
+| `try_`         | Fallible operation returning `Result` or `Option`                                                            |
+| `is_`, `has_`  | Cheap boolean query (`&self -> bool`)                                                                        |
+| `&mut self`    | In-place mutation; pair with an owned variant only when needed                                               |
 
 - Separate queries from mutations. A method that computes or inspects state should take `&self` and leave state unchanged.
 - Return `Result<T, CrateError>` for recoverable failures using `thiserror` with variants callers can match and act on. Never fall back silently on invalid input.
@@ -150,11 +152,17 @@ Every `pub` item is a long-term commitment. Keep crate boundaries small, cohesiv
 - Design for concrete callers in Radia, not hypothetical future users.
 - Provide one obvious way to perform each operation. Do not add convenience wrappers or duplicate methods unless call sites prove the need.
 - Avoid speculative traits. Introduce a trait only when at least two real implementations or a concrete test seam require it.
-- Expose data through methods when invariants matter; expose public fields on plain data structs that have no invariants to protect.
+- Expose data through methods when invariants matter. Prefer public fields on simple value and configuration structs that have no invariants to protect; do not add getters and setters without a concrete reason.
+
+## Unsafe Rust
+
+- Avoid `unsafe` when safe Rust can meet the requirement without unreasonable cost or complexity.
+- Keep `unsafe` blocks as small and localized as possible, and wrap repeated unsafe operations in a small safe abstraction when it makes the invariants easier to uphold.
+- Follow `AGENTS.md` for mandatory `// SAFETY:` comments and untrusted-input rules.
 
 ## Traits, attributes, and exhaustiveness
 
-- Derive standard traits eagerly on `pub` value types when meaningful: `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq`, `Hash`, `Default`.
+- Derive standard traits on `pub` value types when meaningful: `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq`, `Hash`, and `Default`. Derive `Default` only when a meaningful, valid default exists.
 - Put `#[must_use]` on pure functions, builders, and types whose return value would be a bug to ignore.
 - Avoid `#[non_exhaustive]` while crates are workspace-internal. Exhaustive `match` across `apps/viewer` lets the compiler catch every unhandled variant when an enum grows.
 
@@ -183,9 +191,12 @@ tracing::warn!(path = %path.display(), error = %err, "failed to load shader");
 
 ## Rust style beyond tooling
 
-`just fmt` enforces formatting, module sorting, and import grouping (`StdExternalCrate`, crate granularity). Clippy enforces `absolute_paths`, `allow_attributes`, `self_named_module_files`, `unused_qualifications`, and `unused_result_ok`. Top-level file item order lives in `AGENTS.md`. Follow these structural conventions on top:
+`just fmt` enforces formatting, module sorting, and import grouping (`StdExternalCrate`, crate granularity). `rustc` enforces `unused_qualifications`, and Clippy enforces `absolute_paths`, `allow_attributes`, `let_underscore_must_use`, `self_named_module_files`, `undocumented_unsafe_blocks`, and `unused_result_ok`. Top-level file item order lives in `AGENTS.md`. Follow these conventions on top:
 
 - **`impl` order**: place the inherent `impl` immediately after its type, followed by standard library trait impls (`Default`, `From`, `TryFrom`, `Display`, `Drop`), then crate trait impls.
 - **Method order inside inherent `impl`**: constructors first (`new`, `from_*`, `with_*`), then primary operations, then accessors, then private helpers.
 - **Derive order**: standard library traits first (`Debug`, `Clone`, `Copy`, `PartialEq`, `Eq`, `Hash`, `Default`), followed by external crate derives (`Serialize`, `Deserialize`, `Pod`, `Zeroable`).
 - **Module files**: use `foo/mod.rs` for directory modules, matching the workspace `self_named_module_files` lint. Split files by responsibility, not by line count.
+- **Simple enum comparisons**: prefer `==` over `matches!` for single-variant comparisons; reserve `matches!` for patterns with bindings or guards.
+- **Scoped clones for `move` closures**: use variable shadowing in a small block (`{ let state = state.clone(); move || ... }`) instead of `state_clone` names.
+- **Doc comments**: when a public API needs a doc comment (see `AGENTS.md`), start with one concise sentence and skip rote `# Arguments`, `# Returns`, or `# Errors` sections. Document errors only when they change how callers recover, and avoid repeating the same explanation in an inline comment.

@@ -21,7 +21,7 @@ pub const GPU_SHADOWS: Color32 = Color32::from_rgb(0x8F, 0x9B, 0xD9);
 pub const GPU_GI: Color32 = Color32::from_rgb(0xE3, 0x9B, 0x5B);
 pub const GPU_POST: Color32 = Color32::from_rgb(0xD9, 0x7F, 0xA6);
 pub const GPU_UI: Color32 = Color32::from_rgb(0xB2, 0x8D, 0xDB);
-pub const GPU_OTHERS: Color32 = Color32::from_rgb(0x80, 0x84, 0x8D);
+pub const GPU_OTHER: Color32 = Color32::from_rgb(0x80, 0x84, 0x8D);
 
 pub const MEM_GPU: Color32 = Color32::from_rgb(0x6F, 0xA8, 0xDC);
 pub const MEM_PROCESS: Color32 = Color32::from_rgb(0xE5, 0x60, 0x5A);
@@ -46,6 +46,6 @@ pub fn gpu_category(category: GpuCategory) -> Color32 {
         GpuCategory::GlobalIllumination => GPU_GI,
         GpuCategory::PostProcessing => GPU_POST,
         GpuCategory::Ui => GPU_UI,
-        GpuCategory::Others => GPU_OTHERS,
+        GpuCategory::Other => GPU_OTHER,
     }
 }

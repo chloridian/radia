@@ -42,7 +42,7 @@ fn invalid_passes_are_rejected() {
             |graph, _| {
                 let a = graph.texture("a", color(64));
                 let b = graph.texture("b", color(64));
-                write(graph, profiler::marker!("pass", others), b, &[a]);
+                write(graph, profiler::marker!("pass", other), b, &[a]);
             },
             |error| matches!(error, GraphError::ReadBeforeWrite { texture: "a", .. }),
         ),
@@ -51,7 +51,7 @@ fn invalid_passes_are_rejected() {
                 let a = graph.texture("a", color(64));
                 graph.render(
                     RenderPassDesc {
-                        marker: profiler::marker!("pass", others),
+                        marker: profiler::marker!("pass", other),
                         color: &[ColorTarget { texture: a, load: ColorLoad::Load }],
                         depth: None,
                         reads: &[],
@@ -64,15 +64,15 @@ fn invalid_passes_are_rejected() {
         (
             |graph, _| {
                 let a = graph.texture("a", color(64));
-                write(graph, profiler::marker!("first", others), a, &[]);
-                write(graph, profiler::marker!("second", others), a, &[a]);
+                write(graph, profiler::marker!("first", other), a, &[]);
+                write(graph, profiler::marker!("second", other), a, &[a]);
             },
             |error| matches!(error, GraphError::ReadAndWrite { pass: "second", .. }),
         ),
         (
             |graph, other| {
                 let foreign = other.texture("foreign", color(64));
-                write(graph, profiler::marker!("pass", others), foreign, &[]);
+                write(graph, profiler::marker!("pass", other), foreign, &[]);
             },
             |error| matches!(error, GraphError::ForeignTexture { .. }),
         ),
@@ -82,7 +82,7 @@ fn invalid_passes_are_rejected() {
                 let b = graph.texture("b", color(32));
                 graph.render(
                     RenderPassDesc {
-                        marker: profiler::marker!("pass", others),
+                        marker: profiler::marker!("pass", other),
                         color: &[clear(a), clear(b)],
                         depth: None,
                         reads: &[],
@@ -95,7 +95,7 @@ fn invalid_passes_are_rejected() {
         (
             |graph, _| {
                 let a = graph.texture("a", TextureDesc { samples: 3, ..color(64) });
-                write(graph, profiler::marker!("pass", others), a, &[]);
+                write(graph, profiler::marker!("pass", other), a, &[]);
             },
             |error| matches!(error, GraphError::Unsupported { .. }),
         ),
@@ -104,7 +104,7 @@ fn invalid_passes_are_rejected() {
                 let a = graph.texture("a", color(64));
                 graph.render(
                     RenderPassDesc {
-                        marker: profiler::marker!("pass", others),
+                        marker: profiler::marker!("pass", other),
                         color: &[clear(a), clear(a)],
                         depth: None,
                         reads: &[],
@@ -129,7 +129,7 @@ fn graph_limits_are_enforced() {
     let mut graph = Graph::new(LIMITS);
     let target = graph.texture("target", color(64));
     for _ in 0..=MAX_PASSES {
-        write(&mut graph, profiler::marker!("pass", others), target, &[]);
+        write(&mut graph, profiler::marker!("pass", other), target, &[]);
     }
     assert_eq!(graph.plan(), Err(GraphError::TooManyPasses));
 
@@ -149,11 +149,11 @@ fn overlapping_textures_never_share_slots() {
     let c = graph.texture("c", color(64));
     let d = graph.texture("d", color(64));
     let unused = graph.texture("unused", color(64));
-    write(&mut graph, profiler::marker!("a", others), a, &[]);
-    write(&mut graph, profiler::marker!("b", others), b, &[a]);
-    write(&mut graph, profiler::marker!("c", others), c, &[b]);
-    write(&mut graph, profiler::marker!("d", others), d, &[a, c]);
-    write(&mut graph, profiler::marker!("output", others), output, &[d]);
+    write(&mut graph, profiler::marker!("a", other), a, &[]);
+    write(&mut graph, profiler::marker!("b", other), b, &[a]);
+    write(&mut graph, profiler::marker!("c", other), c, &[b]);
+    write(&mut graph, profiler::marker!("d", other), d, &[a, c]);
+    write(&mut graph, profiler::marker!("output", other), output, &[d]);
     let plan = graph.plan().unwrap();
     assert_eq!(plan.slot(output), None);
     assert_eq!(plan.slot(unused), None);
@@ -178,9 +178,9 @@ fn different_descriptions_never_share_slots() {
     let b =
         graph.texture("b", TextureDesc { format: wgpu::TextureFormat::Rgba8Unorm, ..color(64) });
     let c = graph.texture("c", color(64));
-    write(&mut graph, profiler::marker!("a", others), a, &[]);
-    write(&mut graph, profiler::marker!("b", others), b, &[a]);
-    write(&mut graph, profiler::marker!("c", others), c, &[b]);
+    write(&mut graph, profiler::marker!("a", other), a, &[]);
+    write(&mut graph, profiler::marker!("b", other), b, &[a]);
+    write(&mut graph, profiler::marker!("c", other), c, &[b]);
     let plan = graph.plan().unwrap();
     assert_ne!(plan.slot(a), plan.slot(b));
     assert_ne!(plan.slot(b), plan.slot(c));
@@ -198,12 +198,12 @@ fn capture_target_validates_graph_textures() {
         "unsupported",
         TextureDesc { format: wgpu::TextureFormat::Rgba8UnormSrgb, ..color(64) },
     );
-    write(&mut graph, profiler::marker!("first", others), scene, &[]);
-    write(&mut graph, profiler::marker!("msaa", others), msaa, &[]);
-    write(&mut graph, profiler::marker!("mipped", others), mipped, &[]);
-    write(&mut graph, profiler::marker!("unsupported", others), unsupported, &[]);
-    write(&mut graph, profiler::marker!("second", others), scene, &[]);
-    write(&mut graph, profiler::marker!("out", others), output, &[scene]);
+    write(&mut graph, profiler::marker!("first", other), scene, &[]);
+    write(&mut graph, profiler::marker!("msaa", other), msaa, &[]);
+    write(&mut graph, profiler::marker!("mipped", other), mipped, &[]);
+    write(&mut graph, profiler::marker!("unsupported", other), unsupported, &[]);
+    write(&mut graph, profiler::marker!("second", other), scene, &[]);
+    write(&mut graph, profiler::marker!("out", other), output, &[scene]);
     let plan = graph.plan().unwrap();
 
     let info = graph.capture_target(&plan, "scene").unwrap();
@@ -248,13 +248,13 @@ fn compute_pass_sets_storage_usage_and_lifetimes() {
     let output = graph.output("window", color(64));
     graph.compute(
         ComputePassDesc {
-            marker: profiler::marker!("compute", others),
+            marker: profiler::marker!("compute", other),
             reads: &[],
             writes: &[computed],
         },
         |_, _| {},
     );
-    write(&mut graph, profiler::marker!("out", others), output, &[computed]);
+    write(&mut graph, profiler::marker!("out", other), output, &[computed]);
     let plan = graph.plan().unwrap();
     let slot = plan.slot(computed).unwrap();
     assert_eq!(
@@ -270,7 +270,7 @@ fn compute_pass_sets_storage_usage_and_lifetimes() {
 fn compute_pass_rejects_invalid_uses() {
     let mut buffer_only = Graph::new(LIMITS);
     buffer_only.compute(
-        ComputePassDesc { marker: profiler::marker!("cull", others), reads: &[], writes: &[] },
+        ComputePassDesc { marker: profiler::marker!("cull", other), reads: &[], writes: &[] },
         |_, _| {},
     );
     assert!(buffer_only.plan().is_ok());
@@ -283,7 +283,7 @@ fn compute_pass_rejects_invalid_uses() {
                 let a = graph.texture("a", color(64));
                 graph.compute(
                     ComputePassDesc {
-                        marker: profiler::marker!("pass", others),
+                        marker: profiler::marker!("pass", other),
                         reads: &[a],
                         writes: &[],
                     },
@@ -295,10 +295,10 @@ fn compute_pass_rejects_invalid_uses() {
         (
             |graph| {
                 let a = graph.texture("a", color(64));
-                write(graph, profiler::marker!("init", others), a, &[]);
+                write(graph, profiler::marker!("init", other), a, &[]);
                 graph.compute(
                     ComputePassDesc {
-                        marker: profiler::marker!("pass", others),
+                        marker: profiler::marker!("pass", other),
                         reads: &[a],
                         writes: &[a],
                     },
@@ -312,7 +312,7 @@ fn compute_pass_rejects_invalid_uses() {
                 let a = graph.texture("a", color(64));
                 graph.compute(
                     ComputePassDesc {
-                        marker: profiler::marker!("pass", others),
+                        marker: profiler::marker!("pass", other),
                         reads: &[],
                         writes: &[a, a],
                     },
@@ -326,7 +326,7 @@ fn compute_pass_rejects_invalid_uses() {
                 let out = graph.output("out", color(64));
                 graph.compute(
                     ComputePassDesc {
-                        marker: profiler::marker!("pass", others),
+                        marker: profiler::marker!("pass", other),
                         reads: &[],
                         writes: &[out],
                     },
@@ -340,7 +340,7 @@ fn compute_pass_rejects_invalid_uses() {
                 let depth = graph.texture("depth", depth_desc(1));
                 graph.compute(
                     ComputePassDesc {
-                        marker: profiler::marker!("pass", others),
+                        marker: profiler::marker!("pass", other),
                         reads: &[],
                         writes: &[depth],
                     },
@@ -354,7 +354,7 @@ fn compute_pass_rejects_invalid_uses() {
                 let msaa = graph.texture("msaa", TextureDesc { samples: 4, ..color(64) });
                 graph.compute(
                     ComputePassDesc {
-                        marker: profiler::marker!("pass", others),
+                        marker: profiler::marker!("pass", other),
                         reads: &[],
                         writes: &[msaa],
                     },
@@ -383,7 +383,7 @@ fn array_texture_and_mip_chain_validation() {
     for layer in 0..4 {
         valid.render(
             RenderPassDesc {
-                marker: profiler::marker!("shadow", others),
+                marker: profiler::marker!("shadow", other),
                 color: &[],
                 depth: Some(DepthTarget { texture: shadows, load: DepthLoad::Clear(1.0), layer }),
                 reads: &[],
@@ -393,7 +393,7 @@ fn array_texture_and_mip_chain_validation() {
     }
     valid.compute(
         ComputePassDesc {
-            marker: profiler::marker!("hiz", others),
+            marker: profiler::marker!("hiz", other),
             reads: &[shadows],
             writes: &[hiz],
         },
@@ -409,7 +409,7 @@ fn array_texture_and_mip_chain_validation() {
                 let shadows = graph.texture("shadows", depth_desc(4));
                 graph.render(
                     RenderPassDesc {
-                        marker: profiler::marker!("shadow", others),
+                        marker: profiler::marker!("shadow", other),
                         color: &[],
                         depth: Some(DepthTarget {
                             texture: shadows,
@@ -428,7 +428,7 @@ fn array_texture_and_mip_chain_validation() {
                 let too_many = graph.texture("too_many", depth_desc(LIMITS.max_array_layers + 1));
                 graph.render(
                     RenderPassDesc {
-                        marker: profiler::marker!("shadow", others),
+                        marker: profiler::marker!("shadow", other),
                         color: &[],
                         depth: Some(DepthTarget {
                             texture: too_many,
@@ -445,7 +445,7 @@ fn array_texture_and_mip_chain_validation() {
         (
             |graph| {
                 let mips = graph.texture("mips", TextureDesc { mips: 8, ..color(64) });
-                write(graph, profiler::marker!("pass", others), mips, &[]);
+                write(graph, profiler::marker!("pass", other), mips, &[]);
             },
             |error| matches!(error, GraphError::Unsupported { texture: "mips" }),
         ),
@@ -453,7 +453,7 @@ fn array_texture_and_mip_chain_validation() {
             |graph| {
                 let msaa_array =
                     graph.texture("msaa_array", TextureDesc { samples: 4, layers: 2, ..color(64) });
-                write(graph, profiler::marker!("pass", others), msaa_array, &[]);
+                write(graph, profiler::marker!("pass", other), msaa_array, &[]);
             },
             |error| matches!(error, GraphError::Unsupported { texture: "msaa_array" }),
         ),

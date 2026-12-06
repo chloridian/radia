@@ -4,8 +4,10 @@ Rules start with a keyword. ALWAYS and NEVER have no exceptions. PREFER and AVOI
 
 ## Targets
 
-- 60 fps at 1080p on an RTX 2060 with 6 GB, and roughly 2016 to 2018 graphics.
-- ALWAYS check recent papers, talks and open implementations before choosing a rendering technique, including ones no released game uses yet. Choose by quality per cost measured on the RTX 2060, not by age or popularity.
+- 60 fps at 1080p on an RTX 2060 with 6 GB, targeting the performance and scene complexity envelope of well-optimized games from roughly 2018 to 2020. This is a performance target, not a restriction on the visual style, rendering techniques or implementation technologies Radia may use.
+- ALWAYS research recent papers, technical talks and open implementations before selecting a major rendering technique. Do not turn routine implementation choices into research exercises.
+- ALWAYS compare major rendering alternatives by visual quality, measured cost on the RTX 2060, memory use, implementation complexity and hardware compatibility. Prefer quality per cost, not age or popularity.
+- ALWAYS validate performance-sensitive rendering choices on the reference hardware before adopting them.
 
 ## Commands
 
@@ -23,10 +25,10 @@ Rules start with a keyword. ALWAYS and NEVER have no exceptions. PREFER and AVOI
 1. Find the concept that owns the change and extend the code that already does part of the job. If the structure gets in the way, fix the structure first.
 2. Treat anything hard to reverse or that other systems depend on as an architectural change, including a new crate or Cargo dependency. Compare alternatives and write a spec in `plans/`: data and ownership, interfaces, lifecycle, limits, failures and reasons. NEVER code it before the project owner approves the spec.
 3. Delete everything the change leaves unused. `just machete` finds unused dependencies.
-4. Report what changed, each check's result, any check you skipped and why, what you checked live, and what the project owner should try. For a simple feature, describe the approach in a few lines. If tests changed, include the ratio of test lines to product lines. List every new `pub` item another crate can use, with its reason.
+4. Report what changed, each check's result, any check you skipped and why, what you checked live, and what the project owner should try. For a simple feature, describe the approach in a few lines. Explain substantial test additions when their purpose or complexity is not obvious. List every new `pub` item another crate can use, with its reason.
 5. Call the feature "ready to try". NEVER call it done or finished; the project owner decides that after using it.
 
-Git ignores `plans/`, so other worktrees don't have it. Put what a delegated task needs in its brief. Once a feature is built, move the lasting facts agents need into this file and delete its spec.
+Git ignores `plans/`, so other worktrees don't have it. Put what a delegated task needs in its brief. Once a feature is built, move only lasting, non-obvious, actionable rules into this file ("traps to avoid, not maps to follow") and delete its spec. Give each rule or contract one authoritative home and link instead of duplicating it across docs.
 
 ## Architecture
 
@@ -51,7 +53,12 @@ Git ignores `plans/`, so other worktrees don't have it. Put what a delegated tas
 ## Code
 
 - ALWAYS read `docs/style-guide.md` before writing or refactoring Rust code, naming items, or changing an API.
-- NEVER write comments or doc comments other than copyright and license notices, `unsafe` blocks included. Remove them from code you change. Make the code explain itself through names, types and structure.
+- ALWAYS make code as clear as possible through precise names, types and straightforward structure before considering comments.
+- NEVER use comments to narrate code, restate what an expression does, or compensate for unclear names or control flow.
+- PREFER no comment when the code already communicates its intent. Add one only when it preserves information the code cannot express clearly, such as a non-obvious reason, important invariant, limitation or workaround.
+- ALWAYS document the safety invariants of every unsafe block with a concise // SAFETY: comment.
+- PREFER doc comments for public APIs only when callers need contracts, invariants or usage requirements that cannot be understood from the signature and types.
+- NEVER put stale-prone anchors (variant counts, line numbers, caller lists) or temporal references ("previously", "used to") in comments or docs; describe only the current invariant and let readers grep.
 - ALWAYS give each file one responsibility and group files by concept. Split by responsibility, not length.
 - PREFER putting code that sibling modules share in its own module or their parent's `mod.rs`. AVOID one sibling importing from another.
 - ALWAYS order each file as inner attributes, module declarations, imports and re-exports, constants and statics, type aliases, types with their impls, free functions, then tests.
@@ -67,26 +74,29 @@ Git ignores `plans/`, so other worktrees don't have it. Put what a delegated tas
 - NEVER use `unwrap`, `expect`, unchecked arithmetic, or indexing or slicing that can panic unless the code already guarantees they're safe. NEVER base that guarantee on untrusted input.
 - ALWAYS define typed errors with `thiserror` in `crates/`. `anyhow` belongs only in `apps/viewer`.
 - ALWAYS log each error once, where it's handled, and show users the failures that affect them.
+- NEVER silently discard a fallible result with `let _ =`. Propagate with `?`, handle explicitly, or log it; if ignoring a failure is genuinely safe, comment why.
 - ALWAYS count events or rate-limit logs in code that runs per frame or per object.
 
 ## Testing
 
-- NEVER test visuals, the interface, or how the camera and input feel; check them by running Radia. For those changes, adding no test is a complete answer.
+- NEVER use automated visual or screenshot tests to judge subjective appearance, visual quality, camera feel or input feel; check those by running Radia.
+- ALWAYS test deterministic behavior where a test can catch a real bug, including UI state transitions, input mapping, focus and navigation, selection, drag-and-drop behavior, and interaction logic.
 - ALWAYS test likely bugs that are hard to notice while using Radia: untrusted input, permissions, concurrency, cancellation, state that must stay consistent, and recovery after failures.
 - PREFER adding a stress test whenever a change introduces a budget, cap, queue, or scaling path that normal scenes don't exercise: use procedural scenes for live GPU/rendering stress and benchmarks, and targeted unit tests or Divan benchmarks for CPU, allocator, and concurrency stress so `just test` stays fast.
 - ALWAYS make each test protect one behavior, at the lowest level that can catch it and at no other. AVOID testing private details.
 - PREFER tables for cases that differ only in data. PREFER property-based tests where operations interact, such as reordering or ID reuse, with valid inputs and repeatable failures.
 - NEVER wait a fixed time in a test; wait for a signal that work is done. Use a controlled clock for deadlines.
 - ALWAYS name tests `<subject>_<outcome>`, such as `full_queue_rejects_upload`. Put them at the end of the file they cover, in a sibling `<name>_tests.rs` when they crowd the code, or in the module's `tests/` folder if it has one.
-- ALWAYS delete tests that no longer protect anything. If a change adds more test code than product code, explain why in your report.
+- ALWAYS delete tests that no longer protect anything. NEVER reduce meaningful test coverage to satisfy a test-to-product-code size ratio.
 - NEVER write a GPU test unless it checks GPU state a CPU test can't see and running Radia wouldn't reliably show the bug. Mark it `#[ignore]`, and run `just test-gpu -p <crate>` when you change that behavior. When one fails, fix the bug it found; delete it only when the behavior it covers is gone.
 
 ## Performance
 
 - ALWAYS measure before and after when you change code that runs often. Look for a faster approach, and keep it only if the results show a real gain.
-- ALWAYS use the fastest algorithm and native SIMD (`std::arch` intrinsics with runtime feature detection and a portable fallback for x86_64 and aarch64) in hot CPU paths whenever Divan benchmarks show a real gain.
+- PREFER native SIMD (`std::arch` intrinsics with runtime feature detection and a portable fallback for x86_64 and aarch64) only when representative benchmarks demonstrate a meaningful gain. Confirm that the improvement matters to a real workload and does not cause a meaningful regression on other supported architectures.
 - ALWAYS time with no builds or tests running. Record the commit, hardware, settings and results, plus the driver for GPU timings, in the PR description.
 - ALWAYS write CPU benchmarks with Divan in the crate's `benches/main.rs`. NEVER put them in `src/` or ignored tests.
+- PREFER reporting frame-time distribution, including 1% lows, alongside average FPS for graphics performance work. Record resolution, scene, graphics settings, CPU/GPU, driver and relevant memory use so results can be reproduced.
 
 ## Project
 

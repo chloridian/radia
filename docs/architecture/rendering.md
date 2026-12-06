@@ -4,13 +4,13 @@
 
 `Renderer::encode` builds a new `Graph` every frame and records its passes inside the `ViewerLoop` debug group.
 
-| Pass                | `GpuCategory`    | Writes                                                                                        | Reads         | What it does                                                                                          |
-| ------------------- | ---------------- | --------------------------------------------------------------------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------- |
-| `DrawOpaqueObjects` | `Opaque`         | `scene color` (`Rgba16Float`, or `R32Float` in the Brightness view), `depth` (`Depth32Float`) |               | Reversed-Z GGX/Smith PBR or a debug view, with separate pipelines for normal and mirrored-scale faces |
-| `ToneMap`           | `PostProcessing` | `display` (`Rgba8Unorm`)                                                                      | `scene color` | AgX or Khronos PBR Neutral                                                                            |
-| `FinalBlit`         | `Others`         | `window` (`Bgra8Unorm` or `Rgba8Unorm`)                                                       | `display`     | Letterboxed copy, with the viewport clamped inside the target                                         |
+| Pass              | `GpuCategory`    | Writes                                                                                        | Reads         | What it does                                                                                          |
+| ----------------- | ---------------- | --------------------------------------------------------------------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------- |
+| `OpaquePass`      | `Opaque`         | `scene color` (`Rgba16Float`, or `R32Float` in the Brightness view), `depth` (`Depth32Float`) |               | Reversed-Z GGX/Smith PBR or a debug view, with separate pipelines for normal and mirrored-scale faces |
+| `ToneMappingPass` | `PostProcessing` | `display` (`Rgba8Unorm`)                                                                      | `scene color` | AgX or Khronos PBR Neutral                                                                            |
+| `OutputPass`      | `Other`          | `window` (`Bgra8Unorm` or `Rgba8Unorm`)                                                       | `display`     | Letterboxed copy, with the viewport clamped inside the target                                         |
 
-After the graph, `OverlayHost` records `DrawOverlay` (`Ui`) onto the window target. If the F12 profiler window has changed, `ProfilerWindow` records `DrawProfilerWindow` (`Ui`) in the same submission. The viewer redraws the profiler window at most every 33 ms (`REDRAW`).
+After the graph, `OverlayHost` records `OverlayPass` (`Ui`) onto the window target. If the F12 profiler window has changed, `ProfilerWindow` records `ProfilerWindow` (`Ui`) in the same submission. The viewer redraws the profiler window at most every 33 ms (`REDRAW`).
 
 ## Window surface
 
@@ -35,7 +35,7 @@ After the graph, `OverlayHost` records `DrawOverlay` (`Ui`) onto the window targ
 
 `TexturePool` keeps each `wgpu::Texture` and its `TextureView` across frames. It adds `COPY_SRC` to single-sample textures so captures can read them, and frees a texture after 120 unused frames or when its size no longer matches.
 
-`Renderer` caches the `ToneMap` and `FinalBlit` bind groups by `PooledTextureId` and evicts an entry when `TexturePool` frees its texture. It also caches an `Arc<GraphSnapshot>` keyed by render size, window size, window format, debug view and wireframe, so the MCP `list_resources` tool allocates nothing on steady frames.
+`Renderer` caches the `ToneMappingPass` and `OutputPass` bind groups by `PooledTextureId` and evicts an entry when `TexturePool` frees its texture. It also caches an `Arc<GraphSnapshot>` keyed by render size, window size, window format, debug view and wireframe, so the MCP `list_resources` tool allocates nothing on steady frames.
 
 ## GPU memory budgets
 

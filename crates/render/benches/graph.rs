@@ -17,7 +17,7 @@ fn build_and_plan(bencher: Bencher, passes: usize) {
         let mut previous = graph.texture("scene", desc(wgpu::TextureFormat::Rgba16Float));
         graph.render(
             RenderPassDesc {
-                marker: profiler::marker!("first", others),
+                marker: profiler::marker!("first", other),
                 color: &[ColorTarget {
                     texture: previous,
                     load: ColorLoad::Clear(wgpu::Color::BLACK),
@@ -31,7 +31,7 @@ fn build_and_plan(bencher: Bencher, passes: usize) {
             let next = graph.texture("step", desc(wgpu::TextureFormat::Rgba16Float));
             graph.render(
                 RenderPassDesc {
-                    marker: profiler::marker!("step", others),
+                    marker: profiler::marker!("step", other),
                     color: &[ColorTarget {
                         texture: next,
                         load: ColorLoad::Clear(wgpu::Color::BLACK),
@@ -46,7 +46,7 @@ fn build_and_plan(bencher: Bencher, passes: usize) {
         let output = graph.output("window", desc(wgpu::TextureFormat::Bgra8Unorm));
         graph.render(
             RenderPassDesc {
-                marker: profiler::marker!("copy", others),
+                marker: profiler::marker!("copy", other),
                 color: &[ColorTarget {
                     texture: output,
                     load: ColorLoad::Clear(wgpu::Color::BLACK),

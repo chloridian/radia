@@ -37,6 +37,7 @@ pub fn physical_memory() -> Option<u64> {
         dwLength: u32::try_from(size_of::<MEMORYSTATUSEX>()).ok()?,
         ..MEMORYSTATUSEX::default()
     };
+    // SAFETY: `status` is writable and `dwLength` matches `size_of::<MEMORYSTATUSEX>()`.
     let read = unsafe { GlobalMemoryStatusEx(&mut status) };
     (read != 0).then_some(status.ullTotalPhys)
 }
@@ -62,6 +63,8 @@ pub(crate) fn process_memory() -> Option<u64> {
         cb: u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS>()).ok()?,
         ..PROCESS_MEMORY_COUNTERS::default()
     };
+    // SAFETY: `GetCurrentProcess()` returns the current process pseudo-handle, and
+    // `counters` is valid for `counters.cb` bytes.
     let read = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
     (read != 0).then_some(counters.WorkingSetSize as u64)
 }

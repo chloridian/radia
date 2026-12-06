@@ -30,6 +30,8 @@ impl PipelineCache {
         let key = util::pipeline_cache_key(&gpu.adapter.get_info())?;
         let path = dir.join(key);
         let initial = read_limited(&path, MAX_PIPELINE_CACHE_BYTES);
+        // SAFETY: `initial` is keyed to this adapter via `pipeline_cache_key`, bounded
+        // in size, and `fallback: true` lets wgpu ignore invalid data.
         let cache = unsafe {
             gpu.device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
                 label: Some("pipeline cache"),

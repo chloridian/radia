@@ -799,7 +799,7 @@ fn gpu_pass_costs<'r>(
             let color = colors
                 .iter()
                 .find(|(name, _)| *name == pass.name)
-                .map_or(palette::GPU_OTHERS, |&(_, color)| color);
+                .map_or(palette::GPU_OTHER, |&(_, color)| color);
             PassCost { name: pass.name, mean: pass.mean, color }
         })
         .collect();

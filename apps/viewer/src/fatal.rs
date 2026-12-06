@@ -34,6 +34,7 @@ fn message_box(message: &str) {
     let text: Vec<u16> =
         format!("Radia can't continue.\n\n{message}").encode_utf16().chain([0]).collect();
     let title: Vec<u16> = "Radia".encode_utf16().chain([0]).collect();
+    // SAFETY: `text` and `title` are valid NUL-terminated UTF-16 buffers that outlive the call.
     let result = unsafe {
         MessageBoxW(ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR)
     };

@@ -6,6 +6,7 @@ use wgpu::hal::api::Vulkan;
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn device_local(device: &wgpu::Device) -> Option<OsBudget> {
+    // SAFETY: The HAL guard is used only for read-only memory queries and dropped before returning.
     let hal = unsafe { device.as_hal::<Vulkan>() }?;
     let instance = hal.shared_instance();
     if instance.instance_api_version() < vk::API_VERSION_1_1
@@ -15,6 +16,7 @@ pub(crate) fn device_local(device: &wgpu::Device) -> Option<OsBudget> {
     }
     let mut heaps = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
     let mut properties = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut heaps);
+    // SAFETY: Vulkan 1.1+ and `VK_EXT_memory_budget` are verified; `heaps` outlives `properties`.
     unsafe {
         instance
             .raw_instance()

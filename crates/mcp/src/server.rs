@@ -174,6 +174,7 @@ fn ensure_winsock() -> io::Result<()> {
     static INIT: OnceLock<Result<(), i32>> = OnceLock::new();
     let result = *INIT.get_or_init(|| {
         let mut data = WSADATA::default();
+        // SAFETY: `data` is a valid writable `WSADATA` struct for the duration of the call.
         let code = unsafe { WinSock::WSAStartup(WINSOCK_VERSION_2_2, &mut data) };
         if code == 0 { Ok(()) } else { Err(code) }
     });
@@ -182,11 +183,13 @@ fn ensure_winsock() -> io::Result<()> {
 
 #[cfg(target_os = "windows")]
 fn last_wsa_error() -> io::Error {
+    // SAFETY: `WSAGetLastError` reads thread-local Winsock state with no pointer arguments.
     io::Error::from_raw_os_error(unsafe { WinSock::WSAGetLastError() })
 }
 
 #[cfg(target_os = "windows")]
 fn create_tcp_socket(family: u16) -> io::Result<(SOCKET, OwnedSocket)> {
+    // SAFETY: Winsock is initialized by `ensure_winsock`, and all pointer arguments are null.
     let raw = unsafe {
         WinSock::WSASocketW(
             i32::from(family),
@@ -200,6 +203,7 @@ fn create_tcp_socket(family: u16) -> io::Result<(SOCKET, OwnedSocket)> {
     if raw == INVALID_SOCKET {
         return Err(last_wsa_error());
     }
+    // SAFETY: `raw` is a newly created, valid, unowned socket handle from `WSASocketW`.
     let socket = unsafe { OwnedSocket::from_raw_socket(raw as RawSocket) };
     Ok((raw, socket))
 }
@@ -207,6 +211,7 @@ fn create_tcp_socket(family: u16) -> io::Result<(SOCKET, OwnedSocket)> {
 #[cfg(target_os = "windows")]
 fn enable_socket_option(raw: SOCKET, option: i32) -> io::Result<()> {
     let enabled: i32 = 1;
+    // SAFETY: `enabled` is valid for `size_of::<i32>()` bytes and outlives the `setsockopt` call.
     let result = unsafe {
         WinSock::setsockopt(
             raw,
@@ -231,6 +236,7 @@ fn bind_raw(raw: SOCKET, address: SocketAddr) -> io::Result<()> {
                 },
                 sin_zero: [0; 8],
             };
+            // SAFETY: `addr` is an initialized `SOCKADDR_IN` matching the byte length.
             unsafe {
                 WinSock::bind(
                     raw,
@@ -247,6 +253,7 @@ fn bind_raw(raw: SOCKET, address: SocketAddr) -> io::Result<()> {
                 sin6_addr: IN6_ADDR { u: IN6_ADDR_0 { Byte: v6.ip().octets() } },
                 Anonymous: SOCKADDR_IN6_0 { sin6_scope_id: v6.scope_id() },
             };
+            // SAFETY: `addr` is an initialized `SOCKADDR_IN6` matching the byte length.
             unsafe {
                 WinSock::bind(
                     raw,
@@ -269,6 +276,7 @@ fn bind_listener(address: SocketAddr) -> io::Result<net::TcpListener> {
     let (raw, socket) = create_tcp_socket(family)?;
     enable_socket_option(raw, SO_EXCLUSIVEADDRUSE)?;
     bind_raw(raw, address)?;
+    // SAFETY: `raw` is a valid bound socket owned by `socket` for the duration of this call.
     if unsafe { WinSock::listen(raw, LISTEN_BACKLOG) } == SOCKET_ERROR {
         return Err(last_wsa_error());
     }

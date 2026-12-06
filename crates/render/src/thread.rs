@@ -1090,7 +1090,7 @@ fn draw_overlay<O: Overlay>(
     let pass = OverlayPass {
         texture: target.texture,
         load: wgpu::LoadOp::Load,
-        marker: profiler::marker!("DrawOverlay", ui),
+        marker: profiler::marker!("OverlayPass", ui),
     };
     let (memory, last_submitted) = active.renderer.memory_mut();
     let result = overlay_host.draw(

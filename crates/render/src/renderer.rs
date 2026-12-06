@@ -497,7 +497,7 @@ impl Renderer {
         );
         let copy = pipelines
             .copy_for(target.texture.format())
-            .ok_or(GraphError::WrongUse { pass: "FinalBlit", texture: "window" })?;
+            .ok_or(GraphError::WrongUse { pass: "OutputPass", texture: "window" })?;
 
         let scene = self.scene.as_ref();
         let frame_group = &self.frame_group;
@@ -535,7 +535,7 @@ impl Renderer {
             }
             graph.render(
                 RenderPassDesc {
-                    marker: profiler::marker!("DrawOpaqueObjects", opaque),
+                    marker: profiler::marker!("OpaquePass", opaque),
                     color: &[ColorTarget {
                         texture: scene_color,
                         load: ColorLoad::Clear(background(settings, debug_view)),
@@ -552,7 +552,7 @@ impl Renderer {
             );
             graph.render(
                 RenderPassDesc {
-                    marker: profiler::marker!("ToneMap", post_processing),
+                    marker: profiler::marker!("ToneMappingPass", post_processing),
                     color: &[ColorTarget {
                         texture: display,
                         load: ColorLoad::Clear(wgpu::Color::BLACK),
@@ -572,7 +572,7 @@ impl Renderer {
             );
             graph.render(
                 RenderPassDesc {
-                    marker: profiler::marker!("FinalBlit", others),
+                    marker: profiler::marker!("OutputPass", other),
                     color: &[ColorTarget {
                         texture: output,
                         load: ColorLoad::Clear(wgpu::Color::BLACK),

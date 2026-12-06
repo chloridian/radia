@@ -112,7 +112,7 @@ impl<O: Overlay> ProfilerWindow<O> {
         let pass = OverlayPass {
             texture: image.texture(),
             load: wgpu::LoadOp::Clear(CLEAR),
-            marker: profiler::marker!("DrawProfilerWindow", ui),
+            marker: profiler::marker!("ProfilerWindow", ui),
         };
         match self.overlay.draw(
             gpu,
