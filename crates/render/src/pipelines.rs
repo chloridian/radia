@@ -20,6 +20,9 @@ pub(crate) struct Layouts {
     pub(crate) frame: wgpu::BindGroupLayout,
     pub(crate) scene: wgpu::BindGroupLayout,
     pub(crate) textures: wgpu::BindGroupLayout,
+    pub(crate) shadows: wgpu::BindGroupLayout,
+    pub(crate) shadow_cascade: wgpu::BindGroupLayout,
+    pub(crate) shadow_cull: wgpu::BindGroupLayout,
     pub(crate) tone_map: wgpu::BindGroupLayout,
     pub(crate) copy: wgpu::BindGroupLayout,
     pub(crate) cull: wgpu::BindGroupLayout,
@@ -106,6 +109,42 @@ impl Layouts {
             },
             count: None,
         };
+        let fragment_uniform = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let vertex_uniform = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let shadow_map = wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let shadow_sampler = wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+            count: None,
+        };
         let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some(label),
@@ -116,6 +155,18 @@ impl Layouts {
             frame: layout("frame", &[uniform]),
             scene: layout("scene", &[storage(0), storage(1)]),
             textures: layout("textures", &[texture(true, NonZeroU32::new(TEXTURE_SLOTS)), sampler]),
+            shadows: layout("shadows", &[fragment_uniform, shadow_map, shadow_sampler]),
+            shadow_cascade: layout("shadow cascade", &[vertex_uniform]),
+            shadow_cull: layout(
+                "shadow cull",
+                &[
+                    compute_uniform,
+                    compute_storage(1, true),
+                    compute_storage(2, true),
+                    compute_storage(3, false),
+                    compute_storage(4, false),
+                ],
+            ),
             tone_map: layout("tone map", &[texture(false, None)]),
             copy: layout("copy", &[texture(true, None), sampler]),
             cull: layout(
@@ -174,6 +225,7 @@ impl<'p> DrawPipelines<'p> {
 
 pub(crate) struct Pipelines {
     pub(crate) depth: FacePipelines,
+    pub(crate) shadow_depth: FacePipelines,
     pub(crate) lit: FacePipelines,
     pub(crate) brightness: FacePipelines,
     pub(crate) wireframe: Option<Pipeline>,
@@ -181,6 +233,7 @@ pub(crate) struct Pipelines {
     pub(crate) copy: [Pipeline; 2],
     pub(crate) cull_phase1: wgpu::ComputePipeline,
     pub(crate) cull_phase2: wgpu::ComputePipeline,
+    pub(crate) shadow_cull: wgpu::ComputePipeline,
     pub(crate) hiz_copy: wgpu::ComputePipeline,
     pub(crate) hiz_downsample: wgpu::ComputePipeline,
 }
@@ -197,10 +250,13 @@ impl Pipelines {
         let mut names = vec![
             "cull_phase1",
             "cull_phase2",
+            "shadow_cull",
             "hiz_copy",
             "hiz_downsample",
             "depth_prepass",
             "depth_prepass_mirrored",
+            "shadow_depth",
+            "shadow_depth_mirrored",
             "lit",
             "lit_mirrored",
             "brightness",
@@ -228,13 +284,25 @@ pub(crate) fn build(
     let copy = compile(device, sources, &shader::COPY)?;
     let cull = compile(device, sources, &shader::CULL)?;
     let hiz = compile(device, sources, &shader::HIZ)?;
+    let shadow_cull_module = compile(device, sources, &shader::SHADOW_CULL)?;
+    let shadow_depth_module = compile(device, sources, &shader::SHADOW_DEPTH)?;
     let scope = ErrorScope::push(device);
     let depth_layout =
         pipeline_layout(device, "depth", &[Some(&layouts.frame), Some(&layouts.scene)]);
+    let shadow_depth_layout = pipeline_layout(
+        device,
+        "shadow depth",
+        &[Some(&layouts.shadow_cascade), Some(&layouts.scene)],
+    );
     let opaque_layout = pipeline_layout(
         device,
         "opaque",
-        &[Some(&layouts.frame), Some(&layouts.scene), Some(&layouts.textures)],
+        &[
+            Some(&layouts.frame),
+            Some(&layouts.scene),
+            Some(&layouts.textures),
+            Some(&layouts.shadows),
+        ],
     );
     let tone_map_layout =
         pipeline_layout(device, "tone map", &[Some(&layouts.frame), Some(&layouts.tone_map)]);
@@ -242,6 +310,7 @@ pub(crate) fn build(
     let cull_p1_layout = pipeline_layout(device, "cull phase1", &[Some(&layouts.cull)]);
     let cull_p2_layout =
         pipeline_layout(device, "cull phase2", &[Some(&layouts.cull), Some(&layouts.cull_hiz)]);
+    let shadow_cull_layout = pipeline_layout(device, "shadow cull", &[Some(&layouts.shadow_cull)]);
     let hiz_copy_layout = pipeline_layout(device, "hiz copy", &[Some(&layouts.hiz_copy)]);
     let hiz_downsample_layout =
         pipeline_layout(device, "hiz downsample", &[Some(&layouts.hiz_downsample)]);
@@ -379,11 +448,54 @@ pub(crate) fn build(
             cache,
         })
     };
+    let shadow_depth = |label, front_face| {
+        Pipeline::new(
+            device,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&shadow_depth_layout),
+                vertex: wgpu::VertexState {
+                    module: &shadow_depth_module,
+                    entry_point: Some("vs_shadow"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<[f32; 3]>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face,
+                    cull_mode: Some(wgpu::Face::Back),
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache,
+            },
+        )
+    };
     let fill = wgpu::PolygonMode::Fill;
     let pipelines = Pipelines {
         depth: FacePipelines {
             normal: depth("depth prepass", wgpu::FrontFace::Ccw),
             mirrored: depth("depth prepass mirrored", wgpu::FrontFace::Cw),
+        },
+        shadow_depth: FacePipelines {
+            normal: shadow_depth("shadow depth", wgpu::FrontFace::Ccw),
+            mirrored: shadow_depth("shadow depth mirrored", wgpu::FrontFace::Cw),
         },
         lit: FacePipelines {
             normal: scene("lit", "fs_lit", SCENE_COLOR, wgpu::FrontFace::Ccw, fill),
@@ -413,6 +525,12 @@ pub(crate) fn build(
             .map(|format| fullscreen("copy", &copy_layout, &copy, "fs_copy", format)),
         cull_phase1: compute("cull phase1", &cull_p1_layout, &cull, "cs_cull_phase1"),
         cull_phase2: compute("cull phase2", &cull_p2_layout, &cull, "cs_cull_phase2"),
+        shadow_cull: compute(
+            "shadow cull",
+            &shadow_cull_layout,
+            &shadow_cull_module,
+            "cs_cull_shadows",
+        ),
         hiz_copy: compute("hiz copy", &hiz_copy_layout, &hiz, "cs_copy_depth"),
         hiz_downsample: compute("hiz downsample", &hiz_downsample_layout, &hiz, "cs_downsample"),
     };

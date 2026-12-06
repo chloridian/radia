@@ -86,9 +86,8 @@ fn specular_antialiased_roughness(roughness: f32, normal: vec3f) -> f32 {
     return sqrt(sqrt(saturate(alpha * alpha + kernel)));
 }
 
-fn surface_at(in: VertexOut) -> Surface {
+fn surface_at(in: VertexOut, geometric: vec3f) -> Surface {
     let material = materials[in.material];
-    let geometric = safe_normalize(in.normal, vec3f(0.0, 1.0, 0.0));
     let base = textureSample(textures[material.base_color_texture], material_sampler, in.uv);
     let packed = textureSample(textures[material.roughness_metallic_texture], material_sampler, in.uv);
     let encoded = textureSample(textures[material.normal_texture], material_sampler, in.uv);
@@ -113,8 +112,10 @@ fn depth_shade(world: vec3f) -> f32 {
 
 @fragment
 fn fs_lit(in: VertexOut) -> @location(0) vec4f {
-    let surface = surface_at(in);
+    let geometric = safe_normalize(in.normal, vec3f(0.0, 1.0, 0.0));
+    let surface = surface_at(in, geometric);
     let to_view = safe_normalize(frame.camera_position - in.world, surface.normal);
+    let view_depth = dot(in.world - frame.camera_position, shadows.camera_forward);
     switch frame.debug_view {
         case VIEW_BASE_COLOR: {
             return vec4f(surface.base_color, 1.0);
@@ -131,17 +132,32 @@ fn fs_lit(in: VertexOut) -> @location(0) vec4f {
         case VIEW_DEPTH: {
             return vec4f(vec3f(depth_shade(in.world)), 1.0);
         }
+        case VIEW_SHADOW_CASCADES: {
+            return vec4f(cascade_debug_color(in.world, geometric, view_depth, in.clip.xy), 1.0);
+        }
         default: {
-            return vec4f(limit_half(shade(surface, to_view) * frame.exposure), 1.0);
+            let to_light = safe_normalize(frame.to_light, vec3f(0.0, 1.0, 0.0));
+            var shadow = 0.0;
+            if dot(geometric, to_light) > 0.0 {
+                shadow = sample_sun_shadow(in.world, geometric, view_depth, in.clip.xy);
+            }
+            return vec4f(limit_half(shade(surface, to_view, shadow) * frame.exposure), 1.0);
         }
     }
 }
 
 @fragment
 fn fs_brightness(in: VertexOut) -> @location(0) f32 {
-    let surface = surface_at(in);
+    let geometric = safe_normalize(in.normal, vec3f(0.0, 1.0, 0.0));
+    let surface = surface_at(in, geometric);
     let to_view = safe_normalize(frame.camera_position - in.world, surface.normal);
-    return max(luminance(shade(surface, to_view)), 0.0);
+    let view_depth = dot(in.world - frame.camera_position, shadows.camera_forward);
+    let to_light = safe_normalize(frame.to_light, vec3f(0.0, 1.0, 0.0));
+    var shadow = 0.0;
+    if dot(geometric, to_light) > 0.0 {
+        shadow = sample_sun_shadow(in.world, geometric, view_depth, in.clip.xy);
+    }
+    return max(luminance(shade(surface, to_view, shadow)), 0.0);
 }
 
 @fragment

@@ -15,34 +15,52 @@ use thiserror::Error;
 use crate::device::ErrorScope;
 
 #[cfg(debug_assertions)]
-const FILES: [&str; 8] = [
-    "common.wgsl",
-    "brdf.wgsl",
-    "opaque.wgsl",
-    "fullscreen.wgsl",
-    "tone_map.wgsl",
-    "copy.wgsl",
-    "cull.wgsl",
-    "hiz.wgsl",
+const FILES: [&str; 12] = [
+    "lib/common.wgsl",
+    "lib/brdf.wgsl",
+    "lib/fullscreen.wgsl",
+    "lib/cull_common.wgsl",
+    "lib/shadows.wgsl",
+    "passes/cull.wgsl",
+    "passes/hiz.wgsl",
+    "passes/shadow_cull.wgsl",
+    "passes/shadow_depth.wgsl",
+    "passes/opaque.wgsl",
+    "passes/tone_map.wgsl",
+    "passes/copy.wgsl",
 ];
 #[cfg(not(debug_assertions))]
-const BUILT_IN: [(&str, &str); 8] = [
-    ("common.wgsl", include_str!("../../shaders/common.wgsl")),
-    ("brdf.wgsl", include_str!("../../shaders/brdf.wgsl")),
-    ("opaque.wgsl", include_str!("../../shaders/opaque.wgsl")),
-    ("fullscreen.wgsl", include_str!("../../shaders/fullscreen.wgsl")),
-    ("tone_map.wgsl", include_str!("../../shaders/tone_map.wgsl")),
-    ("copy.wgsl", include_str!("../../shaders/copy.wgsl")),
-    ("cull.wgsl", include_str!("../../shaders/cull.wgsl")),
-    ("hiz.wgsl", include_str!("../../shaders/hiz.wgsl")),
+const BUILT_IN: [(&str, &str); 12] = [
+    ("lib/common.wgsl", include_str!("../../shaders/lib/common.wgsl")),
+    ("lib/brdf.wgsl", include_str!("../../shaders/lib/brdf.wgsl")),
+    ("lib/fullscreen.wgsl", include_str!("../../shaders/lib/fullscreen.wgsl")),
+    ("lib/cull_common.wgsl", include_str!("../../shaders/lib/cull_common.wgsl")),
+    ("lib/shadows.wgsl", include_str!("../../shaders/lib/shadows.wgsl")),
+    ("passes/cull.wgsl", include_str!("../../shaders/passes/cull.wgsl")),
+    ("passes/hiz.wgsl", include_str!("../../shaders/passes/hiz.wgsl")),
+    ("passes/shadow_cull.wgsl", include_str!("../../shaders/passes/shadow_cull.wgsl")),
+    ("passes/shadow_depth.wgsl", include_str!("../../shaders/passes/shadow_depth.wgsl")),
+    ("passes/opaque.wgsl", include_str!("../../shaders/passes/opaque.wgsl")),
+    ("passes/tone_map.wgsl", include_str!("../../shaders/passes/tone_map.wgsl")),
+    ("passes/copy.wgsl", include_str!("../../shaders/passes/copy.wgsl")),
 ];
-pub(crate) const OPAQUE: Program =
-    Program { name: "opaque", files: &["opaque.wgsl", "common.wgsl", "brdf.wgsl"] };
-pub(crate) const TONE_MAP: Program =
-    Program { name: "tone map", files: &["common.wgsl", "fullscreen.wgsl", "tone_map.wgsl"] };
-pub(crate) const COPY: Program = Program { name: "copy", files: &["fullscreen.wgsl", "copy.wgsl"] };
-pub(crate) const CULL: Program = Program { name: "cull", files: &["cull.wgsl"] };
-pub(crate) const HIZ: Program = Program { name: "hiz", files: &["hiz.wgsl"] };
+pub(crate) const OPAQUE: Program = Program {
+    name: "opaque",
+    files: &["passes/opaque.wgsl", "lib/common.wgsl", "lib/brdf.wgsl", "lib/shadows.wgsl"],
+};
+pub(crate) const TONE_MAP: Program = Program {
+    name: "tone map",
+    files: &["lib/common.wgsl", "lib/fullscreen.wgsl", "passes/tone_map.wgsl"],
+};
+pub(crate) const COPY: Program =
+    Program { name: "copy", files: &["lib/fullscreen.wgsl", "passes/copy.wgsl"] };
+pub(crate) const CULL: Program =
+    Program { name: "cull", files: &["lib/cull_common.wgsl", "passes/cull.wgsl"] };
+pub(crate) const HIZ: Program = Program { name: "hiz", files: &["passes/hiz.wgsl"] };
+pub(crate) const SHADOW_CULL: Program =
+    Program { name: "shadow cull", files: &["lib/cull_common.wgsl", "passes/shadow_cull.wgsl"] };
+pub(crate) const SHADOW_DEPTH: Program =
+    Program { name: "shadow depth", files: &["passes/shadow_depth.wgsl"] };
 const MAX_ERROR_BYTES: usize = 256;
 const ELLIPSIS: &str = "...";
 

@@ -1,4 +1,5 @@
 use std::{
+    array,
     cell::OnceCell,
     collections::HashMap,
     path::Path,
@@ -8,7 +9,7 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use profiler::{Allocated, OsBudget, Vram};
+use profiler::{Allocated, GpuMarker, OsBudget, Vram};
 use thiserror::Error;
 use tracing::{error, info};
 
@@ -39,6 +40,9 @@ use crate::{
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
     settings::{DebugView, RENDER_SIDE, RenderSettings, RenderSize},
     shader::{ShaderError, Sources},
+    shadows::{
+        SHADOW_CASCADES, SHADOW_RESOLUTION, ShadowCascadeUniform, ShadowUniforms, compute_cascades,
+    },
     timing::FrameQueries,
 };
 
@@ -48,6 +52,12 @@ const HALF_MAX: f32 = 65504.0;
 const LUMA_WEIGHTS: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 const FULLSCREEN_VERTICES: u32 = 3;
 const VIEWER_LOOP: &str = "ViewerLoop";
+const SUN_SHADOW_MARKERS: [GpuMarker; SHADOW_CASCADES] = [
+    profiler::marker!("SunShadowCascade0", shadows_and_depth),
+    profiler::marker!("SunShadowCascade1", shadows_and_depth),
+    profiler::marker!("SunShadowCascade2", shadows_and_depth),
+    profiler::marker!("SunShadowCascade3", shadows_and_depth),
+];
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -86,6 +96,7 @@ struct GraphKey {
     window_format: wgpu::TextureFormat,
     debug_view: DebugView,
     wireframe: bool,
+    shadows_enabled: bool,
 }
 
 #[derive(Clone)]
@@ -109,6 +120,11 @@ pub(crate) struct Renderer {
     pipelines: Result<Pipelines, ShaderError>,
     uniforms: wgpu::Buffer,
     frame_group: wgpu::BindGroup,
+    shadow_uniforms: wgpu::Buffer,
+    shadow_cascade_uniforms: [wgpu::Buffer; SHADOW_CASCADES],
+    shadow_cascade_groups: [wgpu::BindGroup; SHADOW_CASCADES],
+    shadow_sampler: wgpu::Sampler,
+    shadow_dummy_group: wgpu::BindGroup,
     sampler: wgpu::Sampler,
     texture_defaults: TextureDefaults,
     pool: TexturePool,
@@ -116,6 +132,7 @@ pub(crate) struct Renderer {
     copy_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     hiz_build_groups: HashMap<(PooledTextureId, PooledTextureId), HiZBuildGroups>,
     hiz_read_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    shadow_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     memory: GpuMemory,
     submissions: Submissions,
     scene: Option<GpuScene>,
@@ -180,6 +197,40 @@ impl Renderer {
             layout: &layouts.frame,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }],
         });
+        let shadow_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow uniforms"),
+            size: size_of::<ShadowUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_cascade_uniforms: [wgpu::Buffer; SHADOW_CASCADES] = array::from_fn(|_| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shadow cascade uniforms"),
+                size: size_of::<ShadowCascadeUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let shadow_cascade_groups: [wgpu::BindGroup; SHADOW_CASCADES] = array::from_fn(|index| {
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadow cascade"),
+                layout: &layouts.shadow_cascade,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: shadow_cascade_uniforms[index].as_entire_binding(),
+                }],
+            })
+        });
+        let shadow_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow comparison"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..wgpu::SamplerDescriptor::default()
+        });
         let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("copy"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -188,12 +239,24 @@ impl Renderer {
         });
         let mut memory = GpuMemory::default();
         let texture_defaults = TextureDefaults::new(gpu, &mut memory);
+        let shadow_dummy_group = create_shadow_bind_group(
+            &gpu.device,
+            &layouts.shadows,
+            &shadow_uniforms,
+            texture_defaults.shadow_dummy_view(),
+            &shadow_sampler,
+        );
         let mut renderer = Self {
             layouts,
             pipeline_cache,
             pipelines,
             uniforms,
             frame_group,
+            shadow_uniforms,
+            shadow_cascade_uniforms,
+            shadow_cascade_groups,
+            shadow_sampler,
+            shadow_dummy_group,
             sampler,
             texture_defaults,
             pool: TexturePool::default(),
@@ -201,6 +264,7 @@ impl Renderer {
             copy_groups: HashMap::new(),
             hiz_build_groups: HashMap::new(),
             hiz_read_groups: HashMap::new(),
+            shadow_groups: HashMap::new(),
             memory,
             submissions: Submissions::default(),
             scene: None,
@@ -483,13 +547,29 @@ impl Renderer {
             (view, _) => view,
         };
         let aspect = size.width.get() as f32 / size.height.get() as f32;
+        let prepass = debug_view != DebugView::Wireframe;
+        let shadows_enabled = prepass && settings.light.illuminance > 0.0;
         let uniforms = frame_uniforms(target.camera, settings, debug_view, aspect);
         gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        let shadow_frame =
+            compute_cascades(target.camera, aspect, settings.light.to_light, shadows_enabled);
+        gpu.queue.write_buffer(
+            &self.shadow_uniforms,
+            0,
+            bytemuck::bytes_of(&shadow_frame.uniforms),
+        );
+        if shadows_enabled {
+            for (buffer, cascade) in self.shadow_cascade_uniforms.iter().zip(&shadow_frame.cascades)
+            {
+                gpu.queue.write_buffer(buffer, 0, bytemuck::bytes_of(cascade));
+            }
+        }
 
         let tone_map_group = OnceCell::new();
         let copy_group = OnceCell::new();
         let hiz_build_group: OnceCell<HiZBuildGroups> = OnceCell::new();
         let hiz_read_group = OnceCell::new();
+        let shadow_group = OnceCell::new();
         let limits = GraphLimits {
             max_dimension: gpu.device.limits().max_texture_dimension_2d,
             max_array_layers: gpu.device.limits().max_texture_array_layers,
@@ -509,11 +589,23 @@ impl Renderer {
             if debug_view == DebugView::Brightness { BRIGHTNESS } else { SCENE_COLOR };
         let scene_color = graph.texture("scene color", desc(scene_format, width, height));
         let depth = graph.texture("depth", desc(DEPTH, width, height));
-        let prepass = debug_view != DebugView::Wireframe;
         let hiz = prepass.then(|| {
             graph.texture(
                 "hiz",
                 TextureDesc { width, height, format: HIZ, samples: 1, mips: hiz_mips, layers: 1 },
+            )
+        });
+        let sun_shadows = shadows_enabled.then(|| {
+            graph.texture(
+                "sun_shadows",
+                TextureDesc {
+                    width: SHADOW_RESOLUTION,
+                    height: SHADOW_RESOLUTION,
+                    format: DEPTH,
+                    samples: 1,
+                    mips: 1,
+                    layers: SHADOW_CASCADES as u32,
+                },
             )
         });
         let display = graph.texture("display", desc(DISPLAY, width, height));
@@ -527,24 +619,69 @@ impl Renderer {
 
         let scene = self.scene.as_ref();
         let frame_group = &self.frame_group;
+        let shadow_cascade_groups = &self.shadow_cascade_groups;
+        let shadow_dummy_group = &self.shadow_dummy_group;
         let scene_pipelines = match (debug_view, &pipelines.wireframe) {
             (DebugView::Brightness, _) => pipelines.brightness.as_draw(),
             (DebugView::Wireframe, Some(wireframe)) => DrawPipelines::uniform(wireframe),
             _ => pipelines.lit.as_draw(),
         };
         let depth_pipelines = pipelines.depth.as_draw();
+        let shadow_depth_pipelines = pipelines.shadow_depth.as_draw();
         let multi_draw_count = gpu.capabilities.multi_draw_indirect_count;
         let opaque_depth_load = if prepass { DepthLoad::Load } else { DepthLoad::Clear(0.0) };
         let tone_map_cell = &tone_map_group;
         let copy_cell = &copy_group;
         let hiz_build_cell = &hiz_build_group;
         let hiz_read_cell = &hiz_read_group;
+        let shadow_cell = &shadow_group;
         let viewport = letterbox(size, window);
+        let opaque_reads: Vec<_> = sun_shadows.into_iter().collect();
         graph.group(VIEWER_LOOP, |graph| {
+            if let Some(sun_shadows) = sun_shadows {
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("SunShadowCull", shadows_and_depth),
+                        reads: &[],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        if let Some(scene) = scene {
+                            scene.encode_shadow_cull(pass, &pipelines.shadow_cull);
+                        }
+                    },
+                );
+                for (cascade, marker) in SUN_SHADOW_MARKERS.into_iter().enumerate() {
+                    let cascade_group = &shadow_cascade_groups[cascade];
+                    graph.render(
+                        RenderPassDesc {
+                            marker,
+                            color: &[],
+                            depth: Some(DepthTarget {
+                                texture: sun_shadows,
+                                load: DepthLoad::Clear(1.0),
+                                layer: cascade as u32,
+                            }),
+                            reads: &[],
+                        },
+                        move |pass, _| {
+                            if let Some(scene) = scene {
+                                pass.set_bind_group(0, cascade_group);
+                                scene.draw_shadow_indirect(
+                                    pass,
+                                    shadow_depth_pipelines,
+                                    cascade,
+                                    multi_draw_count,
+                                );
+                            }
+                        },
+                    );
+                }
+            }
             if let Some(hiz) = hiz {
                 graph.compute(
                     ComputePassDesc {
-                        marker: profiler::marker!("CullPhase1", shadows_and_depth),
+                        marker: profiler::marker!("FrustumCull", shadows_and_depth),
                         reads: &[],
                         writes: &[],
                     },
@@ -556,7 +693,7 @@ impl Renderer {
                 );
                 graph.render(
                     RenderPassDesc {
-                        marker: profiler::marker!("DepthPrepass1", shadows_and_depth),
+                        marker: profiler::marker!("OccluderDepthPrepass", shadows_and_depth),
                         color: &[],
                         depth: Some(DepthTarget {
                             texture: depth,
@@ -580,7 +717,7 @@ impl Renderer {
                 );
                 graph.compute(
                     ComputePassDesc {
-                        marker: profiler::marker!("BuildHiZ", shadows_and_depth),
+                        marker: profiler::marker!("HiZBuild", shadows_and_depth),
                         reads: &[depth],
                         writes: &[hiz],
                     },
@@ -610,7 +747,7 @@ impl Renderer {
                 );
                 graph.compute(
                     ComputePassDesc {
-                        marker: profiler::marker!("CullPhase2", shadows_and_depth),
+                        marker: profiler::marker!("OcclusionCull", shadows_and_depth),
                         reads: &[hiz],
                         writes: &[],
                     },
@@ -624,7 +761,7 @@ impl Renderer {
                 );
                 graph.render(
                     RenderPassDesc {
-                        marker: profiler::marker!("DepthPrepass2", shadows_and_depth),
+                        marker: profiler::marker!("VisibleDepthPrepass", shadows_and_depth),
                         color: &[],
                         depth: Some(DepthTarget {
                             texture: depth,
@@ -655,11 +792,12 @@ impl Renderer {
                         load: ColorLoad::Clear(background(settings, debug_view)),
                     }],
                     depth: Some(DepthTarget { texture: depth, load: opaque_depth_load, layer: 0 }),
-                    reads: &[],
+                    reads: &opaque_reads,
                 },
                 move |pass, _| {
                     if let Some(scene) = scene {
                         pass.set_bind_group(0, frame_group);
+                        pass.set_bind_group(3, shadow_cell.get().unwrap_or(shadow_dummy_group));
                         if prepass {
                             scene.draw_opaque_indirect(pass, scene_pipelines, multi_draw_count);
                         } else {
@@ -717,8 +855,22 @@ impl Renderer {
             self.copy_groups.remove(&id);
             self.hiz_build_groups.retain(|&(depth_id, hiz_id), _| depth_id != id && hiz_id != id);
             self.hiz_read_groups.remove(&id);
+            self.shadow_groups.remove(&id);
         }
         let views = acquired?;
+        if let Some(sun_shadows) = sun_shadows
+            && let Some(pooled) = plan.slot(sun_shadows).and_then(|slot| views.get(slot))
+        {
+            let group = cached_shadow_group(
+                &mut self.shadow_groups,
+                &gpu.device,
+                &self.layouts.shadows,
+                &self.shadow_uniforms,
+                &self.shadow_sampler,
+                pooled,
+            );
+            shadow_group.get_or_init(|| group);
+        }
         if let Some(hiz) = hiz
             && let Some(depth_pooled) = plan.slot(depth).and_then(|slot| views.get(slot))
             && let Some(hiz_pooled) = plan.slot(hiz).and_then(|slot| views.get(slot))
@@ -753,6 +905,15 @@ impl Renderer {
                 hiz_mips,
                 settings.show_ground,
             );
+            if shadows_enabled {
+                scene.prepare_shadow_cull(
+                    gpu,
+                    encoder,
+                    &shadow_frame.planes,
+                    shadow_frame.uniforms.texel_sizes,
+                    settings.show_ground,
+                );
+            }
         }
         if let Some(pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot)) {
             let group = cached_tone_map_group(
@@ -779,6 +940,7 @@ impl Renderer {
             window_format: target.texture.format(),
             debug_view,
             wireframe: pipelines.wireframe.is_some(),
+            shadows_enabled,
         };
         if self.graph_cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
             let (textures, passes) = graph.describe(&plan);
@@ -874,6 +1036,43 @@ impl Renderer {
             }
         }
     }
+}
+
+fn create_shadow_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+    shadow_view: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("shadows"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(shadow_view),
+            },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
+}
+
+fn cached_shadow_group(
+    groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+    sampler: &wgpu::Sampler,
+    pooled: &PooledView,
+) -> wgpu::BindGroup {
+    groups
+        .entry(pooled.id)
+        .or_insert_with(|| {
+            create_shadow_bind_group(device, layout, uniforms, &pooled.view, sampler)
+        })
+        .clone()
 }
 
 fn cached_hiz_build_groups(

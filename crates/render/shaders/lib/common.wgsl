@@ -18,6 +18,7 @@ const VIEW_METALLIC: u32 = 4u;
 const VIEW_DEPTH: u32 = 5u;
 const VIEW_BRIGHTNESS: u32 = 6u;
 const VIEW_WIREFRAME: u32 = 7u;
+const VIEW_SHADOW_CASCADES: u32 = 8u;
 
 const TONE_MAP_AGX: u32 = 0u;
 const TONE_MAP_PBR_NEUTRAL: u32 = 1u;

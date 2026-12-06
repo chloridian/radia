@@ -465,3 +465,36 @@ fn array_texture_and_mip_chain_validation() {
         assert!(expected(&error), "case {index} returned {error:?}");
     }
 }
+
+#[test]
+fn render_pass_can_read_depth_array_but_rejects_multisampled_reads() {
+    let mut graph = Graph::new(LIMITS);
+    let shadows = graph.texture("sun_shadows", depth_desc(4));
+    let scene = graph.texture("scene", color(64));
+    for layer in 0..4 {
+        graph.render(
+            RenderPassDesc {
+                marker: profiler::marker!("shadow", shadows_and_depth),
+                color: &[],
+                depth: Some(DepthTarget { texture: shadows, load: DepthLoad::Clear(1.0), layer }),
+                reads: &[],
+            },
+            |_, _| {},
+        );
+    }
+    write(&mut graph, profiler::marker!("opaque", opaque), scene, &[shadows]);
+    let plan = graph.plan().expect("render pass reading depth array should be valid");
+    let slot = plan.slot(shadows).expect("shadow array should receive a pool slot");
+    assert_eq!(
+        plan.slots()[slot].usage,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+    );
+    assert_eq!(plan.lifetime(shadows), Some((0, 4)));
+
+    let mut invalid = Graph::new(LIMITS);
+    let msaa = invalid.texture("msaa", TextureDesc { samples: 4, ..color(64) });
+    let out = invalid.texture("out", color(64));
+    write(&mut invalid, profiler::marker!("write_msaa", other), msaa, &[]);
+    write(&mut invalid, profiler::marker!("read_msaa", other), out, &[msaa]);
+    assert!(matches!(invalid.plan(), Err(GraphError::WrongUse { texture: "msaa", .. })));
+}

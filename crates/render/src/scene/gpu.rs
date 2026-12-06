@@ -15,15 +15,19 @@ use super::{
 use crate::{
     camera::Camera,
     culling::{
-        CULL_WORKGROUP_SIZE, CullFrameInput, CullParams, DRAW_COUNTS_BYTES, FLAG_GROUND,
-        FLAG_MIRRORED, FLAG_RESIDENT, GpuCullObject, GpuMeshSpan, INDIRECT_ARGS_SIZE, IndirectList,
-        MAX_OBJECTS, VISIBILITY_BYTES, indirect_buffer_bytes, world_bounding_sphere,
+        CULL_MULTI_DRAW_COUNT, CULL_SHOW_GROUND, CULL_WORKGROUP_SIZE, CullFrameInput, CullParams,
+        DRAW_COUNTS_BYTES, FLAG_GROUND, FLAG_MIRRORED, FLAG_RESIDENT, GpuCullObject, GpuMeshSpan,
+        INDIRECT_ARGS_SIZE, IndirectList, MAX_OBJECTS, VISIBILITY_BYTES, indirect_buffer_bytes,
+        world_bounding_sphere,
     },
     device::{ErrorScope, Gpu},
     frame::{FrameId, UploadProgress},
     memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, Reservation, Submissions},
     pass::PassEncoder,
     pipelines::{DrawPipelines, Layouts},
+    shadows::{
+        SHADOW_CASCADES, SHADOW_DRAW_COUNTS_BYTES, ShadowCullParams, shadow_indirect_buffer_bytes,
+    },
 };
 
 const UPLOAD_BYTES_PER_FRAME: u64 = 64 * MIB;
@@ -98,8 +102,10 @@ struct CullBuffers {
     visible_a: wgpu::Buffer,
     visible_b: wgpu::Buffer,
     draw_counts: wgpu::Buffer,
+    shadow_draw_counts: wgpu::Buffer,
     params_p1: wgpu::Buffer,
     params_p2: wgpu::Buffer,
+    shadow_params: wgpu::Buffer,
     reservation: Reservation,
     parity: bool,
 }
@@ -107,10 +113,13 @@ struct CullBuffers {
 impl CullBuffers {
     fn new(gpu: &Gpu, memory: &mut GpuMemory) -> Result<Self, SceneError> {
         let params_size = size_of::<CullParams>() as u64;
+        let shadow_params_size = size_of::<ShadowCullParams>() as u64;
         let total_bytes = VISIBILITY_BYTES
             .saturating_mul(2)
             .saturating_add(DRAW_COUNTS_BYTES)
-            .saturating_add(params_size.saturating_mul(2));
+            .saturating_add(SHADOW_DRAW_COUNTS_BYTES)
+            .saturating_add(params_size.saturating_mul(2))
+            .saturating_add(shadow_params_size);
         let reservation = memory.reserve("scene culling", MemoryCategory::Scene, total_bytes)?;
         let scope = ErrorScope::push(&gpu.device);
         let visible_a = create_buffer(
@@ -131,6 +140,12 @@ impl CullBuffers {
             DRAW_COUNTS_BYTES,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
         );
+        let shadow_draw_counts = create_buffer(
+            &gpu.device,
+            "shadow cull draw counts",
+            SHADOW_DRAW_COUNTS_BYTES,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+        );
         let params_p1 = create_buffer(
             &gpu.device,
             "cull params phase1",
@@ -141,6 +156,12 @@ impl CullBuffers {
             &gpu.device,
             "cull params phase2",
             params_size,
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let shadow_params = create_buffer(
+            &gpu.device,
+            "shadow cull params",
+            shadow_params_size,
             wgpu::BufferUsages::UNIFORM,
         );
         let scope_error = scope.pop();
@@ -156,8 +177,10 @@ impl CullBuffers {
             visible_a,
             visible_b,
             draw_counts,
+            shadow_draw_counts,
             params_p1,
             params_p2,
+            shadow_params,
             reservation,
             parity: false,
         })
@@ -182,12 +205,14 @@ struct ObjectBuffers {
     cull_objects: wgpu::Buffer,
     mesh_spans: wgpu::Buffer,
     indirect_draws: wgpu::Buffer,
+    shadow_indirect_draws: wgpu::Buffer,
     instance_capacity: usize,
     material_capacity: usize,
     mesh_capacity: usize,
     bind_group: wgpu::BindGroup,
     cull_p1_groups: [wgpu::BindGroup; 2],
     cull_p2_groups: [wgpu::BindGroup; 2],
+    shadow_cull_group: wgpu::BindGroup,
     reservation: Reservation,
 }
 
@@ -252,9 +277,11 @@ struct StagedObjectBuffers {
     cull_objects: wgpu::Buffer,
     mesh_spans: wgpu::Buffer,
     indirect_draws: wgpu::Buffer,
+    shadow_indirect_draws: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     cull_p1_groups: [wgpu::BindGroup; 2],
     cull_p2_groups: [wgpu::BindGroup; 2],
+    shadow_cull_group: wgpu::BindGroup,
 }
 
 struct StagedResources {
@@ -272,6 +299,7 @@ struct StagedObjectGrowth {
     cull_objects_size: u64,
     mesh_spans_size: u64,
     indirect_draws_size: u64,
+    shadow_indirect_draws_size: u64,
 }
 
 impl StagedObjectGrowth {
@@ -281,6 +309,7 @@ impl StagedObjectGrowth {
             .saturating_add(self.cull_objects_size)
             .saturating_add(self.mesh_spans_size)
             .saturating_add(self.indirect_draws_size)
+            .saturating_add(self.shadow_indirect_draws_size)
     }
 }
 
@@ -338,11 +367,14 @@ impl GpuScene {
         let cull_objects_size = size_of::<GpuCullObject>() as u64;
         let mesh_spans_size = size_of::<GpuMeshSpan>() as u64;
         let indirect_draws_size = indirect_buffer_bytes(1).unwrap_or(INDIRECT_ARGS_SIZE);
+        let shadow_indirect_draws_size =
+            shadow_indirect_buffer_bytes(1).unwrap_or(INDIRECT_ARGS_SIZE);
         let total_size = instance_size
             .saturating_add(material_size)
             .saturating_add(cull_objects_size)
             .saturating_add(mesh_spans_size)
-            .saturating_add(indirect_draws_size);
+            .saturating_add(indirect_draws_size)
+            .saturating_add(shadow_indirect_draws_size);
         let reservation = match memory.reserve("scene", MemoryCategory::Scene, total_size) {
             Ok(reservation) => reservation,
             Err(error) => {
@@ -382,6 +414,12 @@ impl GpuScene {
             indirect_draws_size,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
         );
+        let shadow_indirect_draws = create_buffer(
+            &gpu.device,
+            "scene shadow indirect draws",
+            shadow_indirect_draws_size,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+        );
         let bind_group = create_scene_bind_group(&gpu.device, layouts, &instances, &materials);
         let (cull_p1_groups, cull_p2_groups) = create_cull_bind_groups(
             &gpu.device,
@@ -390,6 +428,14 @@ impl GpuScene {
             &cull_objects,
             &mesh_spans,
             &indirect_draws,
+        );
+        let shadow_cull_group = create_shadow_cull_bind_group(
+            &gpu.device,
+            layouts,
+            &cull,
+            &cull_objects,
+            &mesh_spans,
+            &shadow_indirect_draws,
         );
         let textures_group = defaults.bind_group(&gpu.device, &layouts.textures, &[]);
         let scope_error = scope.pop();
@@ -424,12 +470,14 @@ impl GpuScene {
                 cull_objects,
                 mesh_spans,
                 indirect_draws,
+                shadow_indirect_draws,
                 instance_capacity: 1,
                 material_capacity: 1,
                 mesh_capacity: 1,
                 bind_group,
                 cull_p1_groups,
                 cull_p2_groups,
+                shadow_cull_group,
                 reservation,
             },
             grown: None,
@@ -589,6 +637,9 @@ impl GpuScene {
                 let indirect_draws_size = indirect_buffer_bytes(instance_capacity)
                     .filter(|&bytes| bytes <= limits.max_storage_buffer_binding_size)
                     .ok_or(SceneError::TooLarge { buffer: "indirect" })?;
+                let shadow_indirect_draws_size = shadow_indirect_buffer_bytes(instance_capacity)
+                    .filter(|&bytes| bytes <= limits.max_storage_buffer_binding_size)
+                    .ok_or(SceneError::TooLarge { buffer: "shadow indirect" })?;
                 Some(StagedObjectGrowth {
                     instance_capacity,
                     material_capacity,
@@ -598,6 +649,7 @@ impl GpuScene {
                     cull_objects_size,
                     mesh_spans_size,
                     indirect_draws_size,
+                    shadow_indirect_draws_size,
                 })
             } else {
                 None
@@ -672,12 +724,14 @@ impl GpuScene {
                     cull_objects: buffers.cull_objects,
                     mesh_spans: buffers.mesh_spans,
                     indirect_draws: buffers.indirect_draws,
+                    shadow_indirect_draws: buffers.shadow_indirect_draws,
                     instance_capacity: growth.instance_capacity,
                     material_capacity: growth.material_capacity,
                     mesh_capacity: growth.mesh_capacity,
                     bind_group: buffers.bind_group,
                     cull_p1_groups: buffers.cull_p1_groups,
                     cull_p2_groups: buffers.cull_p2_groups,
+                    shadow_cull_group: buffers.shadow_cull_group,
                     reservation,
                 })
             {
@@ -927,6 +981,92 @@ impl GpuScene {
         pass.set_bind_group(0, &self.buffers.cull_p2_groups[usize::from(self.cull.parity)], &[]);
         pass.set_bind_group(1, hiz_group, &[]);
         pass.dispatch_workgroups(count.div_ceil(CULL_WORKGROUP_SIZE), 1, 1);
+    }
+
+    pub(crate) fn prepare_shadow_cull(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        planes: &[[[f32; 4]; 6]; SHADOW_CASCADES],
+        texel_sizes: [f32; SHADOW_CASCADES],
+        show_ground: bool,
+    ) {
+        let count = self.object_count();
+        if count == 0 {
+            return;
+        }
+        let list_stride = u32::try_from(self.buffers.instance_capacity).unwrap_or(1);
+        let mut flags = 0u32;
+        if show_ground {
+            flags |= CULL_SHOW_GROUND;
+        }
+        if gpu.capabilities.multi_draw_indirect_count {
+            flags |= CULL_MULTI_DRAW_COUNT;
+        }
+        let params = ShadowCullParams {
+            planes: *planes,
+            texel_sizes,
+            object_count: count,
+            list_stride,
+            flags,
+            _pad: 0,
+        };
+        gpu.queue.write_buffer(&self.cull.shadow_params, 0, bytemuck::bytes_of(&params));
+        encoder.clear_buffer(&self.cull.shadow_draw_counts, 0, None);
+    }
+
+    pub(crate) fn encode_shadow_cull(
+        &self,
+        pass: &mut wgpu::ComputePass<'_>,
+        pipeline: &wgpu::ComputePipeline,
+    ) {
+        let count = self.object_count();
+        if count == 0 {
+            return;
+        }
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &self.buffers.shadow_cull_group, &[]);
+        pass.dispatch_workgroups(count.div_ceil(CULL_WORKGROUP_SIZE), 1, 1);
+    }
+
+    pub(crate) fn draw_shadow_indirect(
+        &self,
+        pass: &mut PassEncoder<'_>,
+        pipelines: DrawPipelines<'_>,
+        cascade: usize,
+        multi_draw_count: bool,
+    ) {
+        let count = self.object_count();
+        if count == 0 {
+            return;
+        }
+        pass.set_bind_group(1, &self.buffers.bind_group);
+        pass.set_vertex_buffer(0, self.geometry.positions.slice(..));
+        pass.set_index_buffer(self.geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
+        let list_stride = u64::try_from(self.buffers.instance_capacity).unwrap_or(1);
+        let normal_list = (cascade * 2) as u64;
+        let mirrored_list = normal_list + 1;
+        for (pipeline, list) in
+            [(pipelines.normal, normal_list), (pipelines.mirrored, mirrored_list)]
+        {
+            pass.set_pipeline(pipeline);
+            let base_offset = list * list_stride * INDIRECT_ARGS_SIZE;
+            if multi_draw_count {
+                pass.multi_draw_indexed_indirect_count(
+                    &self.buffers.shadow_indirect_draws,
+                    base_offset,
+                    &self.cull.shadow_draw_counts,
+                    list * size_of::<u32>() as u64,
+                    count,
+                );
+            } else {
+                for index in 0..count {
+                    let offset = base_offset
+                        .saturating_add(u64::from(index).saturating_mul(INDIRECT_ARGS_SIZE));
+                    pass.draw_indexed_indirect(&self.buffers.shadow_indirect_draws, offset);
+                }
+            }
+        }
     }
 
     pub(crate) fn draw_depth_indirect(
@@ -1377,6 +1517,12 @@ fn create_resources(
             growth.indirect_draws_size,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
         );
+        let shadow_indirect_draws = create_buffer(
+            &gpu.device,
+            "scene shadow indirect draws",
+            growth.shadow_indirect_draws_size,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+        );
         let bind_group = create_scene_bind_group(&gpu.device, layouts, &instances, &materials);
         let (cull_p1_groups, cull_p2_groups) = create_cull_bind_groups(
             &gpu.device,
@@ -1386,15 +1532,25 @@ fn create_resources(
             &mesh_spans,
             &indirect_draws,
         );
+        let shadow_cull_group = create_shadow_cull_bind_group(
+            &gpu.device,
+            layouts,
+            cull,
+            &cull_objects,
+            &mesh_spans,
+            &shadow_indirect_draws,
+        );
         StagedObjectBuffers {
             instances,
             materials,
             cull_objects,
             mesh_spans,
             indirect_draws,
+            shadow_indirect_draws,
             bind_group,
             cull_p1_groups,
             cull_p2_groups,
+            shadow_cull_group,
         }
     });
     let scope_error = scope.pop();
@@ -1469,6 +1625,33 @@ fn create_cull_bind_groups(
         make("cull p2 b", &cull.params_p2, &cull.visible_b, &cull.visible_a),
     ];
     (p1, p2)
+}
+
+fn create_shadow_cull_bind_group(
+    device: &wgpu::Device,
+    layouts: &Layouts,
+    cull: &CullBuffers,
+    cull_objects: &wgpu::Buffer,
+    mesh_spans: &wgpu::Buffer,
+    shadow_indirect_draws: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("shadow cull"),
+        layout: &layouts.shadow_cull,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: cull.shadow_params.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: cull_objects.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: mesh_spans.as_entire_binding() },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: shadow_indirect_draws.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: cull.shadow_draw_counts.as_entire_binding(),
+            },
+        ],
+    })
 }
 
 fn decrement_update(updates: &mut VecDeque<(FrameId, usize)>, frame: FrameId) {

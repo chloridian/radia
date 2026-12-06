@@ -4,7 +4,7 @@ use futures_executor::block_on;
 
 const NORMAL_TOLERANCE: f32 = 1e-5;
 const TANGENT_TOLERANCE: f32 = 1e-3;
-const COMMON_WGSL: &str = include_str!("../../shaders/common.wgsl");
+const COMMON_WGSL: &str = include_str!("../../shaders/lib/common.wgsl");
 const KERNEL_WGSL: &str = "
 @group(1) @binding(0) var<storage, read> inputs: array<u32>;
 @group(1) @binding(1) var<storage, read_write> outputs: array<vec4f>;

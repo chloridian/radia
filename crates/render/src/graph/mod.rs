@@ -590,9 +590,7 @@ impl<'a> Graph<'a> {
                                 texture: texture.name,
                             });
                         }
-                        if texture.desc.samples != 1
-                            || texture.desc.format.is_depth_stencil_format()
-                        {
+                        if texture.desc.samples != 1 {
                             return Err(GraphError::WrongUse {
                                 pass: pass.marker.name,
                                 texture: texture.name,

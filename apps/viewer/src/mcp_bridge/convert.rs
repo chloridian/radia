@@ -66,6 +66,7 @@ pub fn settings_state(settings: &Settings) -> SettingsState {
             DebugView::Depth => mcp::DebugView::Depth,
             DebugView::Brightness => mcp::DebugView::Brightness,
             DebugView::Wireframe => mcp::DebugView::Wireframe,
+            DebugView::ShadowCascades => mcp::DebugView::ShadowCascades,
         },
         show_ground: render.show_ground,
         panels: settings.panels,
@@ -122,6 +123,7 @@ pub fn debug_view(view: mcp::DebugView) -> DebugView {
         mcp::DebugView::Depth => DebugView::Depth,
         mcp::DebugView::Brightness => DebugView::Brightness,
         mcp::DebugView::Wireframe => DebugView::Wireframe,
+        mcp::DebugView::ShadowCascades => DebugView::ShadowCascades,
     }
 }
 

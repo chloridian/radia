@@ -150,6 +150,7 @@ pub enum DebugView {
     Depth,
     Brightness,
     Wireframe,
+    ShadowCascades,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -32,6 +32,7 @@ pub enum DebugView {
     Depth,
     Brightness,
     Wireframe,
+    ShadowCascades,
 }
 
 impl DebugView {
@@ -45,6 +46,7 @@ impl DebugView {
             Self::Depth => 5,
             Self::Brightness => 6,
             Self::Wireframe => 7,
+            Self::ShadowCascades => 8,
         }
     }
 }

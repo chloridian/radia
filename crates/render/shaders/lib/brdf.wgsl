@@ -28,7 +28,7 @@ fn schlick_fresnel(f0: vec3f, v_dot_h: f32) -> vec3f {
     return f0 + (vec3f(1.0) - f0) * weight;
 }
 
-fn shade(surface: Surface, to_view: vec3f) -> vec3f {
+fn shade(surface: Surface, to_view: vec3f, shadow: f32) -> vec3f {
     let normal = surface.normal;
     let to_light = safe_normalize(frame.to_light, vec3f(0.0, 1.0, 0.0));
     let half_vector = safe_normalize(to_view + to_light, normal);
@@ -41,6 +41,6 @@ fn shade(surface: Surface, to_view: vec3f) -> vec3f {
     let diffuse_color = surface.base_color * (1.0 - surface.metallic);
     let fresnel = schlick_fresnel(f0, v_dot_h);
     let specular = ggx_distribution(n_dot_h, alpha) * smith_visibility(n_dot_v, n_dot_l, alpha) * fresnel;
-    let direct = (diffuse_color / PI + specular) * frame.light * n_dot_l;
+    let direct = (diffuse_color / PI + specular) * frame.light * n_dot_l * shadow;
     return direct + frame.ambient * (diffuse_color + f0);
 }

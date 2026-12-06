@@ -18,6 +18,7 @@ mod resources;
 mod scene;
 mod settings;
 mod shader;
+mod shadows;
 mod surface;
 mod thread;
 mod timing;
