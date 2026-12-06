@@ -17,7 +17,7 @@ struct ShadowUniforms {
 
 const SHADOW_GOLDEN_ANGLE: f32 = 2.399963229728653;
 const SHADOW_PCF_TAPS: u32 = 16u;
-const SHADOW_PCF_RADIUS_TEXELS: f32 = 1.75;
+const SHADOW_PCF_RADIUS_TEXELS: f32 = 2.25;
 
 const CASCADE_COLORS: array<vec3f, 4> = array<vec3f, 4>(
     vec3f(1.0, 0.2, 0.2),
@@ -95,21 +95,26 @@ fn sample_cascade_pcf(
     let inv_res = 1.0 / f32(shadows.resolution);
     let layer = i32(cascade);
     let phi = interleaved_gradient_noise(pixel_pos) * (2.0 * PI);
-    let depth_bias = (texel_size * 0.2) / max(shadows.depth_ranges[cascade], 1.0);
+    let depth_bias = (texel_size * 0.25) / max(shadows.depth_ranges[cascade], 1.0);
     let compare_z = receiver_z - depth_bias;
 
     var visibility = 0.0;
+    var weight_sum = 0.0;
     for (var i = 0u; i < SHADOW_PCF_TAPS; i = i + 1u) {
-        let offset = vogel_disk_sample(i, SHADOW_PCF_TAPS, phi) * (SHADOW_PCF_RADIUS_TEXELS * inv_res);
-        visibility += textureSampleCompareLevel(
+        let sample_disk = vogel_disk_sample(i, SHADOW_PCF_TAPS, phi);
+        let r_sq = dot(sample_disk, sample_disk);
+        let w = exp(-2.5 * r_sq);
+        let offset = sample_disk * (SHADOW_PCF_RADIUS_TEXELS * inv_res);
+        visibility += w * textureSampleCompareLevel(
             shadow_map,
             shadow_sampler,
             uv + offset,
             layer,
             compare_z,
         );
+        weight_sum += w;
     }
-    return visibility / f32(SHADOW_PCF_TAPS);
+    return visibility / weight_sum;
 }
 
 fn sample_sun_shadow(

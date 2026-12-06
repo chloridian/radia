@@ -15,14 +15,14 @@ pub(crate) const CACHED_CASCADE_COUNT: usize = SHADOW_CASCADES - CACHED_CASCADE_
 pub(crate) const CACHED_CASCADE_MARGIN: f32 = 1.20;
 pub(crate) const SHADOW_RESOLUTION: u32 = 2048;
 pub(crate) const SHADOW_MAX_DISTANCE: f32 = 160.0;
-pub(crate) const SHADOW_SPLIT_LAMBDA: f32 = 0.75;
+pub(crate) const SHADOW_SPLIT_LAMBDA: f32 = 0.85;
 pub(crate) const SHADOW_BLEND_FRACTION: f32 = 0.15;
 pub(crate) const SUN_ANGULAR_RADIUS: f32 = 0.012;
 pub(crate) const SHADOW_CASTER_PADDING: f32 = 150.0;
 pub(crate) const SHADOW_INDIRECT_LIST_COUNT: usize = SHADOW_CASCADES * 2;
 pub(crate) const SHADOW_DRAW_COUNTS_BYTES: u64 =
     (SHADOW_INDIRECT_LIST_COUNT * size_of::<u32>()) as u64;
-pub(crate) const CONTACT_SHADOW_STEPS: u32 = 16;
+pub(crate) const CONTACT_SHADOW_STEPS: u32 = 12;
 pub(crate) const CONTACT_SHADOW_WORKGROUP_SIZE: u32 = 64;
 pub(crate) const MAX_BEND_DISPATCHES: usize = 4;
 
@@ -31,7 +31,7 @@ const SUN_DIR_EPSILON_SQ: f32 = 1e-8;
 const BEND_WAVE_SIZE: i32 = CONTACT_SHADOW_WORKGROUP_SIZE as i32;
 const BEND_LIGHT_XY_LIMIT: f32 = 1_000_000.0;
 const BEND_PARALLEL_W_EPSILON: f32 = 1e-5;
-const CONTACT_SURFACE_THICKNESS: f32 = 0.025;
+const CONTACT_SURFACE_THICKNESS: f32 = 0.006;
 const CONTACT_BILINEAR_THRESHOLD: f32 = 0.25;
 const CONTACT_SHADOW_CONTRAST: f32 = 1.0;
 
@@ -588,6 +588,7 @@ mod tests {
     fn split_distances_are_strictly_increasing_and_span_range() {
         let splits = compute_split_distances();
         assert!(splits[0] > Camera::NEAR);
+        assert!(splits[0] < 7.5, "cascade 0 split too wide: {}", splits[0]);
         for pair in splits.windows(2) {
             assert!(pair[1] > pair[0], "splits not strictly increasing: {splits:?}");
         }

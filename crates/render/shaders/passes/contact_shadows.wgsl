@@ -16,14 +16,14 @@ struct ContactShadowParams {
 }
 
 const WAVE_SIZE: u32 = 64u;
-const EXTRA_SAMPLES: u32 = 20u;
+const EXTRA_SAMPLES: u32 = 16u;
 const MAX_DISTANCE: f32 = 35.0;
 
 @group(0) @binding(0) var<uniform> params: ContactShadowParams;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
 @group(0) @binding(2) var dst_mask: texture_storage_2d<r32float, write>;
 
-var<workgroup> depth_cache: array<f32, 84>;
+var<workgroup> depth_cache: array<f32, 80>;
 
 fn scanline_pixel(wg: vec2u, step_index: i32) -> vec2i {
     let step_f = f32(step_index);
@@ -159,12 +159,12 @@ fn cs_contact_shadows(
 
         let scene_linear = params.near / scene_z;
         let delta = ray_linear - scene_linear;
-        let bias = clamp(ray_linear * 0.004, 0.008, 0.05);
-        let thickness = clamp(ray_linear * params.surface_thickness, 0.025, 0.25);
+        let bias = clamp(ray_linear * 0.0015, 0.003, 0.02);
+        let thickness = clamp(ray_linear * params.surface_thickness, 0.012, 0.065);
         if delta > bias && delta < thickness {
             let entry = smoothstep(bias, bias + thickness * soft_frac, delta);
             let exit = 1.0 - smoothstep(thickness * (1.0 - soft_frac), thickness, delta);
-            let end_fade = 1.0 - smoothstep(0.7, 1.0, f32(k) * inv_steps);
+            let end_fade = 1.0 - smoothstep(0.45, 1.0, f32(k) * inv_steps);
             let edge_dist = min(min(sample_uv.x, 1.0 - sample_uv.x), min(sample_uv.y, 1.0 - sample_uv.y));
             let edge_fade = smoothstep(0.0, 0.05, edge_dist);
             occlusion = max(occlusion, entry * exit * end_fade * edge_fade);
