@@ -24,11 +24,13 @@ pub struct Material {
     pub roughness_factor: f32,
     pub emissive_factor: [f32; 3],
     pub normal_scale: f32,
+    pub occlusion_strength: f32,
     pub alpha_mode: AlphaMode,
     pub double_sided: bool,
     pub base_color: Option<usize>,
     pub normal: Option<usize>,
     pub metallic_roughness: Option<usize>,
+    pub occlusion: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

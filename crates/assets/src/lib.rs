@@ -51,7 +51,7 @@ pub use texture::{
     Bake, BlockFormat, Channel, ChannelSource, CompiledLevel, CompiledTexture, DecodedImage,
     ImageHeader, MipChain, MipLevel, NormalLengths, ProcessedNormal, SampleDepth,
     TEXTURE_IMPORTER_VERSION, TexelFormat, TextureError, TextureKind, TexturePayloadError,
-    compress, decode_png, peak_bytes, process_base_color, process_normal,
+    compress, decode_png, peak_bytes, process_base_color, process_normal, process_occlusion,
     process_roughness_metallic, read_header,
 };
 pub use workers::{

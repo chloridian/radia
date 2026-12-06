@@ -52,9 +52,11 @@ pub struct Material {
     pub metallic: f32,
     pub roughness: f32,
     pub normal_scale: f32,
+    pub occlusion_strength: f32,
     pub base_color_texture: Option<TextureId>,
     pub normal_texture: Option<TextureId>,
     pub roughness_metallic_texture: Option<TextureId>,
+    pub occlusion_texture: Option<TextureId>,
 }
 
 impl Material {
@@ -66,6 +68,7 @@ impl Material {
             && unit.contains(&self.metallic)
             && (Self::MIN_ROUGHNESS..=1.0).contains(&self.roughness)
             && self.normal_scale.is_finite()
+            && unit.contains(&self.occlusion_strength)
     }
 }
 

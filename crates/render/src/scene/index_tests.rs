@@ -1,8 +1,8 @@
 use glam::{Affine3A, Vec3};
 
 use super::{
-    Material, MaterialId, Mesh, MeshId, Mobility, SceneChanges, SceneError, SceneIndex,
-    SceneObject, Texture, TextureFormat, TextureId, TextureLevel, VertexAttributes,
+    GpuMaterial, Material, MaterialId, Mesh, MeshId, Mobility, SceneChanges, SceneError,
+    SceneIndex, SceneObject, Texture, TextureFormat, TextureId, TextureLevel, VertexAttributes,
 };
 
 type Case = (fn(&mut SceneChanges), fn(&SceneError) -> bool);
@@ -34,9 +34,23 @@ fn material(normal_texture: Option<TextureId>) -> Material {
         metallic: 0.0,
         roughness: 0.5,
         normal_scale: 1.0,
+        occlusion_strength: 1.0,
         base_color_texture: None,
         normal_texture,
         roughness_metallic_texture: None,
+        occlusion_texture: None,
+    }
+}
+
+fn bc4_texture() -> Texture {
+    Texture {
+        format: TextureFormat::Bc4,
+        levels: vec![
+            TextureLevel { width: 8, height: 8, blocks: vec![0; 32] },
+            TextureLevel { width: 4, height: 4, blocks: vec![0; 8] },
+            TextureLevel { width: 2, height: 2, blocks: vec![0; 8] },
+            TextureLevel { width: 1, height: 1, blocks: vec![0; 8] },
+        ],
     }
 }
 
@@ -72,7 +86,7 @@ fn addition() -> SceneChanges {
 
 #[test]
 fn invalid_changes_are_rejected() {
-    let cases: [Case; 22] = [
+    let cases: [Case; 25] = [
         (
             |changes| changes.meshes[0].1.indices.push(0),
             |error| matches!(error, SceneError::Triangles { .. }),
@@ -109,6 +123,18 @@ fn invalid_changes_are_rejected() {
         (
             |changes| changes.materials[0].1.normal_scale = f32::NAN,
             |error| matches!(error, SceneError::Material { .. }),
+        ),
+        (
+            |changes| changes.materials[0].1.occlusion_strength = -0.1,
+            |error| matches!(error, SceneError::Material { .. }),
+        ),
+        (
+            |changes| changes.materials[0].1.occlusion_strength = f32::NAN,
+            |error| matches!(error, SceneError::Material { .. }),
+        ),
+        (
+            |changes| changes.materials[0].1.occlusion_texture = Some(TextureId(1)),
+            |error| matches!(error, SceneError::MaterialTexture { .. }),
         ),
         (
             |changes| changes.objects[0].transform = Affine3A::from_scale(Vec3::new(1.0, 0.0, 1.0)),
@@ -234,4 +260,32 @@ fn too_many_textures_are_rejected() {
     };
     let error = index.check(&overflow, &limits).expect_err("too many textures were accepted");
     assert!(matches!(error, SceneError::TooManyTextures { .. }), "returned {error:?}");
+}
+
+#[test]
+fn bc4_occlusion_texture_and_gpu_material_layout_are_valid() {
+    assert_eq!(size_of::<GpuMaterial>(), 48);
+
+    let limits = wgpu::Limits::default();
+    let index = SceneIndex::default();
+    let changes = SceneChanges {
+        meshes: vec![(MeshId(0), triangle())],
+        textures: vec![(TextureId(0), bc4_texture())],
+        materials: vec![(
+            MaterialId(0),
+            Material {
+                occlusion_strength: 0.65,
+                occlusion_texture: Some(TextureId(0)),
+                ..material(None)
+            },
+        )],
+        objects: vec![SceneObject {
+            transform: Affine3A::IDENTITY,
+            mesh: MeshId(0),
+            material: MaterialId(0),
+            ground: false,
+            mobility: Mobility::Static,
+        }],
+    };
+    assert!(index.check(&changes, &limits).is_ok());
 }

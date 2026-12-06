@@ -123,6 +123,7 @@ pub(super) struct MaterialEntry {
     pub(super) name: Option<String>,
     pub(super) pbr_metallic_roughness: Option<PbrMetallicRoughness>,
     pub(super) normal_texture: Option<NormalTextureInfo>,
+    pub(super) occlusion_texture: Option<OcclusionTextureInfo>,
     #[serde(default)]
     pub(super) emissive_factor: [f32; 3],
     pub(super) alpha_mode: Option<String>,
@@ -156,6 +157,15 @@ pub(super) struct NormalTextureInfo {
     #[serde(default)]
     pub(super) tex_coord: u32,
     pub(super) scale: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OcclusionTextureInfo {
+    pub(super) index: usize,
+    #[serde(default)]
+    pub(super) tex_coord: u32,
+    pub(super) strength: Option<f32>,
 }
 
 #[derive(Deserialize)]

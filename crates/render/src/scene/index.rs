@@ -223,6 +223,7 @@ fn material_textures_valid(
             material.roughness_metallic_texture,
             TextureFormat::Bc5,
         )
+        && texture_matches(index, new_textures, material.occlusion_texture, TextureFormat::Bc4)
 }
 
 fn texture_matches(

@@ -41,11 +41,13 @@ fn opaque_material() -> AssetMaterial {
         roughness_factor: 0.5,
         emissive_factor: [0.0, 0.0, 0.0],
         normal_scale: 1.0,
+        occlusion_strength: 1.0,
         alpha_mode: AlphaMode::Opaque,
         double_sided: false,
         base_color: None,
         normal: None,
         metallic_roughness: None,
+        occlusion: None,
     }
 }
 
@@ -58,9 +60,13 @@ fn normal_job(name: &str) -> TextureJob {
 }
 
 fn compiled_texture(format: BlockFormat) -> CompiledTexture {
+    let block_bytes = match format {
+        BlockFormat::Bc7Srgb | BlockFormat::Bc5 => 16,
+        BlockFormat::Bc4 => 8,
+    };
     CompiledTexture {
         format,
-        levels: vec![CompiledLevel { width: 4, height: 4, blocks: vec![0; 16] }],
+        levels: vec![CompiledLevel { width: 4, height: 4, blocks: vec![0; block_bytes] }],
     }
 }
 
@@ -103,8 +109,12 @@ fn ids_stay_unique_across_models() {
     let materials = [opaque_material()];
     let textures_a = [base_color_job("a.png")];
     let textures_b = [base_color_job("b.png")];
-    let material_textures =
-        [MaterialTextures { base_color: Some(0), normal: None, roughness_metallic: None }];
+    let material_textures = [MaterialTextures {
+        base_color: Some(0),
+        normal: None,
+        roughness_metallic: None,
+        occlusion: None,
+    }];
 
     let first = assembly
         .add_model(
@@ -165,8 +175,18 @@ fn shared_texture_job_is_submitted_once() {
     let materials_a = [opaque_material(), opaque_material()];
     let textures = [shared.clone()];
     let material_textures_a = [
-        MaterialTextures { base_color: Some(0), normal: None, roughness_metallic: None },
-        MaterialTextures { base_color: Some(0), normal: None, roughness_metallic: None },
+        MaterialTextures {
+            base_color: Some(0),
+            normal: None,
+            roughness_metallic: None,
+            occlusion: None,
+        },
+        MaterialTextures {
+            base_color: Some(0),
+            normal: None,
+            roughness_metallic: None,
+            occlusion: None,
+        },
     ];
 
     let first = assembly
@@ -188,8 +208,12 @@ fn shared_texture_job_is_submitted_once() {
         material_count: 1,
     };
     let materials_b = [opaque_material()];
-    let material_textures_b =
-        [MaterialTextures { base_color: Some(0), normal: None, roughness_metallic: None }];
+    let material_textures_b = [MaterialTextures {
+        base_color: Some(0),
+        normal: None,
+        roughness_metallic: None,
+        occlusion: None,
+    }];
 
     let second = assembly
         .add_model(
@@ -233,8 +257,12 @@ fn material_uses_texture_once_it_is_ready() {
     };
     let materials = [opaque_material()];
     let textures = [base.clone(), normal];
-    let material_textures =
-        [MaterialTextures { base_color: Some(0), normal: Some(1), roughness_metallic: None }];
+    let material_textures = [MaterialTextures {
+        base_color: Some(0),
+        normal: Some(1),
+        roughness_metallic: None,
+        occlusion: None,
+    }];
 
     let added = assembly
         .add_model(
@@ -295,8 +323,12 @@ fn texture_results_change_state_once() {
         };
         let materials = [opaque_material()];
         let textures = [job.clone()];
-        let material_textures =
-            [MaterialTextures { base_color: Some(0), normal: None, roughness_metallic: None }];
+        let material_textures = [MaterialTextures {
+            base_color: Some(0),
+            normal: None,
+            roughness_metallic: None,
+            occlusion: None,
+        }];
         assembly
             .add_model(
                 &mut world,
@@ -467,6 +499,7 @@ fn textures_past_the_scene_limit_are_never_submitted() {
             base_color: Some(index),
             normal: None,
             roughness_metallic: None,
+            occlusion: None,
         })
         .collect();
     let model = CompiledModel {
@@ -491,4 +524,47 @@ fn textures_past_the_scene_limit_are_never_submitted() {
     assert_eq!(result.texture_jobs.len(), Texture::MAX_PER_SCENE);
     let extra = &textures[Texture::MAX_PER_SCENE];
     assert!(assembly.add_texture(extra, compiled_texture(BlockFormat::Bc7Srgb)).is_none());
+}
+
+#[test]
+fn occlusion_texture_and_strength_wire_into_material() {
+    let mut assembly = SceneAssembly::new();
+    let mut world = World::default();
+    let ao_job = TextureJob::Occlusion { image: PathBuf::from("ao.png") };
+    let model = CompiledModel {
+        meshes: vec![compiled_mesh(vec![triangle_primitive(Some(0))])],
+        instances: vec![instance(0, Mat4::IDENTITY)],
+        cameras: Vec::new(),
+        material_count: 1,
+    };
+    let materials = [AssetMaterial { occlusion_strength: 0.6, ..opaque_material() }];
+    let textures = [ao_job.clone()];
+    let material_textures = [MaterialTextures {
+        base_color: None,
+        normal: None,
+        roughness_metallic: None,
+        occlusion: Some(0),
+    }];
+
+    let added = assembly
+        .add_model(
+            &mut world,
+            ModelParts {
+                model: &model,
+                materials: &materials,
+                textures: &textures,
+                material_textures: &material_textures,
+            },
+        )
+        .unwrap();
+    assert_eq!(added.texture_jobs, vec![ao_job.clone()]);
+    assert_eq!(added.changes.materials[0].1.occlusion_strength, 0.6);
+    assert_eq!(added.changes.materials[0].1.occlusion_texture, None);
+
+    let ready = assembly.add_texture(&ao_job, compiled_texture(BlockFormat::Bc4)).unwrap();
+    assert_eq!(ready.textures.len(), 1);
+    assert_eq!(ready.textures[0].1.format, render::TextureFormat::Bc4);
+    assert_eq!(ready.materials.len(), 1);
+    assert_eq!(ready.materials[0].1.occlusion_strength, 0.6);
+    assert_eq!(ready.materials[0].1.occlusion_texture, Some(ready.textures[0].0));
 }

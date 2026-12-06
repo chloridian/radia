@@ -325,7 +325,8 @@ fn job_label(job: &Job) -> String {
         Job::Texture(
             TextureJob::BaseColor { image }
             | TextureJob::Normal { image }
-            | TextureJob::RoughnessMetallic { image, .. },
+            | TextureJob::RoughnessMetallic { image, .. }
+            | TextureJob::Occlusion { image },
         ) => image.display().to_string(),
         Job::CompiledMap { file } | Job::SaveCompiledMap { file, .. } => {
             file.path.display().to_string()

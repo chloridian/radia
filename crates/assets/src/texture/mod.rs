@@ -3,6 +3,7 @@ mod compress;
 mod decode;
 mod filter;
 mod normal;
+mod occlusion;
 mod payload;
 mod roughness;
 mod size;
@@ -11,6 +12,7 @@ pub use color::process_base_color;
 pub use compress::compress;
 pub use decode::{DecodedImage, ImageHeader, SampleDepth, decode_png, read_header};
 pub use normal::{NormalLengths, ProcessedNormal, process_normal};
+pub use occlusion::process_occlusion;
 pub use payload::TexturePayloadError;
 pub use roughness::{Bake, Channel, ChannelSource, process_roughness_metallic};
 pub(crate) use size::level0_size;
@@ -28,12 +30,14 @@ pub enum TextureKind {
     BaseColor,
     Normal,
     RoughnessMetallic,
+    Occlusion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TexelFormat {
     Rgba8Srgb,
     Rg8,
+    R8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +57,7 @@ pub struct MipChain {
 pub enum BlockFormat {
     Bc7Srgb,
     Bc5,
+    Bc4,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +106,7 @@ pub fn peak_bytes(kind: TextureKind, sources: &[ImageHeader]) -> u64 {
         TextureKind::BaseColor => (4, 4, false),
         TextureKind::Normal => (3, 2, true),
         TextureKind::RoughnessMetallic => (2, 2, false),
+        TextureKind::Occlusion => (1, 1, false),
     };
     let levels = size::mip_sizes(primary.width, primary.height);
     let (l0_w, l0_h) = levels[0];

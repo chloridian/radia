@@ -6,7 +6,7 @@ use std::{
 
 use super::{
     CACHED_TEXTURE_BYTES, ImportError, ImportNote, Importer, TAG_BASE_COLOR, TAG_NORMAL,
-    TAG_ROUGHNESS_METALLIC, budget_error,
+    TAG_OCCLUSION, TAG_ROUGHNESS_METALLIC, budget_error,
 };
 use crate::{
     budget::Reservation,
@@ -16,7 +16,8 @@ use crate::{
     texture::{
         Channel, ChannelSource, CompiledTexture, DecodedImage, ImageHeader,
         TEXTURE_IMPORTER_VERSION, TextureError, compress, decode_png, level0_size, peak_bytes,
-        process_base_color, process_normal, process_roughness_metallic, read_header,
+        process_base_color, process_normal, process_occlusion, process_roughness_metallic,
+        read_header,
     },
 };
 
@@ -44,6 +45,7 @@ impl Importer {
             TextureJob::RoughnessMetallic { image, normal } => {
                 (image.as_path(), normal.as_deref(), TAG_ROUGHNESS_METALLIC)
             }
+            TextureJob::Occlusion { image } => (image.as_path(), None, TAG_OCCLUSION),
         };
         let image_header = read_file_header(image_path)?;
         let (normal_source, note) = match raw_normal {
@@ -145,6 +147,9 @@ impl Importer {
                 )
                 .map_err(|source| texture_error(image_path, source))?;
                 chain
+            }
+            TextureJob::Occlusion { .. } => {
+                process_occlusion(&image).map_err(|source| texture_error(image_path, source))?
             }
         };
         drop(image);

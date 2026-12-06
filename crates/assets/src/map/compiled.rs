@@ -10,7 +10,7 @@ use crate::{
     texture::TextureKind,
 };
 
-pub const MAP_COMPILER_VERSION: u32 = 2;
+pub const MAP_COMPILER_VERSION: u32 = 3;
 const MAX_COMPILED_VIEWS: usize = 64;
 const MAX_COMPILED_FAILURES: usize = 256;
 const MAX_COMPILED_NODES: usize = 4096;
@@ -20,7 +20,7 @@ const MAX_NODE_OBJECTS: usize = 1_000_000;
 const MAX_STRING_BYTES: usize = 4096;
 const WORLD_NODE_REF_BYTES: usize = 32 + 12 + 12;
 const NODE_TEXTURE_BYTES: usize = 32 + 1;
-const NODE_MATERIAL_MIN_BYTES: usize = 16 + 4 + 4 + 4 + 1 + 1 + 1 + 1;
+const NODE_MATERIAL_MIN_BYTES: usize = 16 + 4 + 4 + 4 + 4 + 1 + 1 + 1 + 1 + 1;
 const NODE_OBJECT_BYTES: usize = 4 + 4 + 64 + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -202,10 +202,12 @@ pub struct NodeMaterial {
     pub metallic: f32,
     pub roughness: f32,
     pub normal_scale: f32,
+    pub occlusion_strength: f32,
     pub alpha_mode: AlphaMode,
     pub base_color_texture: Option<u32>,
     pub normal_texture: Option<u32>,
     pub roughness_metallic_texture: Option<u32>,
+    pub occlusion_texture: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -235,11 +237,17 @@ impl CompiledWorldNode {
         writer.count(self.materials.len(), MAX_NODE_MATERIALS)?;
         for material in &self.materials {
             writer.floats(&material.base_color)?;
-            writer.floats(&[material.metallic, material.roughness, material.normal_scale])?;
+            writer.floats(&[
+                material.metallic,
+                material.roughness,
+                material.normal_scale,
+                material.occlusion_strength,
+            ])?;
             writer.alpha_mode(material.alpha_mode)?;
             writer.texture_ref(material.base_color_texture, self.textures.len())?;
             writer.texture_ref(material.normal_texture, self.textures.len())?;
             writer.texture_ref(material.roughness_metallic_texture, self.textures.len())?;
+            writer.texture_ref(material.occlusion_texture, self.textures.len())?;
         }
         writer.u32(u32::try_from(self.meshes.len()).map_err(|_| CompiledMapError::TooLarge)?);
         for mesh in &self.meshes {
@@ -272,20 +280,23 @@ impl CompiledWorldNode {
         let mut materials = Vec::with_capacity(material_count);
         for _ in 0..material_count {
             let base_color = reader.floats()?;
-            let [metallic, roughness, normal_scale] = reader.floats()?;
+            let [metallic, roughness, normal_scale, occlusion_strength] = reader.floats()?;
             let alpha_mode = reader.alpha_mode()?;
             let base_color_texture = reader.texture_ref(textures.len())?;
             let normal_texture = reader.texture_ref(textures.len())?;
             let roughness_metallic_texture = reader.texture_ref(textures.len())?;
+            let occlusion_texture = reader.texture_ref(textures.len())?;
             materials.push(NodeMaterial {
                 base_color,
                 metallic,
                 roughness,
                 normal_scale,
+                occlusion_strength,
                 alpha_mode,
                 base_color_texture,
                 normal_texture,
                 roughness_metallic_texture,
+                occlusion_texture,
             });
         }
         let mesh_count = usize::try_from(reader.u32()?).map_err(|_| CompiledMapError::TooLarge)?;
@@ -526,6 +537,7 @@ fn texture_kind_tag(kind: TextureKind) -> u8 {
         TextureKind::BaseColor => 0,
         TextureKind::Normal => 1,
         TextureKind::RoughnessMetallic => 2,
+        TextureKind::Occlusion => 3,
     }
 }
 
@@ -534,6 +546,7 @@ fn texture_kind_from_tag(tag: u8) -> Result<TextureKind, CompiledMapError> {
         0 => Ok(TextureKind::BaseColor),
         1 => Ok(TextureKind::Normal),
         2 => Ok(TextureKind::RoughnessMetallic),
+        3 => Ok(TextureKind::Occlusion),
         _ => Err(CompiledMapError::BadTag),
     }
 }
@@ -576,6 +589,7 @@ mod tests {
                 NodeTexture { key: sample_key(1), kind: TextureKind::BaseColor },
                 NodeTexture { key: sample_key(2), kind: TextureKind::Normal },
                 NodeTexture { key: sample_key(3), kind: TextureKind::RoughnessMetallic },
+                NodeTexture { key: sample_key(4), kind: TextureKind::Occlusion },
             ],
             materials: vec![
                 NodeMaterial {
@@ -583,20 +597,24 @@ mod tests {
                     metallic: 0.25,
                     roughness: 0.6,
                     normal_scale: 0.75,
+                    occlusion_strength: 0.85,
                     alpha_mode: AlphaMode::Mask { cutoff: 0.5 },
                     base_color_texture: Some(0),
                     normal_texture: Some(1),
                     roughness_metallic_texture: Some(2),
+                    occlusion_texture: Some(3),
                 },
                 NodeMaterial {
                     base_color: [0.5, 0.5, 0.5, 0.75],
                     metallic: 0.0,
                     roughness: 0.9,
                     normal_scale: 1.0,
+                    occlusion_strength: 1.0,
                     alpha_mode: AlphaMode::Blend,
                     base_color_texture: None,
                     normal_texture: None,
                     roughness_metallic_texture: None,
+                    occlusion_texture: None,
                 },
             ],
             objects: vec![NodeObject {
@@ -706,7 +724,7 @@ mod tests {
         }
 
         let mut bad_tex_ref = node.clone();
-        bad_tex_ref.materials[0].base_color_texture = Some(3);
+        bad_tex_ref.materials[0].base_color_texture = Some(4);
         assert_eq!(bad_tex_ref.to_bytes(), Err(CompiledMapError::BadReference));
 
         let mut bad_mesh_ref = node.clone();

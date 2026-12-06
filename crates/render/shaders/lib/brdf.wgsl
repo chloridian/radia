@@ -8,6 +8,7 @@ struct Surface {
     metallic: f32,
     roughness: f32,
     normal: vec3f,
+    ao: f32,
 }
 
 struct IblIrradiance {
@@ -73,6 +74,6 @@ fn shade(
     let f_avg = f0 + (vec3f(1.0) - f0) / 21.0;
     let fms_ems = fss_ess * f_avg * ems / max(vec3f(1.0) - f_avg * ems, vec3f(1e-4));
     let kd = diffuse_color * max(vec3f(1.0) - fss_ess - fms_ems, vec3f(0.0));
-    let ibl = (kd / PI) * diffuse_irradiance + (fss_ess + fms_ems) * prefiltered;
+    let ibl = ((kd / PI) * diffuse_irradiance + (fss_ess + fms_ems) * prefiltered) * surface.ao;
     return direct + ibl;
 }

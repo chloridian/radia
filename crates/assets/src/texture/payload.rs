@@ -5,7 +5,7 @@ use crate::le_bytes::LeBytes;
 
 const FORMAT_BC7_SRGB: u32 = 1;
 const FORMAT_BC5: u32 = 2;
-const BLOCK_BYTES: usize = 16;
+const FORMAT_BC4: u32 = 3;
 const HEADER_BYTES: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -32,8 +32,8 @@ impl CompiledTexture {
         }
         let mut total_blocks = 0usize;
         for (level, &(width, height)) in self.levels.iter().zip(&expected_sizes) {
-            let expected_len =
-                level_block_bytes(width, height).ok_or(TexturePayloadError::BadSize)?;
+            let expected_len = level_block_bytes(self.format, width, height)
+                .ok_or(TexturePayloadError::BadSize)?;
             if level.width != width || level.height != height || level.blocks.len() != expected_len
             {
                 return Err(TexturePayloadError::BadSize);
@@ -48,6 +48,7 @@ impl CompiledTexture {
         let format_tag = match self.format {
             BlockFormat::Bc7Srgb => FORMAT_BC7_SRGB,
             BlockFormat::Bc5 => FORMAT_BC5,
+            BlockFormat::Bc4 => FORMAT_BC4,
         };
         let mut out = Vec::with_capacity(total_bytes);
         out.extend_from_slice(&format_tag.to_le_bytes());
@@ -70,6 +71,7 @@ impl CompiledTexture {
         let format = match format_tag {
             FORMAT_BC7_SRGB => BlockFormat::Bc7Srgb,
             FORMAT_BC5 => BlockFormat::Bc5,
+            FORMAT_BC4 => BlockFormat::Bc4,
             _ => return Err(TexturePayloadError::BadFormat),
         };
         if !size::valid_level0_side(width) || !size::valid_level0_side(height) {
@@ -81,7 +83,8 @@ impl CompiledTexture {
         }
         let mut expected_total = 0usize;
         for &(w, h) in &expected_sizes {
-            let level_bytes = level_block_bytes(w, h).ok_or(TexturePayloadError::BadSize)?;
+            let level_bytes =
+                level_block_bytes(format, w, h).ok_or(TexturePayloadError::BadSize)?;
             expected_total =
                 expected_total.checked_add(level_bytes).ok_or(TexturePayloadError::BadSize)?;
         }
@@ -96,7 +99,8 @@ impl CompiledTexture {
         let mut levels = Vec::with_capacity(expected_sizes.len());
         let mut cursor = remaining;
         for (w, h) in expected_sizes {
-            let level_bytes = level_block_bytes(w, h).ok_or(TexturePayloadError::BadSize)?;
+            let level_bytes =
+                level_block_bytes(format, w, h).ok_or(TexturePayloadError::BadSize)?;
             let (head, tail) = cursor.split_at(level_bytes);
             cursor = tail;
             levels.push(CompiledLevel { width: w, height: h, blocks: head.to_vec() });
@@ -105,10 +109,14 @@ impl CompiledTexture {
     }
 }
 
-fn level_block_bytes(width: u32, height: u32) -> Option<usize> {
+fn level_block_bytes(format: BlockFormat, width: u32, height: u32) -> Option<usize> {
+    let block_bytes = match format {
+        BlockFormat::Bc7Srgb | BlockFormat::Bc5 => 16,
+        BlockFormat::Bc4 => 8,
+    };
     let bx = usize::try_from(width.div_ceil(BLOCK)).ok()?;
     let by = usize::try_from(height.div_ceil(BLOCK)).ok()?;
-    bx.checked_mul(by)?.checked_mul(BLOCK_BYTES)
+    bx.checked_mul(by)?.checked_mul(block_bytes)
 }
 
 #[cfg(test)]
@@ -125,6 +133,7 @@ mod tests {
         let bpp = match format {
             TexelFormat::Rgba8Srgb => 4,
             TexelFormat::Rg8 => 2,
+            TexelFormat::R8 => 1,
         };
         let levels = size::mip_sizes(width, height)
             .into_iter()
@@ -148,7 +157,9 @@ mod tests {
             .expect("12x12 BC7 compresses");
         let bc5 = compress(&constant_chain(1000, 600, TexelFormat::Rg8), &cancel)
             .expect("1000x600 BC5 compresses");
-        for compiled in [bc7, bc5] {
+        let bc4 = compress(&constant_chain(64, 32, TexelFormat::R8), &cancel)
+            .expect("64x32 BC4 compresses");
+        for compiled in [bc7, bc5, bc4] {
             let bytes = compiled.to_bytes().expect("compiled texture serializes");
             assert_eq!(CompiledTexture::from_bytes(&bytes), Ok(compiled));
         }
@@ -163,7 +174,7 @@ mod tests {
             .expect("valid payload serializes");
         let cases: [(Patch, TexturePayloadError); 7] = [
             (|b| patch_u32(b, 0, 0), TexturePayloadError::BadFormat),
-            (|b| patch_u32(b, 0, 3), TexturePayloadError::BadFormat),
+            (|b| patch_u32(b, 0, 4), TexturePayloadError::BadFormat),
             (|b| patch_u32(b, 4, 6), TexturePayloadError::BadSize),
             (|b| patch_u32(b, 4, 4096), TexturePayloadError::BadSize),
             (|b| patch_u32(b, 12, 3), TexturePayloadError::BadSize),

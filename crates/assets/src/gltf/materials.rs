@@ -64,12 +64,15 @@ fn read_material(
     let roughness_factor = pbr.and_then(|pbr| pbr.roughness_factor).unwrap_or(1.0);
     let emissive_factor = entry.emissive_factor;
     let normal_scale = entry.normal_texture.as_ref().and_then(|info| info.scale).unwrap_or(1.0);
+    let occlusion_strength =
+        entry.occlusion_texture.as_ref().and_then(|info| info.strength).unwrap_or(1.0);
     let alpha_cutoff = entry.alpha_cutoff.unwrap_or(0.5);
     let valid_factors = base_color_factor.into_iter().all(in_unit_range)
         && in_unit_range(metallic_factor)
         && in_unit_range(roughness_factor)
         && emissive_factor.into_iter().all(in_unit_range)
         && normal_scale.is_finite()
+        && in_unit_range(occlusion_strength)
         && alpha_cutoff.is_finite()
         && alpha_cutoff >= 0.0;
     if !valid_factors {
@@ -94,6 +97,11 @@ fn read_material(
         .and_then(|pbr| pbr.metallic_roughness_texture.as_ref())
         .map(|info| resolve_texture(document, info.index, info.tex_coord).map_err(problem))
         .transpose()?;
+    let occlusion = entry
+        .occlusion_texture
+        .as_ref()
+        .map(|info| resolve_texture(document, info.index, info.tex_coord).map_err(problem))
+        .transpose()?;
     Ok(Material {
         name: entry.name.clone(),
         base_color_factor: base_color_factor.map(clamp_unit),
@@ -101,11 +109,13 @@ fn read_material(
         roughness_factor: clamp_unit(roughness_factor).max(MIN_ROUGHNESS),
         emissive_factor: emissive_factor.map(clamp_unit),
         normal_scale,
+        occlusion_strength: clamp_unit(occlusion_strength),
         alpha_mode,
         double_sided: entry.double_sided,
         base_color,
         normal,
         metallic_roughness,
+        occlusion,
     })
 }
 

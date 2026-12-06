@@ -93,7 +93,7 @@ fn read_gltf_reads_model() {
 
 #[test]
 fn read_gltf_rejects_invalid_files() {
-    let cases: [(Mutation, ErrorCheck); 41] = [
+    let cases: [(Mutation, ErrorCheck); 44] = [
         (
             |doc, _| (0..4).for_each(|index| doc["accessors"][index]["count"] = json!(4)),
             |e| {
@@ -345,6 +345,35 @@ fn read_gltf_rejects_invalid_files() {
         ),
         (
             |doc, _| {
+                doc["images"] = json!([{ "uri": "a.png" }]);
+                doc["textures"] = json!([{ "source": 0 }]);
+                doc["materials"][0]["occlusionTexture"] = json!({ "index": 0, "texCoord": 1 });
+            },
+            |e| {
+                matches!(
+                    e,
+                    GltfError::Material { index: 0, problem: MaterialProblem::TexCoord, .. }
+                )
+            },
+        ),
+        (
+            |doc, _| {
+                doc["images"] = json!([{ "uri": "a.png" }]);
+                doc["textures"] = json!([{ "source": 0 }]);
+                doc["materials"][0]["occlusionTexture"] = json!({ "index": 0, "strength": 1.5 });
+            },
+            |e| matches!(e, GltfError::Material { index: 0, problem: MaterialProblem::Factor, .. }),
+        ),
+        (
+            |doc, _| {
+                doc["images"] = json!([{ "uri": "a.png" }]);
+                doc["textures"] = json!([{ "source": 0 }]);
+                doc["materials"][0]["occlusionTexture"] = json!({ "index": 0, "strength": -0.1 });
+            },
+            |e| matches!(e, GltfError::Material { index: 0, problem: MaterialProblem::Factor, .. }),
+        ),
+        (
+            |doc, _| {
                 doc["materials"][0]["pbrMetallicRoughness"] =
                     json!({ "baseColorFactor": [1.5, 1.0, 1.0, 1.0] });
             },
@@ -526,10 +555,14 @@ fn read_gltf_reads_materials() {
                 "metallicRoughnessTexture": { "index": 0 },
             },
             "normalTexture": { "index": 0, "scale": 0.5 },
+            "occlusionTexture": { "index": 0, "strength": 0.75 },
             "emissiveFactor": [0.1, 0.2, 1.0000001],
             "alphaMode": "MASK",
             "alphaCutoff": 0.3,
             "doubleSided": true,
+        },
+        {
+            "occlusionTexture": { "index": 0 },
         },
         {},
     ]);
@@ -555,11 +588,13 @@ fn read_gltf_reads_materials() {
                 roughness_factor: MIN_ROUGHNESS,
                 emissive_factor: [0.1, 0.2, 1.0],
                 normal_scale: 0.5,
+                occlusion_strength: 0.75,
                 alpha_mode: AlphaMode::Mask { cutoff: 0.3 },
                 double_sided: true,
                 base_color: Some(0),
                 normal: Some(0),
                 metallic_roughness: Some(0),
+                occlusion: Some(0),
             },
             Material {
                 name: None,
@@ -568,11 +603,28 @@ fn read_gltf_reads_materials() {
                 roughness_factor: 1.0,
                 emissive_factor: [0.0, 0.0, 0.0],
                 normal_scale: 1.0,
+                occlusion_strength: 1.0,
                 alpha_mode: AlphaMode::Opaque,
                 double_sided: false,
                 base_color: None,
                 normal: None,
                 metallic_roughness: None,
+                occlusion: Some(0),
+            },
+            Material {
+                name: None,
+                base_color_factor: [1.0, 1.0, 1.0, 1.0],
+                metallic_factor: 1.0,
+                roughness_factor: 1.0,
+                emissive_factor: [0.0, 0.0, 0.0],
+                normal_scale: 1.0,
+                occlusion_strength: 1.0,
+                alpha_mode: AlphaMode::Opaque,
+                double_sided: false,
+                base_color: None,
+                normal: None,
+                metallic_roughness: None,
+                occlusion: None,
             },
         ]
     );

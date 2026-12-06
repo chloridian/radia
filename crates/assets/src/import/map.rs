@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 
 use super::{
-    ImportError, Importer, TAG_BASE_COLOR, TAG_NORMAL, TAG_ROUGHNESS_METALLIC, budget_error,
+    ImportError, Importer, TAG_BASE_COLOR, TAG_NORMAL, TAG_OCCLUSION, TAG_ROUGHNESS_METALLIC,
+    budget_error,
 };
 use crate::{
     budget::Reservation,
@@ -234,6 +235,7 @@ fn hash_texture_job(cache: &Cache, hasher: &mut blake3::Hasher, job: &TextureJob
         TextureJob::RoughnessMetallic { image, normal } => {
             (image.as_path(), normal.as_deref(), TAG_ROUGHNESS_METALLIC)
         }
+        TextureJob::Occlusion { image } => (image.as_path(), None, TAG_OCCLUSION),
     };
     let mut hashes = Vec::with_capacity(2);
     let mut missing = Vec::new();
@@ -328,10 +330,12 @@ mod tests {
                 metallic: 0.0,
                 roughness: 0.5,
                 normal_scale: 1.0,
+                occlusion_strength: 1.0,
                 alpha_mode: AlphaMode::Opaque,
                 base_color_texture: None,
                 normal_texture: None,
                 roughness_metallic_texture: None,
+                occlusion_texture: None,
             }],
             objects: vec![NodeObject {
                 mesh: 0,

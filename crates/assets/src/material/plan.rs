@@ -11,6 +11,7 @@ pub enum TextureJob {
     BaseColor { image: PathBuf },
     Normal { image: PathBuf },
     RoughnessMetallic { image: PathBuf, normal: Option<PathBuf> },
+    Occlusion { image: PathBuf },
 }
 
 impl TextureJob {
@@ -19,6 +20,7 @@ impl TextureJob {
             Self::BaseColor { .. } => TextureKind::BaseColor,
             Self::Normal { .. } => TextureKind::Normal,
             Self::RoughnessMetallic { .. } => TextureKind::RoughnessMetallic,
+            Self::Occlusion { .. } => TextureKind::Occlusion,
         }
     }
 }
@@ -28,6 +30,7 @@ pub struct MaterialTextures {
     pub base_color: Option<usize>,
     pub normal: Option<usize>,
     pub roughness_metallic: Option<usize>,
+    pub occlusion: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -62,7 +65,14 @@ pub fn plan_textures(materials: &[Material], images: &[Image]) -> TexturePlan {
                 &mut index_by_job,
             )
         });
-        planned.push(MaterialTextures { base_color, normal, roughness_metallic });
+        let occlusion = usable_image(material.occlusion, images).map(|image| {
+            intern(
+                TextureJob::Occlusion { image: image.to_path_buf() },
+                &mut jobs,
+                &mut index_by_job,
+            )
+        });
+        planned.push(MaterialTextures { base_color, normal, roughness_metallic, occlusion });
     }
     TexturePlan { jobs, materials: planned }
 }
@@ -93,7 +103,12 @@ mod tests {
     use super::*;
     use crate::material::{AlphaMode, ImageProblem};
 
-    fn material(base: Option<usize>, normal: Option<usize>, mr: Option<usize>) -> Material {
+    fn material(
+        base: Option<usize>,
+        normal: Option<usize>,
+        mr: Option<usize>,
+        occlusion: Option<usize>,
+    ) -> Material {
         Material {
             name: None,
             base_color_factor: [1.0; 4],
@@ -101,11 +116,13 @@ mod tests {
             roughness_factor: 1.0,
             emissive_factor: [0.0; 3],
             normal_scale: 1.0,
+            occlusion_strength: 1.0,
             alpha_mode: AlphaMode::Opaque,
             double_sided: false,
             base_color: base,
             normal,
             metallic_roughness: mr,
+            occlusion,
         }
     }
 
@@ -115,9 +132,11 @@ mod tests {
 
     #[test]
     fn plan_textures_shares_identical_jobs() {
-        let images = vec![file("base.png"), file("normal.png"), file("mr.png")];
-        let materials =
-            vec![material(Some(0), Some(1), Some(2)), material(Some(0), Some(1), Some(2))];
+        let images = vec![file("base.png"), file("normal.png"), file("mr.png"), file("ao.png")];
+        let materials = vec![
+            material(Some(0), Some(1), Some(2), Some(3)),
+            material(Some(0), Some(1), Some(2), Some(3)),
+        ];
         let plan = plan_textures(&materials, &images);
         assert_eq!(
             plan.jobs,
@@ -128,28 +147,62 @@ mod tests {
                     image: PathBuf::from("mr.png"),
                     normal: Some(PathBuf::from("normal.png")),
                 },
+                TextureJob::Occlusion { image: PathBuf::from("ao.png") },
             ]
         );
-        let expected =
-            MaterialTextures { base_color: Some(0), normal: Some(1), roughness_metallic: Some(2) };
+        let expected = MaterialTextures {
+            base_color: Some(0),
+            normal: Some(1),
+            roughness_metallic: Some(2),
+            occlusion: Some(3),
+        };
         assert_eq!(plan.materials, vec![expected, expected]);
+    }
+
+    #[test]
+    fn plan_textures_separates_shared_orm_image_by_kind() {
+        let images = vec![file("orm.png")];
+        let materials = vec![material(None, None, Some(0), Some(0))];
+        let plan = plan_textures(&materials, &images);
+        assert_eq!(
+            plan.jobs,
+            vec![
+                TextureJob::RoughnessMetallic { image: PathBuf::from("orm.png"), normal: None },
+                TextureJob::Occlusion { image: PathBuf::from("orm.png") },
+            ]
+        );
+        assert_eq!(
+            plan.materials,
+            vec![MaterialTextures {
+                base_color: None,
+                normal: None,
+                roughness_metallic: Some(0),
+                occlusion: Some(1),
+            }]
+        );
     }
 
     #[test]
     fn plan_textures_merges_images_with_one_path() {
         let images = vec![file("base.png"), file("base.png")];
-        let materials = vec![material(Some(0), None, None), material(Some(1), None, None)];
+        let materials =
+            vec![material(Some(0), None, None, None), material(Some(1), None, None, None)];
         let plan = plan_textures(&materials, &images);
         assert_eq!(plan.jobs, vec![TextureJob::BaseColor { image: PathBuf::from("base.png") }]);
-        let expected =
-            MaterialTextures { base_color: Some(0), normal: None, roughness_metallic: None };
+        let expected = MaterialTextures {
+            base_color: Some(0),
+            normal: None,
+            roughness_metallic: None,
+            occlusion: None,
+        };
         assert_eq!(plan.materials, vec![expected, expected]);
     }
 
     #[test]
     fn plan_textures_splits_roughness_by_normal_map() {
         let images = vec![file("n0.png"), file("n1.png"), file("mr.png")];
-        let materials = vec![material(None, Some(0), Some(2)), material(None, Some(1), Some(2))];
+        let materials =
+            vec![material(None, Some(0), Some(2), None), material(None, Some(1), Some(2), None)];
         let plan = plan_textures(&materials, &images);
         assert_eq!(
             plan.jobs,
@@ -169,8 +222,18 @@ mod tests {
         assert_eq!(
             plan.materials,
             vec![
-                MaterialTextures { base_color: None, normal: Some(0), roughness_metallic: Some(1) },
-                MaterialTextures { base_color: None, normal: Some(2), roughness_metallic: Some(3) },
+                MaterialTextures {
+                    base_color: None,
+                    normal: Some(0),
+                    roughness_metallic: Some(1),
+                    occlusion: None,
+                },
+                MaterialTextures {
+                    base_color: None,
+                    normal: Some(2),
+                    roughness_metallic: Some(3),
+                    occlusion: None,
+                },
             ]
         );
     }
@@ -178,7 +241,7 @@ mod tests {
     #[test]
     fn plan_textures_skips_unusable_images() {
         let images = vec![Image::Unusable { problem: ImageProblem::Missing }, file("mr.png")];
-        let materials = vec![material(Some(0), Some(9), Some(1))];
+        let materials = vec![material(Some(0), Some(9), Some(1), Some(0))];
         let plan = plan_textures(&materials, &images);
         assert_eq!(
             plan.jobs,
@@ -186,7 +249,12 @@ mod tests {
         );
         assert_eq!(
             plan.materials,
-            vec![MaterialTextures { base_color: None, normal: None, roughness_metallic: Some(0) }]
+            vec![MaterialTextures {
+                base_color: None,
+                normal: None,
+                roughness_metallic: Some(0),
+                occlusion: None,
+            }]
         );
     }
 
@@ -194,9 +262,9 @@ mod tests {
     fn plan_textures_orders_jobs_by_first_use() {
         let images = vec![file("a.png"), file("b.png"), file("c.png"), file("d.png")];
         let materials = vec![
-            material(Some(0), Some(1), None),
-            material(Some(0), None, Some(2)),
-            material(Some(3), Some(1), Some(2)),
+            material(Some(0), Some(1), None, None),
+            material(Some(0), None, Some(2), None),
+            material(Some(3), Some(1), Some(2), None),
         ];
         let plan = plan_textures(&materials, &images);
         assert_eq!(
@@ -215,12 +283,23 @@ mod tests {
         assert_eq!(
             plan.materials,
             vec![
-                MaterialTextures { base_color: Some(0), normal: Some(1), roughness_metallic: None },
-                MaterialTextures { base_color: Some(0), normal: None, roughness_metallic: Some(2) },
+                MaterialTextures {
+                    base_color: Some(0),
+                    normal: Some(1),
+                    roughness_metallic: None,
+                    occlusion: None,
+                },
+                MaterialTextures {
+                    base_color: Some(0),
+                    normal: None,
+                    roughness_metallic: Some(2),
+                    occlusion: None,
+                },
                 MaterialTextures {
                     base_color: Some(3),
                     normal: Some(1),
                     roughness_metallic: Some(4),
+                    occlusion: None,
                 },
             ]
         );
@@ -235,6 +314,7 @@ mod tests {
                 TextureJob::RoughnessMetallic { image: PathBuf::from("a.png"), normal: None },
                 TextureKind::RoughnessMetallic,
             ),
+            (TextureJob::Occlusion { image: PathBuf::from("a.png") }, TextureKind::Occlusion),
         ];
         for (job, expected) in cases {
             assert_eq!(job.kind(), expected);

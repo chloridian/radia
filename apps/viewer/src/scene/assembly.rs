@@ -53,8 +53,10 @@ impl SceneAssembly {
             let normal = resolve_job(parts.textures, slot_textures.and_then(|t| t.normal));
             let roughness_metallic =
                 resolve_job(parts.textures, slot_textures.and_then(|t| t.roughness_metallic));
+            let occlusion = resolve_job(parts.textures, slot_textures.and_then(|t| t.occlusion));
 
-            for job in [&base_color, &normal, &roughness_metallic].into_iter().flatten() {
+            for job in [&base_color, &normal, &roughness_metallic, &occlusion].into_iter().flatten()
+            {
                 if register_texture_key(
                     &self.textures,
                     &mut new_textures,
@@ -70,6 +72,7 @@ impl SceneAssembly {
                 base_color: base_color.map(TextureKey::Job),
                 normal: normal.map(TextureKey::Job),
                 roughness_metallic: roughness_metallic.map(TextureKey::Job),
+                occlusion: occlusion.map(TextureKey::Job),
             };
             new_materials.push((id, entry));
             material_slots.push(MaterialSlot::Assigned(id));
@@ -210,8 +213,11 @@ impl SceneAssembly {
             let normal = resolve_node_texture(&node.textures, material.normal_texture);
             let roughness_metallic =
                 resolve_node_texture(&node.textures, material.roughness_metallic_texture);
+            let occlusion = resolve_node_texture(&node.textures, material.occlusion_texture);
 
-            for &key in [&base_color, &normal, &roughness_metallic].into_iter().flatten() {
+            for &key in
+                [&base_color, &normal, &roughness_metallic, &occlusion].into_iter().flatten()
+            {
                 if register_texture_key(
                     &self.textures,
                     &mut new_textures,
@@ -227,6 +233,7 @@ impl SceneAssembly {
                 base_color: base_color.map(TextureKey::Cached),
                 normal: normal.map(TextureKey::Cached),
                 roughness_metallic: roughness_metallic.map(TextureKey::Cached),
+                occlusion: occlusion.map(TextureKey::Cached),
             };
             new_materials.push((id, entry));
             material_slots.push(MaterialSlot::Assigned(id));
@@ -358,6 +365,7 @@ impl SceneAssembly {
             base_color_texture: self.ready_texture(entry.base_color.as_ref()),
             normal_texture: self.ready_texture(entry.normal.as_ref()),
             roughness_metallic_texture: self.ready_texture(entry.roughness_metallic.as_ref()),
+            occlusion_texture: self.ready_texture(entry.occlusion.as_ref()),
             ..entry.factors
         }
     }
@@ -440,6 +448,7 @@ struct MaterialEntry {
     base_color: Option<TextureKey>,
     normal: Option<TextureKey>,
     roughness_metallic: Option<TextureKey>,
+    occlusion: Option<TextureKey>,
 }
 
 impl MaterialEntry {
@@ -447,6 +456,7 @@ impl MaterialEntry {
         self.base_color.as_ref() == Some(key)
             || self.normal.as_ref() == Some(key)
             || self.roughness_metallic.as_ref() == Some(key)
+            || self.occlusion.as_ref() == Some(key)
     }
 }
 
@@ -510,9 +520,11 @@ fn material_factors(material: &AssetMaterial) -> Material {
         metallic: clamp_unit(material.metallic_factor),
         roughness: clamp_roughness(material.roughness_factor),
         normal_scale: finite_or_one(material.normal_scale),
+        occlusion_strength: clamp_unit(material.occlusion_strength),
         base_color_texture: None,
         normal_texture: None,
         roughness_metallic_texture: None,
+        occlusion_texture: None,
     }
 }
 
@@ -523,9 +535,11 @@ fn node_material_factors(material: &NodeMaterial) -> Material {
         metallic: clamp_unit(material.metallic),
         roughness: clamp_roughness(material.roughness),
         normal_scale: finite_or_one(material.normal_scale),
+        occlusion_strength: clamp_unit(material.occlusion_strength),
         base_color_texture: None,
         normal_texture: None,
         roughness_metallic_texture: None,
+        occlusion_texture: None,
     }
 }
 
@@ -536,13 +550,16 @@ fn default_material_entry() -> MaterialEntry {
             metallic: 1.0,
             roughness: 1.0,
             normal_scale: 1.0,
+            occlusion_strength: 1.0,
             base_color_texture: None,
             normal_texture: None,
             roughness_metallic_texture: None,
+            occlusion_texture: None,
         },
         base_color: None,
         normal: None,
         roughness_metallic: None,
+        occlusion: None,
     }
 }
 
@@ -575,6 +592,7 @@ fn convert_texture(texture: CompiledTexture) -> Texture {
         format: match texture.format {
             BlockFormat::Bc7Srgb => TextureFormat::Bc7Srgb,
             BlockFormat::Bc5 => TextureFormat::Bc5,
+            BlockFormat::Bc4 => TextureFormat::Bc4,
         },
         levels: texture
             .levels

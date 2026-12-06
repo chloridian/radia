@@ -44,10 +44,12 @@ struct PendingMaterial {
     metallic: f32,
     roughness: f32,
     normal_scale: f32,
+    occlusion_strength: f32,
     alpha_mode: AlphaMode,
     base_color_job: Option<TextureJob>,
     normal_job: Option<TextureJob>,
     roughness_metallic_job: Option<TextureJob>,
+    occlusion_job: Option<TextureJob>,
 }
 
 #[derive(Default)]
@@ -82,6 +84,7 @@ impl CompileCollector {
                 } else {
                     1.0
                 },
+                occlusion_strength: clamp_unit(material.occlusion_strength),
                 alpha_mode: sanitize_alpha_mode(material.alpha_mode),
                 base_color_job: resolve_job(
                     &import.textures,
@@ -91,6 +94,10 @@ impl CompileCollector {
                 roughness_metallic_job: resolve_job(
                     &import.textures,
                     slot_textures.and_then(|t| t.roughness_metallic),
+                ),
+                occlusion_job: resolve_job(
+                    &import.textures,
+                    slot_textures.and_then(|t| t.occlusion),
                 ),
             });
             material_map.push(Some(mapped));
@@ -164,10 +171,12 @@ impl CompileCollector {
             metallic: 1.0,
             roughness: 1.0,
             normal_scale: 1.0,
+            occlusion_strength: 1.0,
             alpha_mode: AlphaMode::Opaque,
             base_color_job: None,
             normal_job: None,
             roughness_metallic_job: None,
+            occlusion_job: None,
         });
         self.default_material = Some(index);
         Some(index)
@@ -217,10 +226,12 @@ impl CompileCollector {
                 metallic: material.metallic,
                 roughness: material.roughness,
                 normal_scale: material.normal_scale,
+                occlusion_strength: material.occlusion_strength,
                 alpha_mode: material.alpha_mode,
                 base_color_texture: resolve_texture(material.base_color_job),
                 normal_texture: resolve_texture(material.normal_job),
                 roughness_metallic_texture: resolve_texture(material.roughness_metallic_job),
+                occlusion_texture: resolve_texture(material.occlusion_job),
             })
             .collect();
 

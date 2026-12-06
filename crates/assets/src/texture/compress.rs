@@ -1,4 +1,4 @@
-use intel_tex_2::{RgSurface, RgbaSurface, bc5, bc7};
+use intel_tex_2::{RSurface, RgSurface, RgbaSurface, bc4, bc5, bc7};
 
 use super::{
     BLOCK, BlockFormat, CompiledLevel, CompiledTexture, MipChain, MipLevel, TexelFormat,
@@ -7,7 +7,8 @@ use super::{
 use crate::cancel::CancelToken;
 
 const STRIP_BLOCK_ROWS: u32 = 32;
-const BLOCK_BYTES: usize = 16;
+const BC7_BC5_BLOCK_BYTES: usize = 16;
+const BC4_BLOCK_BYTES: usize = 8;
 
 pub fn compress(chain: &MipChain, cancel: &CancelToken) -> Result<CompiledTexture, TextureError> {
     validate_chain(chain)?;
@@ -32,6 +33,14 @@ pub fn compress(chain: &MipChain, cancel: &CancelToken) -> Result<CompiledTextur
                 .map(|level| compress_bc5_level(level, cancel))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(CompiledTexture { format: BlockFormat::Bc5, levels })
+        }
+        TexelFormat::R8 => {
+            let levels = chain
+                .levels
+                .iter()
+                .map(|level| compress_bc4_level(level, cancel))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(CompiledTexture { format: BlockFormat::Bc4, levels })
         }
     }
 }
@@ -67,6 +76,7 @@ fn bytes_per_texel(format: TexelFormat) -> usize {
     match format {
         TexelFormat::Rgba8Srgb => 4,
         TexelFormat::Rg8 => 2,
+        TexelFormat::R8 => 1,
     }
 }
 
@@ -112,12 +122,13 @@ fn compress_strips(
     data: &[u8],
     padded_width: u32,
     bpp: usize,
+    block_bytes: usize,
     cancel: &CancelToken,
     mut encode_strip: impl FnMut(&[u8], u32, &mut [u8]),
 ) -> Result<Vec<u8>, TextureError> {
     let row_bytes = padded_width as usize * bpp;
     let block_row_in = row_bytes * BLOCK as usize;
-    let block_row_out = (padded_width / BLOCK) as usize * BLOCK_BYTES;
+    let block_row_out = (padded_width / BLOCK) as usize * block_bytes;
     let strip_rows = STRIP_BLOCK_ROWS as usize;
     let mut blocks = vec![0; data.len() / block_row_in * block_row_out];
     for (source, output) in
@@ -148,7 +159,7 @@ fn compress_bc7_level(
         padded.as_slice()
     };
     let stride = pw.checked_mul(4).ok_or(TextureError::InvalidChain)?;
-    let blocks = compress_strips(data, pw, 4, cancel, |src, height, dst| {
+    let blocks = compress_strips(data, pw, 4, BC7_BC5_BLOCK_BYTES, cancel, |src, height, dst| {
         let surface = RgbaSurface { data: src, width: pw, height, stride };
         bc7::compress_blocks_into(settings, &surface, dst);
     })?;
@@ -169,9 +180,29 @@ fn compress_bc5_level(
         padded.as_slice()
     };
     let stride = pw.checked_mul(2).ok_or(TextureError::InvalidChain)?;
-    let blocks = compress_strips(data, pw, 2, cancel, |src, height, dst| {
+    let blocks = compress_strips(data, pw, 2, BC7_BC5_BLOCK_BYTES, cancel, |src, height, dst| {
         let surface = RgSurface { data: src, width: pw, height, stride };
         bc5::compress_blocks_into(&surface, dst);
+    })?;
+    Ok(CompiledLevel { width: level.width, height: level.height, blocks })
+}
+
+fn compress_bc4_level(
+    level: &MipLevel,
+    cancel: &CancelToken,
+) -> Result<CompiledLevel, TextureError> {
+    let pw = padded_size(level.width);
+    let ph = padded_size(level.height);
+    let padded;
+    let data = if pw == level.width && ph == level.height {
+        level.bytes.as_slice()
+    } else {
+        padded = pad_level(&level.bytes, level.width, level.height, 1);
+        padded.as_slice()
+    };
+    let blocks = compress_strips(data, pw, 1, BC4_BLOCK_BYTES, cancel, |src, height, dst| {
+        let surface = RSurface { data: src, width: pw, height, stride: pw };
+        bc4::compress_blocks_into(&surface, dst);
     })?;
     Ok(CompiledLevel { width: level.width, height: level.height, blocks })
 }
@@ -229,10 +260,13 @@ mod tests {
     fn compress_sizes_every_level_in_whole_blocks() {
         let cancel = CancelToken::new();
         let sizes = [(4, 4), (12, 12), (1000, 600)];
-        let formats =
-            [(TexelFormat::Rgba8Srgb, BlockFormat::Bc7Srgb), (TexelFormat::Rg8, BlockFormat::Bc5)];
+        let formats = [
+            (TexelFormat::Rgba8Srgb, BlockFormat::Bc7Srgb, 16),
+            (TexelFormat::Rg8, BlockFormat::Bc5, 16),
+            (TexelFormat::R8, BlockFormat::Bc4, 8),
+        ];
         for (width, height) in sizes {
-            for (texel_format, expected_format) in formats {
+            for (texel_format, expected_format, block_bytes) in formats {
                 let chain = constant_chain(width, height, texel_format);
                 let compiled = compress(&chain, &cancel).expect("valid chain compresses");
                 assert_eq!(compiled.format, expected_format);
@@ -242,7 +276,7 @@ mod tests {
                     assert_eq!(dst.height, src.height);
                     let blocks_x = padded_size(src.width) / BLOCK;
                     let blocks_y = padded_size(src.height) / BLOCK;
-                    assert_eq!(dst.blocks.len(), (blocks_x * blocks_y * 16) as usize);
+                    assert_eq!(dst.blocks.len(), (blocks_x * blocks_y * block_bytes) as usize);
                 }
             }
         }
@@ -287,6 +321,13 @@ mod tests {
             RgSurface { data: &rg_chain.levels[0].bytes, width: 256, height: 200, stride: 256 * 2 };
         let bc5_whole = bc5::compress_blocks(&rg_surface);
         assert_eq!(bc5_compiled.levels[0].blocks, bc5_whole);
+
+        let r_chain = patterned_chain(256, 200, TexelFormat::R8, 0x243f_6a88);
+        let bc4_compiled = compress(&r_chain, &cancel).expect("256x200 BC4 compresses");
+        let r_surface =
+            RSurface { data: &r_chain.levels[0].bytes, width: 256, height: 200, stride: 256 };
+        let bc4_whole = bc4::compress_blocks(&r_surface);
+        assert_eq!(bc4_compiled.levels[0].blocks, bc4_whole);
     }
 
     #[test]

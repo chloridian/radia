@@ -31,6 +31,7 @@ const CACHED_TEXTURE_BYTES: u64 = 12 << 20;
 const TAG_BASE_COLOR: u8 = 1;
 const TAG_NORMAL: u8 = 2;
 const TAG_ROUGHNESS_METALLIC: u8 = 3;
+const TAG_OCCLUSION: u8 = 4;
 
 #[derive(Debug)]
 pub struct Importer {

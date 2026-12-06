@@ -313,9 +313,11 @@ fn palette() -> Vec<Material> {
             metallic,
             roughness,
             normal_scale: 1.0,
+            occlusion_strength: 1.0,
             base_color_texture: None,
             normal_texture: None,
             roughness_metallic_texture: None,
+            occlusion_texture: None,
         })
         .collect()
 }

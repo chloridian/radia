@@ -50,11 +50,13 @@ fn opaque_material() -> AssetMaterial {
         roughness_factor: 0.5,
         emissive_factor: [0.0, 0.0, 0.0],
         normal_scale: 1.0,
+        occlusion_strength: 1.0,
         alpha_mode: AlphaMode::Opaque,
         double_sided: false,
         base_color: None,
         normal: None,
         metallic_roughness: None,
+        occlusion: None,
     }
 }
 
@@ -202,6 +204,7 @@ fn merged_batch_keeps_last_material_version() {
                 base_color: Some(0),
                 normal: Some(1),
                 roughness_metallic: None,
+                occlusion: None,
             }],
         )),
     };
@@ -256,6 +259,7 @@ fn merge_stops_at_pending_limit() {
                     base_color: Some(0),
                     normal: Some(1),
                     roughness_metallic: None,
+                    occlusion: None,
                 }],
             )),
         },
@@ -328,6 +332,7 @@ fn rejected_add_fails_its_textures() {
                     base_color: Some(0),
                     normal: None,
                     roughness_metallic: None,
+                    occlusion: None,
                 }],
             )),
         },
@@ -605,10 +610,12 @@ fn compiled_map_hit_restores_views_failures_and_submits_cached_textures() {
             metallic: 0.0,
             roughness: 0.5,
             normal_scale: 1.0,
+            occlusion_strength: 1.0,
             alpha_mode: AlphaMode::Opaque,
             base_color_texture: Some(0),
             normal_texture: None,
             roughness_metallic_texture: None,
+            occlusion_texture: None,
         }],
         objects: vec![NodeObject {
             mesh: 0,
@@ -701,6 +708,7 @@ fn cache_miss_submits_save_compiled_map_when_jobs_finish() {
                     base_color: Some(0),
                     normal: None,
                     roughness_metallic: None,
+                    occlusion: None,
                 }],
             )),
         },

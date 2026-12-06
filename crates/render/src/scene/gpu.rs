@@ -70,7 +70,9 @@ pub(crate) struct GpuMaterial {
     base_color_texture: u32,
     normal_texture: u32,
     roughness_metallic_texture: u32,
-    reserved: [u32; 3],
+    occlusion_texture: u32,
+    occlusion_strength: f32,
+    reserved: u32,
 }
 
 impl GpuMaterial {
@@ -86,7 +88,9 @@ impl GpuMaterial {
             base_color_texture: texture_slot(material.base_color_texture),
             normal_texture: texture_slot(material.normal_texture),
             roughness_metallic_texture: texture_slot(material.roughness_metallic_texture),
-            reserved: [0; 3],
+            occlusion_texture: texture_slot(material.occlusion_texture),
+            occlusion_strength: material.occlusion_strength,
+            reserved: 0,
         }
     }
 }
@@ -1358,20 +1362,22 @@ impl GpuScene {
                 }
             }
             (UploadTarget::Texture(position), Part::TextureRows { level, rows }) => {
-                let slice =
-                    self.textures.get(position).zip(self.pending_textures.get(&position)).and_then(
-                        |(gpu_texture, pending)| {
-                            let mip = pending.texture.levels.get(*level)?;
-                            let row_bytes = usize::try_from(mip.bytes_per_row()).ok()?;
-                            let start = usize::try_from(rows.start).ok()?.checked_mul(row_bytes)?;
-                            let end = usize::try_from(rows.end).ok()?.checked_mul(row_bytes)?;
-                            let data = mip.blocks.get(start..end)?;
-                            let mip_level = u32::try_from(*level).ok()?;
-                            let row_count = rows.end.saturating_sub(rows.start);
-                            Some((&gpu_texture.texture, mip_level, mip, row_count, data))
-                        },
-                    );
-                if let Some((target, mip_level, mip, row_count, data)) = slice {
+                let slice = self
+                    .textures
+                    .get(position)
+                    .zip(self.pending_textures.get(&position))
+                    .and_then(|(gpu_texture, pending)| {
+                        let mip = pending.texture.levels.get(*level)?;
+                        let bytes_per_row = mip.bytes_per_row(pending.texture.format);
+                        let row_bytes = usize::try_from(bytes_per_row).ok()?;
+                        let start = usize::try_from(rows.start).ok()?.checked_mul(row_bytes)?;
+                        let end = usize::try_from(rows.end).ok()?.checked_mul(row_bytes)?;
+                        let data = mip.blocks.get(start..end)?;
+                        let mip_level = u32::try_from(*level).ok()?;
+                        let row_count = rows.end.saturating_sub(rows.start);
+                        Some((&gpu_texture.texture, mip_level, mip, bytes_per_row, row_count, data))
+                    });
+                if let Some((target, mip_level, mip, bytes_per_row, row_count, data)) = slice {
                     gpu.queue.write_texture(
                         wgpu::TexelCopyTextureInfo {
                             texture: target,
@@ -1386,7 +1392,7 @@ impl GpuScene {
                         data,
                         wgpu::TexelCopyBufferLayout {
                             offset: 0,
-                            bytes_per_row: Some(mip.bytes_per_row()),
+                            bytes_per_row: Some(bytes_per_row),
                             rows_per_image: None,
                         },
                         mip.row_extent(row_count),
@@ -1479,7 +1485,7 @@ fn texture_shape(texture: &Texture) -> UploadShape {
             .levels
             .iter()
             .map(|level| LevelShape {
-                bytes_per_row: u64::from(level.bytes_per_row()),
+                bytes_per_row: u64::from(level.bytes_per_row(texture.format)),
                 rows: level.block_rows(),
             })
             .collect(),

@@ -17,9 +17,9 @@ struct Material {
     base_color_texture: u32,
     normal_texture: u32,
     roughness_metallic_texture: u32,
+    occlusion_texture: u32,
+    occlusion_strength: f32,
     reserved0: u32,
-    reserved1: u32,
-    reserved2: u32,
 }
 
 struct VertexIn {
@@ -100,6 +100,7 @@ fn surface_at(in: VertexOut, geometric: vec3f) -> Surface {
     let base = textureSample(textures[material.base_color_texture], material_sampler, in.uv);
     let packed = textureSample(textures[material.roughness_metallic_texture], material_sampler, in.uv);
     let encoded = textureSample(textures[material.normal_texture], material_sampler, in.uv);
+    let occlusion = textureSample(textures[material.occlusion_texture], material_sampler, in.uv).r;
     let xy = encoded.rg * 2.0 - 1.0;
     let tangent_normal = vec3f(xy * material.normal_scale, sqrt(saturate(1.0 - dot(xy, xy))));
     let tangent = safe_normalize(in.tangent.xyz - geometric * dot(geometric, in.tangent.xyz), vec3f(1.0, 0.0, 0.0));
@@ -111,6 +112,7 @@ fn surface_at(in: VertexOut, geometric: vec3f) -> Surface {
     surface.metallic = material.metallic * packed.g;
     surface.roughness = specular_antialiased_roughness(roughness, geometric);
     surface.normal = select(geometric, mapped, material.normal_texture != 0u);
+    surface.ao = mix(1.0, occlusion, material.occlusion_strength);
     return surface;
 }
 
