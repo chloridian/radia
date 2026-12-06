@@ -1,6 +1,7 @@
 mod app;
 mod benchmark;
 mod captures;
+mod culling_stress;
 mod fatal;
 mod frames;
 mod input;

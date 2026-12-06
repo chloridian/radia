@@ -10,9 +10,15 @@ use super::{
     ATTRIBUTE_STRIDE, BLOCK_SIDE, GeometryGrowthPlan, GeometryGrowthReservations, GeometryPool,
     INDEX_STRIDE, LevelShape, Material, Mesh, MeshSpan, POSITION_STRIDE, Part, PlannedWrite,
     SceneChanges, SceneError, SceneIndex, SceneObject, StagedGeometryGrowth, Texture,
-    TextureDefaults, TextureId, UploadQueue, UploadShape,
+    TextureDefaults, TextureId, UploadQueue, UploadShape, compute_bounds,
 };
 use crate::{
+    camera::Camera,
+    culling::{
+        CULL_WORKGROUP_SIZE, CullFrameInput, CullParams, DRAW_COUNTS_BYTES, FLAG_GROUND,
+        FLAG_MIRRORED, FLAG_RESIDENT, GpuCullObject, GpuMeshSpan, INDIRECT_ARGS_SIZE, IndirectList,
+        MAX_OBJECTS, VISIBILITY_BYTES, indirect_buffer_bytes, world_bounding_sphere,
+    },
     device::{ErrorScope, Gpu},
     frame::{FrameId, UploadProgress},
     memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, Reservation, Submissions},
@@ -22,6 +28,7 @@ use crate::{
 
 const UPLOAD_BYTES_PER_FRAME: u64 = 64 * MIB;
 const MIN_OBJECT_CAPACITY: usize = 256;
+const MIN_MESH_CAPACITY: usize = 64;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -87,12 +94,100 @@ struct GpuTexture {
     reservation: Reservation,
 }
 
+struct CullBuffers {
+    visible_a: wgpu::Buffer,
+    visible_b: wgpu::Buffer,
+    draw_counts: wgpu::Buffer,
+    params_p1: wgpu::Buffer,
+    params_p2: wgpu::Buffer,
+    reservation: Reservation,
+    parity: bool,
+}
+
+impl CullBuffers {
+    fn new(gpu: &Gpu, memory: &mut GpuMemory) -> Result<Self, SceneError> {
+        let params_size = size_of::<CullParams>() as u64;
+        let total_bytes = VISIBILITY_BYTES
+            .saturating_mul(2)
+            .saturating_add(DRAW_COUNTS_BYTES)
+            .saturating_add(params_size.saturating_mul(2));
+        let reservation = memory.reserve("scene culling", MemoryCategory::Scene, total_bytes)?;
+        let scope = ErrorScope::push(&gpu.device);
+        let visible_a = create_buffer(
+            &gpu.device,
+            "cull visible a",
+            VISIBILITY_BYTES,
+            wgpu::BufferUsages::STORAGE,
+        );
+        let visible_b = create_buffer(
+            &gpu.device,
+            "cull visible b",
+            VISIBILITY_BYTES,
+            wgpu::BufferUsages::STORAGE,
+        );
+        let draw_counts = create_buffer(
+            &gpu.device,
+            "cull draw counts",
+            DRAW_COUNTS_BYTES,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+        );
+        let params_p1 = create_buffer(
+            &gpu.device,
+            "cull params phase1",
+            params_size,
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let params_p2 = create_buffer(
+            &gpu.device,
+            "cull params phase2",
+            params_size,
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let scope_error = scope.pop();
+        if gpu.lost.is_lost() {
+            memory.release_unused(reservation);
+            return Err(SceneError::DeviceLost);
+        }
+        if let Some(error) = scope_error {
+            memory.release_unused(reservation);
+            return Err(SceneError::Gpu(error.to_string()));
+        }
+        Ok(Self {
+            visible_a,
+            visible_b,
+            draw_counts,
+            params_p1,
+            params_p2,
+            reservation,
+            parity: false,
+        })
+    }
+
+    fn next_visible(&self) -> &wgpu::Buffer {
+        if self.parity { &self.visible_a } else { &self.visible_b }
+    }
+
+    fn release_unused(self, memory: &mut GpuMemory) {
+        memory.release_unused(self.reservation);
+    }
+
+    fn release(self, memory: &mut GpuMemory, after: GpuSerial) {
+        memory.release_after(self.reservation, after);
+    }
+}
+
 struct ObjectBuffers {
     instances: wgpu::Buffer,
     materials: wgpu::Buffer,
+    cull_objects: wgpu::Buffer,
+    mesh_spans: wgpu::Buffer,
+    indirect_draws: wgpu::Buffer,
     instance_capacity: usize,
     material_capacity: usize,
+    mesh_capacity: usize,
     bind_group: wgpu::BindGroup,
+    cull_p1_groups: [wgpu::BindGroup; 2],
+    cull_p2_groups: [wgpu::BindGroup; 2],
     reservation: Reservation,
 }
 
@@ -154,7 +249,12 @@ struct StagedTexture {
 struct StagedObjectBuffers {
     instances: wgpu::Buffer,
     materials: wgpu::Buffer,
+    cull_objects: wgpu::Buffer,
+    mesh_spans: wgpu::Buffer,
+    indirect_draws: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    cull_p1_groups: [wgpu::BindGroup; 2],
+    cull_p2_groups: [wgpu::BindGroup; 2],
 }
 
 struct StagedResources {
@@ -166,13 +266,28 @@ struct StagedResources {
 struct StagedObjectGrowth {
     instance_capacity: usize,
     material_capacity: usize,
+    mesh_capacity: usize,
     instance_size: u64,
     material_size: u64,
+    cull_objects_size: u64,
+    mesh_spans_size: u64,
+    indirect_draws_size: u64,
+}
+
+impl StagedObjectGrowth {
+    fn total_bytes(&self) -> u64 {
+        self.instance_size
+            .saturating_add(self.material_size)
+            .saturating_add(self.cull_objects_size)
+            .saturating_add(self.mesh_spans_size)
+            .saturating_add(self.indirect_draws_size)
+    }
 }
 
 struct StagedObjectData {
     materials: Vec<Material>,
     instances: Vec<GpuInstance>,
+    cull_objects: Vec<GpuCullObject>,
     normal: Vec<Draw>,
     mirrored: Vec<Draw>,
     growth: Option<StagedObjectGrowth>,
@@ -182,12 +297,15 @@ pub(crate) struct GpuScene {
     index: SceneIndex,
     geometry: GeometryPool,
     meshes: Vec<MeshSpan>,
+    gpu_meshes: Vec<GpuMeshSpan>,
     textures: Vec<GpuTexture>,
     materials: Vec<Material>,
     instances: Vec<GpuInstance>,
+    cull_objects: Vec<GpuCullObject>,
     written_instances: usize,
     normal: Vec<Draw>,
     mirrored: Vec<Draw>,
+    cull: CullBuffers,
     buffers: ObjectBuffers,
     grown: Option<ObjectBuffers>,
     objects_dirty: bool,
@@ -208,15 +326,27 @@ impl GpuScene {
         defaults: &TextureDefaults,
     ) -> Result<Self, SceneError> {
         let geometry = GeometryPool::new(gpu, memory)?;
+        let cull = match CullBuffers::new(gpu, memory) {
+            Ok(cull) => cull,
+            Err(error) => {
+                geometry.release_unused(memory);
+                return Err(error);
+            }
+        };
         let instance_size = size_of::<GpuInstance>() as u64;
         let material_size = size_of::<GpuMaterial>() as u64;
-        let reservation = match memory.reserve(
-            "scene",
-            MemoryCategory::Scene,
-            instance_size.saturating_add(material_size),
-        ) {
+        let cull_objects_size = size_of::<GpuCullObject>() as u64;
+        let mesh_spans_size = size_of::<GpuMeshSpan>() as u64;
+        let indirect_draws_size = indirect_buffer_bytes(1).unwrap_or(INDIRECT_ARGS_SIZE);
+        let total_size = instance_size
+            .saturating_add(material_size)
+            .saturating_add(cull_objects_size)
+            .saturating_add(mesh_spans_size)
+            .saturating_add(indirect_draws_size);
+        let reservation = match memory.reserve("scene", MemoryCategory::Scene, total_size) {
             Ok(reservation) => reservation,
             Err(error) => {
+                cull.release_unused(memory);
                 geometry.release_unused(memory);
                 return Err(error.into());
             }
@@ -234,16 +364,44 @@ impl GpuScene {
             material_size,
             wgpu::BufferUsages::STORAGE,
         );
+        let cull_objects = create_buffer(
+            &gpu.device,
+            "scene cull objects",
+            cull_objects_size,
+            wgpu::BufferUsages::STORAGE,
+        );
+        let mesh_spans = create_buffer(
+            &gpu.device,
+            "scene mesh spans",
+            mesh_spans_size,
+            wgpu::BufferUsages::STORAGE,
+        );
+        let indirect_draws = create_buffer(
+            &gpu.device,
+            "scene indirect draws",
+            indirect_draws_size,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+        );
         let bind_group = create_scene_bind_group(&gpu.device, layouts, &instances, &materials);
+        let (cull_p1_groups, cull_p2_groups) = create_cull_bind_groups(
+            &gpu.device,
+            layouts,
+            &cull,
+            &cull_objects,
+            &mesh_spans,
+            &indirect_draws,
+        );
         let textures_group = defaults.bind_group(&gpu.device, &layouts.textures, &[]);
         let scope_error = scope.pop();
         if gpu.lost.is_lost() {
             memory.release_unused(reservation);
+            cull.release_unused(memory);
             geometry.release_unused(memory);
             return Err(SceneError::DeviceLost);
         }
         if let Some(error) = scope_error {
             memory.release_unused(reservation);
+            cull.release_unused(memory);
             geometry.release_unused(memory);
             return Err(SceneError::Gpu(error.to_string()));
         }
@@ -251,18 +409,27 @@ impl GpuScene {
             index: SceneIndex::default(),
             geometry,
             meshes: Vec::new(),
+            gpu_meshes: Vec::new(),
             textures: Vec::new(),
             materials: Vec::new(),
             instances: Vec::new(),
+            cull_objects: Vec::new(),
             written_instances: 0,
             normal: Vec::new(),
             mirrored: Vec::new(),
+            cull,
             buffers: ObjectBuffers {
                 instances,
                 materials,
+                cull_objects,
+                mesh_spans,
+                indirect_draws,
                 instance_capacity: 1,
                 material_capacity: 1,
+                mesh_capacity: 1,
                 bind_group,
+                cull_p1_groups,
+                cull_p2_groups,
                 reservation,
             },
             grown: None,
@@ -289,6 +456,14 @@ impl GpuScene {
     ) -> Result<(), SceneError> {
         let limits = gpu.device.limits();
         self.index.check(&changes, &limits)?;
+        let total_objects = self
+            .instances
+            .len()
+            .checked_add(changes.objects.len())
+            .ok_or(SceneError::TooManyObjects { count: usize::MAX, max: MAX_OBJECTS })?;
+        if total_objects > MAX_OBJECTS {
+            return Err(SceneError::TooManyObjects { count: total_objects, max: MAX_OBJECTS });
+        }
 
         let incoming_bytes = incoming_upload_bytes(&changes, limits.max_texture_dimension_2d)?;
         let pending = self.uploads.pending_bytes();
@@ -310,7 +485,13 @@ impl GpuScene {
         let mut next_index = self.index.clone();
         let committed = next_index.commit(&changes);
 
-        let object_data = if changes.materials.is_empty() && changes.objects.is_empty() {
+        let new_mesh_bounds: Vec<([f32; 3], f32)> =
+            changes.meshes.iter().map(|(_, mesh)| compute_bounds(&mesh.positions)).collect();
+        let total_meshes = self.meshes.len().saturating_add(changes.meshes.len());
+        let object_data = if changes.meshes.is_empty()
+            && changes.materials.is_empty()
+            && changes.objects.is_empty()
+        {
             None
         } else {
             let mut materials = self.materials.clone();
@@ -324,6 +505,8 @@ impl GpuScene {
             let base_instance = self.instances.len();
             let mut instances = self.instances.clone();
             instances.reserve(changes.objects.len());
+            let mut cull_objects = self.cull_objects.clone();
+            cull_objects.reserve(changes.objects.len());
             let mut normal = Vec::new();
             let mut mirrored = Vec::new();
             for (offset, (object, &(mesh, material))) in
@@ -332,8 +515,40 @@ impl GpuScene {
                 let instance =
                     u32::try_from(base_instance.saturating_add(offset)).unwrap_or(u32::MAX);
                 instances.push(GpuInstance::from_object(object, mesh, material));
+                let is_mirrored = object.transform.matrix3.determinant() < 0.0;
+                let (bounds_center, bounds_radius, resident) =
+                    if let Some(span) = self.meshes.get(mesh) {
+                        (span.bounds_center, span.bounds_radius, span.resident)
+                    } else if let Some(&(center, radius)) =
+                        new_mesh_bounds.get(mesh.saturating_sub(self.meshes.len()))
+                    {
+                        (center, radius, false)
+                    } else {
+                        ([0.0; 3], 0.0, false)
+                    };
+                let mut flags = 0u32;
+                if is_mirrored {
+                    flags |= FLAG_MIRRORED;
+                }
+                if object.ground {
+                    flags |= FLAG_GROUND;
+                }
+                if resident {
+                    flags |= FLAG_RESIDENT;
+                }
+                cull_objects.push(GpuCullObject {
+                    world_bounds: world_bounding_sphere(
+                        &object.transform,
+                        bounds_center,
+                        bounds_radius,
+                    ),
+                    instance_index: instance,
+                    mesh_index: u32::try_from(mesh).unwrap_or(u32::MAX),
+                    flags,
+                    _pad: 0,
+                });
                 let draw = Draw { mesh, instance, ground: object.ground };
-                if object.transform.matrix3.determinant() < 0.0 {
+                if is_mirrored {
                     mirrored.push(draw);
                 } else {
                     normal.push(draw);
@@ -342,31 +557,52 @@ impl GpuScene {
             let active = self.grown.as_ref().unwrap_or(&self.buffers);
             let growth = if instances.len() > active.instance_capacity
                 || materials.len() > active.material_capacity
+                || total_meshes > active.mesh_capacity
             {
                 let instance_capacity = grown_capacity(
                     instances.len().max(active.instance_capacity),
                     limits.max_storage_buffer_binding_size,
                     size_of::<GpuInstance>(),
-                );
+                    MIN_OBJECT_CAPACITY,
+                )
+                .min(MAX_OBJECTS);
                 let material_capacity = grown_capacity(
                     materials.len().max(active.material_capacity),
                     limits.max_storage_buffer_binding_size,
                     size_of::<GpuMaterial>(),
+                    MIN_OBJECT_CAPACITY,
+                );
+                let mesh_capacity = grown_capacity(
+                    total_meshes.max(active.mesh_capacity),
+                    limits.max_storage_buffer_binding_size,
+                    size_of::<GpuMeshSpan>(),
+                    MIN_MESH_CAPACITY,
                 );
                 let instance_size =
                     (instance_capacity as u64).saturating_mul(size_of::<GpuInstance>() as u64);
                 let material_size =
                     (material_capacity as u64).saturating_mul(size_of::<GpuMaterial>() as u64);
+                let cull_objects_size =
+                    (instance_capacity as u64).saturating_mul(size_of::<GpuCullObject>() as u64);
+                let mesh_spans_size =
+                    (mesh_capacity as u64).saturating_mul(size_of::<GpuMeshSpan>() as u64);
+                let indirect_draws_size = indirect_buffer_bytes(instance_capacity)
+                    .filter(|&bytes| bytes <= limits.max_storage_buffer_binding_size)
+                    .ok_or(SceneError::TooLarge { buffer: "indirect" })?;
                 Some(StagedObjectGrowth {
                     instance_capacity,
                     material_capacity,
+                    mesh_capacity,
                     instance_size,
                     material_size,
+                    cull_objects_size,
+                    mesh_spans_size,
+                    indirect_draws_size,
                 })
             } else {
                 None
             };
-            Some(StagedObjectData { materials, instances, normal, mirrored, growth })
+            Some(StagedObjectData { materials, instances, cull_objects, normal, mirrored, growth })
         };
 
         let growth = object_data.as_ref().and_then(|data| data.growth.as_ref());
@@ -378,14 +614,21 @@ impl GpuScene {
             limits.max_texture_dimension_2d,
         )?;
 
-        let resources =
-            match create_resources(gpu, layouts, &geometry_plan, &changes, &next_index, growth) {
-                Ok(resources) => resources,
-                Err(error) => {
-                    reservations.release_after(memory, submissions.last_submitted());
-                    return Err(error);
-                }
-            };
+        let resources = match create_resources(
+            gpu,
+            layouts,
+            &self.cull,
+            &geometry_plan,
+            &changes,
+            &next_index,
+            growth,
+        ) {
+            Ok(resources) => resources,
+            Err(error) => {
+                reservations.release_after(memory, submissions.last_submitted());
+                return Err(error);
+            }
+        };
 
         self.geometry.commit_growth(
             gpu,
@@ -399,7 +642,9 @@ impl GpuScene {
         self.index = next_index;
         let mesh_base = self.meshes.len();
         for (_, mesh) in &changes.meshes {
-            self.meshes.push(self.geometry.allocate(&mesh.positions, &mesh.indices));
+            let span = self.geometry.allocate(&mesh.positions, &mesh.indices);
+            self.gpu_meshes.push(gpu_mesh_span(&span));
+            self.meshes.push(span);
         }
         let texture_base = self.textures.len();
         let textures_added = !resources.textures.is_empty();
@@ -415,6 +660,7 @@ impl GpuScene {
         if let Some(data) = object_data {
             self.materials = data.materials;
             self.instances = data.instances;
+            self.cull_objects = data.cull_objects;
             self.normal.extend(data.normal);
             self.mirrored.extend(data.mirrored);
             self.objects_dirty = true;
@@ -423,9 +669,15 @@ impl GpuScene {
                 && let Some(old_grown) = self.grown.replace(ObjectBuffers {
                     instances: buffers.instances,
                     materials: buffers.materials,
+                    cull_objects: buffers.cull_objects,
+                    mesh_spans: buffers.mesh_spans,
+                    indirect_draws: buffers.indirect_draws,
                     instance_capacity: growth.instance_capacity,
                     material_capacity: growth.material_capacity,
+                    mesh_capacity: growth.mesh_capacity,
                     bind_group: buffers.bind_group,
+                    cull_p1_groups: buffers.cull_p1_groups,
+                    cull_p2_groups: buffers.cull_p2_groups,
                     reservation,
                 })
             {
@@ -476,7 +728,12 @@ impl GpuScene {
                 .collect();
             let instance_bytes = bytemuck::cast_slice::<_, u8>(&self.instances).len() as u64;
             let material_bytes = bytemuck::cast_slice::<_, u8>(&gpu_materials).len() as u64;
-            let total_bytes = instance_bytes.saturating_add(material_bytes);
+            let cull_bytes = bytemuck::cast_slice::<_, u8>(&self.cull_objects).len() as u64;
+            let mesh_bytes = bytemuck::cast_slice::<_, u8>(&self.gpu_meshes).len() as u64;
+            let total_bytes = instance_bytes
+                .saturating_add(material_bytes)
+                .saturating_add(cull_bytes)
+                .saturating_add(mesh_bytes);
             if total_bytes == 0 {
                 self.written_instances = 0;
                 self.objects_dirty = false;
@@ -531,6 +788,20 @@ impl GpuScene {
                         bytemuck::cast_slice(gpu_materials),
                     );
                 }
+                if !self.cull_objects.is_empty() {
+                    gpu.queue.write_buffer(
+                        &target.cull_objects,
+                        0,
+                        bytemuck::cast_slice(&self.cull_objects),
+                    );
+                }
+                if !self.gpu_meshes.is_empty() {
+                    gpu.queue.write_buffer(
+                        &target.mesh_spans,
+                        0,
+                        bytemuck::cast_slice(&self.gpu_meshes),
+                    );
+                }
             }
             for write in &plan.writes {
                 self.write_part(gpu, write);
@@ -581,6 +852,7 @@ impl GpuScene {
 
     pub(crate) fn release(self, memory: &mut GpuMemory, after: GpuSerial) {
         self.geometry.release(memory, after);
+        self.cull.release(memory, after);
         for texture in self.textures {
             memory.release_after(texture.reservation, after);
         }
@@ -590,16 +862,127 @@ impl GpuScene {
         }
     }
 
-    pub(crate) fn draw_depth(
+    pub(crate) fn object_count(&self) -> u32 {
+        u32::try_from(self.written_instances).unwrap_or(0)
+    }
+
+    pub(crate) fn prepare_cull(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        camera: &Camera,
+        aspect: f32,
+        hiz_width: u32,
+        hiz_height: u32,
+        hiz_mips: u32,
+        show_ground: bool,
+    ) {
+        let count = self.object_count();
+        if count == 0 {
+            return;
+        }
+        let list_stride = u32::try_from(self.buffers.instance_capacity).unwrap_or(1);
+        let (phase1, phase2) = CullParams::pair(&CullFrameInput {
+            camera,
+            aspect,
+            hiz_width,
+            hiz_height,
+            hiz_mips,
+            object_count: count,
+            list_stride,
+            show_ground,
+            multi_draw_count: gpu.capabilities.multi_draw_indirect_count,
+        });
+        gpu.queue.write_buffer(&self.cull.params_p1, 0, bytemuck::bytes_of(&phase1));
+        gpu.queue.write_buffer(&self.cull.params_p2, 0, bytemuck::bytes_of(&phase2));
+        encoder.clear_buffer(&self.cull.draw_counts, 0, None);
+        encoder.clear_buffer(self.cull.next_visible(), 0, None);
+    }
+
+    pub(crate) fn encode_cull_phase1(
+        &self,
+        pass: &mut wgpu::ComputePass<'_>,
+        pipeline: &wgpu::ComputePipeline,
+    ) {
+        let count = self.object_count();
+        if count == 0 {
+            return;
+        }
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &self.buffers.cull_p1_groups[usize::from(self.cull.parity)], &[]);
+        pass.dispatch_workgroups(count.div_ceil(CULL_WORKGROUP_SIZE), 1, 1);
+    }
+
+    pub(crate) fn encode_cull_phase2(
+        &self,
+        pass: &mut wgpu::ComputePass<'_>,
+        pipeline: &wgpu::ComputePipeline,
+        hiz_group: &wgpu::BindGroup,
+    ) {
+        let count = self.object_count();
+        if count == 0 {
+            return;
+        }
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &self.buffers.cull_p2_groups[usize::from(self.cull.parity)], &[]);
+        pass.set_bind_group(1, hiz_group, &[]);
+        pass.dispatch_workgroups(count.div_ceil(CULL_WORKGROUP_SIZE), 1, 1);
+    }
+
+    pub(crate) fn draw_depth_indirect(
         &self,
         pass: &mut PassEncoder<'_>,
         pipelines: DrawPipelines<'_>,
-        show_ground: bool,
+        normal_list: IndirectList,
+        mirrored_list: IndirectList,
+        multi_draw_count: bool,
     ) {
+        let count = self.object_count();
+        if count == 0 {
+            return;
+        }
         pass.set_bind_group(1, &self.buffers.bind_group);
         pass.set_vertex_buffer(0, self.geometry.positions.slice(..));
         pass.set_index_buffer(self.geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
-        self.draw_groups(pass, pipelines, show_ground);
+        self.draw_indirect_groups(
+            pass,
+            pipelines,
+            normal_list,
+            mirrored_list,
+            count,
+            multi_draw_count,
+        );
+    }
+
+    pub(crate) fn draw_opaque_indirect(
+        &self,
+        pass: &mut PassEncoder<'_>,
+        pipelines: DrawPipelines<'_>,
+        multi_draw_count: bool,
+    ) {
+        let count = self.object_count();
+        if count == 0 {
+            return;
+        }
+        pass.set_bind_group(1, &self.buffers.bind_group);
+        pass.set_bind_group(2, &self.textures_group);
+        pass.set_vertex_buffer(0, self.geometry.positions.slice(..));
+        pass.set_vertex_buffer(1, self.geometry.attributes.slice(..));
+        pass.set_index_buffer(self.geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
+        self.draw_indirect_groups(
+            pass,
+            pipelines,
+            IndirectList::OpaqueNormal,
+            IndirectList::OpaqueMirrored,
+            count,
+            multi_draw_count,
+        );
+    }
+
+    pub(crate) fn swap_visibility(&mut self) {
+        if self.object_count() > 0 {
+            self.cull.parity = !self.cull.parity;
+        }
     }
 
     pub(crate) fn draw(
@@ -614,6 +997,38 @@ impl GpuScene {
         pass.set_vertex_buffer(1, self.geometry.attributes.slice(..));
         pass.set_index_buffer(self.geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
         self.draw_groups(pass, pipelines, show_ground);
+    }
+
+    fn draw_indirect_groups(
+        &self,
+        pass: &mut PassEncoder<'_>,
+        pipelines: DrawPipelines<'_>,
+        normal_list: IndirectList,
+        mirrored_list: IndirectList,
+        count: u32,
+        multi_draw_count: bool,
+    ) {
+        let list_stride = u32::try_from(self.buffers.instance_capacity).unwrap_or(1);
+        let groups = [(pipelines.normal, normal_list), (pipelines.mirrored, mirrored_list)];
+        for (pipeline, list) in groups {
+            pass.set_pipeline(pipeline);
+            let base_offset = list.draws_offset(list_stride);
+            if multi_draw_count {
+                pass.multi_draw_indexed_indirect_count(
+                    &self.buffers.indirect_draws,
+                    base_offset,
+                    &self.cull.draw_counts,
+                    list.count_offset(),
+                    count,
+                );
+            } else {
+                for index in 0..count {
+                    let offset = base_offset
+                        .saturating_add(u64::from(index).saturating_mul(INDIRECT_ARGS_SIZE));
+                    pass.draw_indexed_indirect(&self.buffers.indirect_draws, offset);
+                }
+            }
+        }
     }
 
     fn draw_groups(
@@ -748,6 +1163,16 @@ impl GpuScene {
                 if let Some(mesh) = self.meshes.get_mut(position) {
                     mesh.resident = true;
                 }
+                if let Some(gpu_mesh) = self.gpu_meshes.get_mut(position) {
+                    gpu_mesh.resident = 1;
+                }
+                let mesh_index = u32::try_from(position).unwrap_or(u32::MAX);
+                for object in &mut self.cull_objects {
+                    if object.mesh_index == mesh_index {
+                        object.flags |= FLAG_RESIDENT;
+                    }
+                }
+                self.objects_dirty = true;
                 self.pending_meshes.remove(&position).map(|pending| pending.frame)
             }
             UploadTarget::Texture(position) => {
@@ -830,10 +1255,21 @@ fn incoming_upload_bytes(
     Ok(changes.upload_bytes())
 }
 
-fn grown_capacity(needed: usize, max_binding_bytes: u64, stride: usize) -> usize {
-    let grown = needed.checked_next_power_of_two().unwrap_or(needed).max(MIN_OBJECT_CAPACITY);
+fn grown_capacity(needed: usize, max_binding_bytes: u64, stride: usize, min_cap: usize) -> usize {
+    let grown = needed.checked_next_power_of_two().unwrap_or(needed).max(min_cap);
     let max_elements = usize::try_from(max_binding_bytes / stride as u64).unwrap_or(usize::MAX);
     grown.min(max_elements.max(needed))
+}
+
+fn gpu_mesh_span(span: &MeshSpan) -> GpuMeshSpan {
+    GpuMeshSpan {
+        first_index: span.first_index,
+        index_count: span.index_count,
+        first_vertex: i32::try_from(span.first_vertex).unwrap_or(0),
+        resident: u32::from(span.resident),
+        bounds_center: span.bounds_center,
+        bounds_radius: span.bounds_radius,
+    }
 }
 
 fn reserve_changes(
@@ -863,8 +1299,7 @@ fn reserve_changes(
         }
     }
     if let Some(growth) = growth {
-        let total = growth.instance_size.saturating_add(growth.material_size);
-        match memory.reserve("scene", MemoryCategory::Scene, total) {
+        match memory.reserve("scene", MemoryCategory::Scene, growth.total_bytes()) {
             Ok(reservation) => staged.buffers = Some(reservation),
             Err(error) => {
                 staged.release_unused(memory);
@@ -878,6 +1313,7 @@ fn reserve_changes(
 fn create_resources(
     gpu: &Gpu,
     layouts: &Layouts,
+    cull: &CullBuffers,
     geometry_plan: &GeometryGrowthPlan,
     changes: &SceneChanges,
     next_index: &SceneIndex,
@@ -923,8 +1359,43 @@ fn create_resources(
             growth.material_size,
             wgpu::BufferUsages::STORAGE,
         );
+        let cull_objects = create_buffer(
+            &gpu.device,
+            "scene cull objects",
+            growth.cull_objects_size,
+            wgpu::BufferUsages::STORAGE,
+        );
+        let mesh_spans = create_buffer(
+            &gpu.device,
+            "scene mesh spans",
+            growth.mesh_spans_size,
+            wgpu::BufferUsages::STORAGE,
+        );
+        let indirect_draws = create_buffer(
+            &gpu.device,
+            "scene indirect draws",
+            growth.indirect_draws_size,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+        );
         let bind_group = create_scene_bind_group(&gpu.device, layouts, &instances, &materials);
-        StagedObjectBuffers { instances, materials, bind_group }
+        let (cull_p1_groups, cull_p2_groups) = create_cull_bind_groups(
+            &gpu.device,
+            layouts,
+            cull,
+            &cull_objects,
+            &mesh_spans,
+            &indirect_draws,
+        );
+        StagedObjectBuffers {
+            instances,
+            materials,
+            cull_objects,
+            mesh_spans,
+            indirect_draws,
+            bind_group,
+            cull_p1_groups,
+            cull_p2_groups,
+        }
     });
     let scope_error = scope.pop();
     if gpu.lost.is_lost() {
@@ -964,6 +1435,40 @@ fn create_scene_bind_group(
             wgpu::BindGroupEntry { binding: 1, resource: materials.as_entire_binding() },
         ],
     })
+}
+
+fn create_cull_bind_groups(
+    device: &wgpu::Device,
+    layouts: &Layouts,
+    cull: &CullBuffers,
+    cull_objects: &wgpu::Buffer,
+    mesh_spans: &wgpu::Buffer,
+    indirect_draws: &wgpu::Buffer,
+) -> ([wgpu::BindGroup; 2], [wgpu::BindGroup; 2]) {
+    let make = |label, params: &wgpu::Buffer, prev: &wgpu::Buffer, next: &wgpu::Buffer| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &layouts.cull,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: cull_objects.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: mesh_spans.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: prev.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: next.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: indirect_draws.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: cull.draw_counts.as_entire_binding() },
+            ],
+        })
+    };
+    let p1 = [
+        make("cull p1 a", &cull.params_p1, &cull.visible_a, &cull.visible_b),
+        make("cull p1 b", &cull.params_p1, &cull.visible_b, &cull.visible_a),
+    ];
+    let p2 = [
+        make("cull p2 a", &cull.params_p2, &cull.visible_a, &cull.visible_b),
+        make("cull p2 b", &cull.params_p2, &cull.visible_b, &cull.visible_a),
+    ];
+    (p1, p2)
 }
 
 fn decrement_update(updates: &mut VecDeque<(FrameId, usize)>, frame: FrameId) {

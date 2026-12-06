@@ -12,6 +12,7 @@ use tracing::{trace, warn};
 
 pub(super) const MAX_FILE_REQUESTS: usize = 8;
 const TEST_MAP_NAME: &str = "test";
+const CULLING_STRESS_MAP_NAME: &str = "culling_stress";
 const MAP_SUFFIX: &str = ".map";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -37,6 +38,7 @@ pub enum MapTarget {
 impl MapTarget {
     pub fn from_arg(value: &str) -> Self {
         if value != TEST_MAP_NAME
+            && value != CULLING_STRESS_MAP_NAME
             && (value.ends_with(MAP_SUFFIX) || value.contains(['/', '\\', ':']))
         {
             Self::Path(PathBuf::from(value))
@@ -49,6 +51,7 @@ impl MapTarget {
 #[derive(Debug)]
 pub enum OpenedMap {
     Test,
+    CullingStress,
     File(MapFile),
 }
 
@@ -200,6 +203,7 @@ fn run_worker(
 fn open_target(library: &Path, target: &MapTarget) -> Result<OpenedMap, OpenError> {
     match target {
         MapTarget::Name(name) if name == TEST_MAP_NAME => Ok(OpenedMap::Test),
+        MapTarget::Name(name) if name == CULLING_STRESS_MAP_NAME => Ok(OpenedMap::CullingStress),
         MapTarget::Name(name) => {
             let library = match Library::open(library) {
                 Ok(library) => library,

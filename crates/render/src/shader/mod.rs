@@ -15,22 +15,34 @@ use thiserror::Error;
 use crate::device::ErrorScope;
 
 #[cfg(debug_assertions)]
-const FILES: [&str; 6] =
-    ["common.wgsl", "brdf.wgsl", "opaque.wgsl", "fullscreen.wgsl", "tone_map.wgsl", "copy.wgsl"];
+const FILES: [&str; 8] = [
+    "common.wgsl",
+    "brdf.wgsl",
+    "opaque.wgsl",
+    "fullscreen.wgsl",
+    "tone_map.wgsl",
+    "copy.wgsl",
+    "cull.wgsl",
+    "hiz.wgsl",
+];
 #[cfg(not(debug_assertions))]
-const BUILT_IN: [(&str, &str); 6] = [
+const BUILT_IN: [(&str, &str); 8] = [
     ("common.wgsl", include_str!("../../shaders/common.wgsl")),
     ("brdf.wgsl", include_str!("../../shaders/brdf.wgsl")),
     ("opaque.wgsl", include_str!("../../shaders/opaque.wgsl")),
     ("fullscreen.wgsl", include_str!("../../shaders/fullscreen.wgsl")),
     ("tone_map.wgsl", include_str!("../../shaders/tone_map.wgsl")),
     ("copy.wgsl", include_str!("../../shaders/copy.wgsl")),
+    ("cull.wgsl", include_str!("../../shaders/cull.wgsl")),
+    ("hiz.wgsl", include_str!("../../shaders/hiz.wgsl")),
 ];
 pub(crate) const OPAQUE: Program =
     Program { name: "opaque", files: &["opaque.wgsl", "common.wgsl", "brdf.wgsl"] };
 pub(crate) const TONE_MAP: Program =
     Program { name: "tone map", files: &["common.wgsl", "fullscreen.wgsl", "tone_map.wgsl"] };
 pub(crate) const COPY: Program = Program { name: "copy", files: &["fullscreen.wgsl", "copy.wgsl"] };
+pub(crate) const CULL: Program = Program { name: "cull", files: &["cull.wgsl"] };
+pub(crate) const HIZ: Program = Program { name: "hiz", files: &["hiz.wgsl"] };
 const MAX_ERROR_BYTES: usize = 256;
 const ELLIPSIS: &str = "...";
 

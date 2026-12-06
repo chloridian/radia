@@ -115,7 +115,13 @@ struct FileScene {
 
 enum ActiveScene {
     None,
-    Test { open: OpenId, changes: SceneChanges, views: Vec<View>, state: TestSceneState },
+    Test {
+        open: OpenId,
+        name: &'static str,
+        changes: SceneChanges,
+        views: Vec<View>,
+        state: TestSceneState,
+    },
     File(Box<FileScene>),
 }
 
@@ -225,11 +231,21 @@ impl Loader {
         Some(classify_file_result(&mut self.latest_open, result))
     }
 
-    pub fn open_test(&mut self, changes: SceneChanges, mut views: Vec<View>) -> OpenId {
+    pub fn open_test(&mut self, changes: SceneChanges, views: Vec<View>) -> OpenId {
+        self.open_procedural("test", changes, views)
+    }
+
+    pub fn open_procedural(
+        &mut self,
+        name: &'static str,
+        changes: SceneChanges,
+        mut views: Vec<View>,
+    ) -> OpenId {
         self.cancel_active();
         let open = self.next_open_id();
         views.truncate(MAX_VIEWS);
-        self.active = ActiveScene::Test { open, changes, views, state: TestSceneState::Pending };
+        self.active =
+            ActiveScene::Test { open, name, changes, views, state: TestSceneState::Pending };
         open
     }
 
@@ -267,9 +283,9 @@ impl Loader {
         let cpu_budget_bytes = self.budget.total();
         match &self.active {
             ActiveScene::None => None,
-            ActiveScene::Test { open, .. } => Some(MapStatus {
+            ActiveScene::Test { open, name, .. } => Some(MapStatus {
                 open: *open,
-                name: "test".to_owned(),
+                name: (*name).to_owned(),
                 path: None,
                 scene: None,
                 phase,

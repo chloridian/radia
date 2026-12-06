@@ -55,8 +55,11 @@ fn open_cases_return_expected_results() {
     let files = MapFiles::start(library, None, Arc::new(|| {})).expect("starting map-files failed");
 
     type Check = fn(&Result<OpenedMap, OpenError>) -> bool;
-    let cases: [(MapTarget, Check); 5] = [
+    let cases: [(MapTarget, Check); 6] = [
         (MapTarget::Name("test".to_owned()), |result| matches!(result, Ok(OpenedMap::Test))),
+        (MapTarget::Name("culling_stress".to_owned()), |result| {
+            matches!(result, Ok(OpenedMap::CullingStress))
+        }),
         (
             MapTarget::Name("sponza".to_owned()),
             |result| matches!(result, Ok(OpenedMap::File(file)) if file.name == "sponza"),
@@ -173,6 +176,7 @@ fn full_request_queue_returns_busy() {
 fn map_target_from_arg_classifies_names_and_paths() {
     let cases = [
         ("test", MapTarget::Name("test".to_owned())),
+        ("culling_stress", MapTarget::Name("culling_stress".to_owned())),
         ("sponza", MapTarget::Name("sponza".to_owned())),
         ("sponza.map", MapTarget::Path(PathBuf::from("sponza.map"))),
         ("maps/sponza", MapTarget::Path(PathBuf::from("maps/sponza"))),

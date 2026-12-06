@@ -10,6 +10,7 @@ use crate::{
 pub(crate) const SCENE_COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const BRIGHTNESS: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const HIZ: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const DISPLAY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub(crate) const WINDOW_FORMATS: [wgpu::TextureFormat; 2] =
     [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm];
@@ -21,6 +22,10 @@ pub(crate) struct Layouts {
     pub(crate) textures: wgpu::BindGroupLayout,
     pub(crate) tone_map: wgpu::BindGroupLayout,
     pub(crate) copy: wgpu::BindGroupLayout,
+    pub(crate) cull: wgpu::BindGroupLayout,
+    pub(crate) cull_hiz: wgpu::BindGroupLayout,
+    pub(crate) hiz_copy: wgpu::BindGroupLayout,
+    pub(crate) hiz_downsample: wgpu::BindGroupLayout,
 }
 
 impl Layouts {
@@ -61,6 +66,46 @@ impl Layouts {
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         };
+        let compute_uniform = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let compute_storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let compute_texture = |binding, sample_type| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let compute_storage_texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: HIZ,
+                view_dimension: wgpu::TextureViewDimension::D2,
+            },
+            count: None,
+        };
         let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some(label),
@@ -73,6 +118,33 @@ impl Layouts {
             textures: layout("textures", &[texture(true, NonZeroU32::new(TEXTURE_SLOTS)), sampler]),
             tone_map: layout("tone map", &[texture(false, None)]),
             copy: layout("copy", &[texture(true, None), sampler]),
+            cull: layout(
+                "cull",
+                &[
+                    compute_uniform,
+                    compute_storage(1, true),
+                    compute_storage(2, true),
+                    compute_storage(3, true),
+                    compute_storage(4, false),
+                    compute_storage(5, false),
+                    compute_storage(6, false),
+                ],
+            ),
+            cull_hiz: layout(
+                "cull hiz",
+                &[compute_texture(0, wgpu::TextureSampleType::Float { filterable: false })],
+            ),
+            hiz_copy: layout(
+                "hiz copy",
+                &[compute_texture(0, wgpu::TextureSampleType::Depth), compute_storage_texture(1)],
+            ),
+            hiz_downsample: layout(
+                "hiz downsample",
+                &[
+                    compute_storage_texture(1),
+                    compute_texture(2, wgpu::TextureSampleType::Float { filterable: false }),
+                ],
+            ),
         }
     }
 }
@@ -107,6 +179,10 @@ pub(crate) struct Pipelines {
     pub(crate) wireframe: Option<Pipeline>,
     pub(crate) tone_map: Pipeline,
     pub(crate) copy: [Pipeline; 2],
+    pub(crate) cull_phase1: wgpu::ComputePipeline,
+    pub(crate) cull_phase2: wgpu::ComputePipeline,
+    pub(crate) hiz_copy: wgpu::ComputePipeline,
+    pub(crate) hiz_downsample: wgpu::ComputePipeline,
 }
 
 impl Pipelines {
@@ -119,6 +195,10 @@ impl Pipelines {
 
     pub(crate) fn names(&self) -> Vec<&'static str> {
         let mut names = vec![
+            "cull_phase1",
+            "cull_phase2",
+            "hiz_copy",
+            "hiz_downsample",
             "depth_prepass",
             "depth_prepass_mirrored",
             "lit",
@@ -146,6 +226,8 @@ pub(crate) fn build(
     let opaque = compile(device, sources, &shader::OPAQUE)?;
     let tone_map = compile(device, sources, &shader::TONE_MAP)?;
     let copy = compile(device, sources, &shader::COPY)?;
+    let cull = compile(device, sources, &shader::CULL)?;
+    let hiz = compile(device, sources, &shader::HIZ)?;
     let scope = ErrorScope::push(device);
     let depth_layout =
         pipeline_layout(device, "depth", &[Some(&layouts.frame), Some(&layouts.scene)]);
@@ -157,6 +239,12 @@ pub(crate) fn build(
     let tone_map_layout =
         pipeline_layout(device, "tone map", &[Some(&layouts.frame), Some(&layouts.tone_map)]);
     let copy_layout = pipeline_layout(device, "copy", &[Some(&layouts.copy)]);
+    let cull_p1_layout = pipeline_layout(device, "cull phase1", &[Some(&layouts.cull)]);
+    let cull_p2_layout =
+        pipeline_layout(device, "cull phase2", &[Some(&layouts.cull), Some(&layouts.cull_hiz)]);
+    let hiz_copy_layout = pipeline_layout(device, "hiz copy", &[Some(&layouts.hiz_copy)]);
+    let hiz_downsample_layout =
+        pipeline_layout(device, "hiz downsample", &[Some(&layouts.hiz_downsample)]);
     let depth = |label, front_face| {
         Pipeline::new(
             device,
@@ -281,6 +369,16 @@ pub(crate) fn build(
             },
         )
     };
+    let compute = |label, layout, module, entry| {
+        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            module,
+            entry_point: Some(entry),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache,
+        })
+    };
     let fill = wgpu::PolygonMode::Fill;
     let pipelines = Pipelines {
         depth: FacePipelines {
@@ -313,6 +411,10 @@ pub(crate) fn build(
         tone_map: fullscreen("tone map", &tone_map_layout, &tone_map, "fs_tone_map", DISPLAY),
         copy: WINDOW_FORMATS
             .map(|format| fullscreen("copy", &copy_layout, &copy, "fs_copy", format)),
+        cull_phase1: compute("cull phase1", &cull_p1_layout, &cull, "cs_cull_phase1"),
+        cull_phase2: compute("cull phase2", &cull_p2_layout, &cull, "cs_cull_phase2"),
+        hiz_copy: compute("hiz copy", &hiz_copy_layout, &hiz, "cs_copy_depth"),
+        hiz_downsample: compute("hiz downsample", &hiz_downsample_layout, &hiz, "cs_downsample"),
     };
     if let Some(error) = scope.pop() {
         return Err(ShaderError::pipeline("pipelines", &error.to_string()));

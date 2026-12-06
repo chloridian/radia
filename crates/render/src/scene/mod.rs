@@ -10,7 +10,7 @@ mod uploads;
 use bytemuck::{Pod, Zeroable};
 use geometry::{
     ATTRIBUTE_STRIDE, GeometryGrowthPlan, GeometryGrowthReservations, GeometryPool, INDEX_STRIDE,
-    MeshSpan, POSITION_STRIDE, StagedGeometryGrowth,
+    MeshSpan, POSITION_STRIDE, StagedGeometryGrowth, compute_bounds,
 };
 use glam::{Affine3A, Vec3};
 pub(crate) use gpu::{GpuInstance, GpuMaterial, GpuScene};
@@ -115,6 +115,8 @@ pub enum SceneUpdate {
 pub enum SceneError {
     #[error("the scene has {count} textures, but at most {max} fit")]
     TooManyTextures { count: usize, max: usize },
+    #[error("the scene has {count} objects, but at most {max} fit")]
+    TooManyObjects { count: usize, max: usize },
     #[error("mesh {mesh} is already in the scene or appears twice")]
     DuplicateMesh { mesh: u32 },
     #[error("texture {texture} is already in the scene or appears twice")]

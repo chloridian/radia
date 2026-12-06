@@ -15,7 +15,8 @@ const ERROR_LOG_INTERVAL_MS: u64 = 1_000;
 const BACKENDS: wgpu::Backends = wgpu::Backends::VULKAN.union(wgpu::Backends::METAL);
 const REQUIRED_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
     .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING)
-    .union(wgpu::Features::TEXTURE_COMPRESSION_BC);
+    .union(wgpu::Features::TEXTURE_COMPRESSION_BC)
+    .union(wgpu::Features::INDIRECT_FIRST_INSTANCE);
 pub(crate) const TEXTURE_SLOTS: u32 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -45,6 +46,7 @@ pub struct AdapterSummary {
 pub struct Capabilities {
     pub wireframe: bool,
     pub timestamps: bool,
+    pub multi_draw_indirect_count: bool,
 }
 
 impl Capabilities {
@@ -52,6 +54,7 @@ impl Capabilities {
         let mut features = REQUIRED_FEATURES;
         features.set(wgpu::Features::POLYGON_MODE_LINE, self.wireframe);
         features.set(wgpu::Features::TIMESTAMP_QUERY, self.timestamps);
+        features.set(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT, self.multi_draw_indirect_count);
         features
     }
 }
@@ -182,6 +185,8 @@ impl Gpu {
         let capabilities = Capabilities {
             wireframe: supported.contains(wgpu::Features::POLYGON_MODE_LINE),
             timestamps: supported.contains(wgpu::Features::TIMESTAMP_QUERY),
+            multi_draw_indirect_count: supported
+                .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT),
         };
         let pipeline_cache = supported.contains(wgpu::Features::PIPELINE_CACHE);
         let mut required_features = capabilities.features();

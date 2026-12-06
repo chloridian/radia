@@ -22,15 +22,19 @@ use crate::{
     budget,
     camera::Camera,
     capture::{CaptureError, CaptureRequest, CaptureResult, CaptureSlot},
+    culling::{HIZ_WORKGROUP_SIZE, IndirectList, hiz_mip_count, hiz_mip_size},
     device::Gpu,
     frame::{FrameId, SurfaceSize, UploadProgress},
     graph::{
-        ColorLoad, ColorTarget, DepthLoad, DepthTarget, Graph, GraphError, GraphLimits, PoolError,
-        PooledTextureId, PooledView, RenderPassDesc, TextureDesc, TexturePool,
+        ColorLoad, ColorTarget, ComputePassDesc, DepthLoad, DepthTarget, Graph, GraphError,
+        GraphLimits, PoolError, PooledTextureId, PooledView, RenderPassDesc, TextureDesc,
+        TexturePool,
     },
     memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, Submissions},
     pipeline_cache::PipelineCache,
-    pipelines::{self, BRIGHTNESS, DEPTH, DISPLAY, DrawPipelines, Layouts, Pipelines, SCENE_COLOR},
+    pipelines::{
+        self, BRIGHTNESS, DEPTH, DISPLAY, DrawPipelines, HIZ, Layouts, Pipelines, SCENE_COLOR,
+    },
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
     settings::{DebugView, RENDER_SIDE, RenderSettings, RenderSize},
@@ -84,6 +88,14 @@ struct GraphKey {
     wireframe: bool,
 }
 
+#[derive(Clone)]
+struct HiZBuildGroups {
+    copy: wgpu::BindGroup,
+    downsample: Vec<(wgpu::BindGroup, u32, u32)>,
+    width: u32,
+    height: u32,
+}
+
 #[derive(Clone, Copy)]
 struct VramSample {
     read_at: Instant,
@@ -102,6 +114,8 @@ pub(crate) struct Renderer {
     pool: TexturePool,
     tone_map_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     copy_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    hiz_build_groups: HashMap<(PooledTextureId, PooledTextureId), HiZBuildGroups>,
+    hiz_read_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     memory: GpuMemory,
     submissions: Submissions,
     scene: Option<GpuScene>,
@@ -185,6 +199,8 @@ impl Renderer {
             pool: TexturePool::default(),
             tone_map_groups: HashMap::new(),
             copy_groups: HashMap::new(),
+            hiz_build_groups: HashMap::new(),
+            hiz_read_groups: HashMap::new(),
             memory,
             submissions: Submissions::default(),
             scene: None,
@@ -472,6 +488,8 @@ impl Renderer {
 
         let tone_map_group = OnceCell::new();
         let copy_group = OnceCell::new();
+        let hiz_build_group: OnceCell<HiZBuildGroups> = OnceCell::new();
+        let hiz_read_group = OnceCell::new();
         let limits = GraphLimits {
             max_dimension: gpu.device.limits().max_texture_dimension_2d,
             max_array_layers: gpu.device.limits().max_texture_array_layers,
@@ -486,10 +504,18 @@ impl Renderer {
             layers: 1,
         };
         let (width, height) = (size.width.get(), size.height.get());
+        let hiz_mips = hiz_mip_count(width, height);
         let scene_format =
             if debug_view == DebugView::Brightness { BRIGHTNESS } else { SCENE_COLOR };
         let scene_color = graph.texture("scene color", desc(scene_format, width, height));
         let depth = graph.texture("depth", desc(DEPTH, width, height));
+        let prepass = debug_view != DebugView::Wireframe;
+        let hiz = prepass.then(|| {
+            graph.texture(
+                "hiz",
+                TextureDesc { width, height, format: HIZ, samples: 1, mips: hiz_mips, layers: 1 },
+            )
+        });
         let display = graph.texture("display", desc(DISPLAY, width, height));
         let output = graph.output(
             "window",
@@ -506,17 +532,31 @@ impl Renderer {
             (DebugView::Wireframe, Some(wireframe)) => DrawPipelines::uniform(wireframe),
             _ => pipelines.lit.as_draw(),
         };
-        let prepass = debug_view != DebugView::Wireframe;
         let depth_pipelines = pipelines.depth.as_draw();
+        let multi_draw_count = gpu.capabilities.multi_draw_indirect_count;
         let opaque_depth_load = if prepass { DepthLoad::Load } else { DepthLoad::Clear(0.0) };
         let tone_map_cell = &tone_map_group;
         let copy_cell = &copy_group;
+        let hiz_build_cell = &hiz_build_group;
+        let hiz_read_cell = &hiz_read_group;
         let viewport = letterbox(size, window);
         graph.group(VIEWER_LOOP, |graph| {
-            if prepass {
+            if let Some(hiz) = hiz {
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("CullPhase1", shadows_and_depth),
+                        reads: &[],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        if let Some(scene) = scene {
+                            scene.encode_cull_phase1(pass, &pipelines.cull_phase1);
+                        }
+                    },
+                );
                 graph.render(
                     RenderPassDesc {
-                        marker: profiler::marker!("DepthPrepass", shadows_and_depth),
+                        marker: profiler::marker!("DepthPrepass1", shadows_and_depth),
                         color: &[],
                         depth: Some(DepthTarget {
                             texture: depth,
@@ -528,7 +568,81 @@ impl Renderer {
                     move |pass, _| {
                         if let Some(scene) = scene {
                             pass.set_bind_group(0, frame_group);
-                            scene.draw_depth(pass, depth_pipelines, settings.show_ground);
+                            scene.draw_depth_indirect(
+                                pass,
+                                depth_pipelines,
+                                IndirectList::P1Normal,
+                                IndirectList::P1Mirrored,
+                                multi_draw_count,
+                            );
+                        }
+                    },
+                );
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("BuildHiZ", shadows_and_depth),
+                        reads: &[depth],
+                        writes: &[hiz],
+                    },
+                    move |pass, _| {
+                        let Some(groups) = hiz_build_cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.hiz_copy);
+                        pass.set_bind_group(0, &groups.copy, &[]);
+                        pass.dispatch_workgroups(
+                            groups.width.div_ceil(HIZ_WORKGROUP_SIZE),
+                            groups.height.div_ceil(HIZ_WORKGROUP_SIZE),
+                            1,
+                        );
+                        if !groups.downsample.is_empty() {
+                            pass.set_pipeline(&pipelines.hiz_downsample);
+                            for (group, mip_width, mip_height) in &groups.downsample {
+                                pass.set_bind_group(0, group, &[]);
+                                pass.dispatch_workgroups(
+                                    mip_width.div_ceil(HIZ_WORKGROUP_SIZE),
+                                    mip_height.div_ceil(HIZ_WORKGROUP_SIZE),
+                                    1,
+                                );
+                            }
+                        }
+                    },
+                );
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("CullPhase2", shadows_and_depth),
+                        reads: &[hiz],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        if let Some(scene) = scene
+                            && let Some(hiz_group) = hiz_read_cell.get()
+                        {
+                            scene.encode_cull_phase2(pass, &pipelines.cull_phase2, hiz_group);
+                        }
+                    },
+                );
+                graph.render(
+                    RenderPassDesc {
+                        marker: profiler::marker!("DepthPrepass2", shadows_and_depth),
+                        color: &[],
+                        depth: Some(DepthTarget {
+                            texture: depth,
+                            load: DepthLoad::Load,
+                            layer: 0,
+                        }),
+                        reads: &[],
+                    },
+                    move |pass, _| {
+                        if let Some(scene) = scene {
+                            pass.set_bind_group(0, frame_group);
+                            scene.draw_depth_indirect(
+                                pass,
+                                depth_pipelines,
+                                IndirectList::P2Normal,
+                                IndirectList::P2Mirrored,
+                                multi_draw_count,
+                            );
                         }
                     },
                 );
@@ -546,7 +660,11 @@ impl Renderer {
                 move |pass, _| {
                     if let Some(scene) = scene {
                         pass.set_bind_group(0, frame_group);
-                        scene.draw(pass, scene_pipelines, settings.show_ground);
+                        if prepass {
+                            scene.draw_opaque_indirect(pass, scene_pipelines, multi_draw_count);
+                        } else {
+                            scene.draw(pass, scene_pipelines, settings.show_ground);
+                        }
                     }
                 },
             );
@@ -597,8 +715,45 @@ impl Renderer {
         for id in self.pool.drain_freed() {
             self.tone_map_groups.remove(&id);
             self.copy_groups.remove(&id);
+            self.hiz_build_groups.retain(|&(depth_id, hiz_id), _| depth_id != id && hiz_id != id);
+            self.hiz_read_groups.remove(&id);
         }
         let views = acquired?;
+        if let Some(hiz) = hiz
+            && let Some(depth_pooled) = plan.slot(depth).and_then(|slot| views.get(slot))
+            && let Some(hiz_pooled) = plan.slot(hiz).and_then(|slot| views.get(slot))
+        {
+            let build_groups = cached_hiz_build_groups(
+                &mut self.hiz_build_groups,
+                &gpu.device,
+                &self.layouts,
+                depth_pooled,
+                hiz_pooled,
+                width,
+                height,
+                hiz_mips,
+            );
+            hiz_build_group.get_or_init(|| build_groups);
+            let read_group = cached_hiz_read_group(
+                &mut self.hiz_read_groups,
+                &gpu.device,
+                &self.layouts.cull_hiz,
+                hiz_pooled,
+            );
+            hiz_read_group.get_or_init(|| read_group);
+        }
+        if prepass && let Some(scene) = self.scene.as_ref() {
+            scene.prepare_cull(
+                gpu,
+                encoder,
+                target.camera,
+                aspect,
+                width,
+                height,
+                hiz_mips,
+                settings.show_ground,
+            );
+        }
         if let Some(pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot)) {
             let group = cached_tone_map_group(
                 &mut self.tone_map_groups,
@@ -665,6 +820,9 @@ impl Renderer {
             None => None,
         };
         graph.record(&plan, &gpu.device, encoder, &views, output_view, queries, capture_copy);
+        if prepass && let Some(scene) = self.scene.as_mut() {
+            scene.swap_visibility();
+        }
         Ok(capture_result)
     }
 
@@ -716,6 +874,96 @@ impl Renderer {
             }
         }
     }
+}
+
+fn cached_hiz_build_groups(
+    groups: &mut HashMap<(PooledTextureId, PooledTextureId), HiZBuildGroups>,
+    device: &wgpu::Device,
+    layouts: &Layouts,
+    depth: &PooledView,
+    hiz: &PooledView,
+    width: u32,
+    height: u32,
+    mips: u32,
+) -> HiZBuildGroups {
+    groups
+        .entry((depth.id, hiz.id))
+        .or_insert_with(|| {
+            let mip_views: Vec<wgpu::TextureView> = (0..mips)
+                .map(|level| {
+                    hiz.texture.create_view(&wgpu::TextureViewDescriptor {
+                        label: Some("hiz mip"),
+                        format: Some(HIZ),
+                        dimension: Some(wgpu::TextureViewDimension::D2),
+                        base_mip_level: level,
+                        mip_level_count: Some(1),
+                        base_array_layer: 0,
+                        array_layer_count: Some(1),
+                        ..wgpu::TextureViewDescriptor::default()
+                    })
+                })
+                .collect();
+            let copy = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("hiz copy"),
+                layout: &layouts.hiz_copy,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&depth.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&mip_views[0]),
+                    },
+                ],
+            });
+            let mut downsample = Vec::with_capacity(mips.saturating_sub(1) as usize);
+            for level in 1..mips {
+                let (mip_width, mip_height) = hiz_mip_size(width, height, level);
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("hiz downsample"),
+                    layout: &layouts.hiz_downsample,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(
+                                &mip_views[level as usize],
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(
+                                &mip_views[(level - 1) as usize],
+                            ),
+                        },
+                    ],
+                });
+                downsample.push((group, mip_width, mip_height));
+            }
+            HiZBuildGroups { copy, downsample, width, height }
+        })
+        .clone()
+}
+
+fn cached_hiz_read_group(
+    groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    hiz: &PooledView,
+) -> wgpu::BindGroup {
+    groups
+        .entry(hiz.id)
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cull hiz"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&hiz.view),
+                }],
+            })
+        })
+        .clone()
 }
 
 fn cached_tone_map_group(

@@ -19,9 +19,7 @@ pub(crate) struct MeshSpan {
     pub(crate) vertex_count: u32,
     pub(crate) first_index: u32,
     pub(crate) index_count: u32,
-    #[expect(dead_code)]
     pub(crate) bounds_center: [f32; 3],
-    #[expect(dead_code)]
     pub(crate) bounds_radius: f32,
     pub(crate) resident: bool,
 }

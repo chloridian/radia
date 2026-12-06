@@ -1,6 +1,7 @@
 mod budget;
 mod camera;
 mod capture;
+mod culling;
 mod device;
 mod frame;
 mod graph;
@@ -26,6 +27,7 @@ pub use capture::{
     CaptureData, CaptureError, CaptureFormat, CaptureId, CaptureRequest, CaptureResult,
     CaptureTarget, MAX_READBACK_BYTES, padded_bytes_per_row, readback_size, strip_row_padding,
 };
+pub use culling::MAX_OBJECTS;
 pub use device::{AdapterSummary, Capabilities, DeviceGeneration, create_instance};
 pub use frame::{
     Begin, Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output, Ready,

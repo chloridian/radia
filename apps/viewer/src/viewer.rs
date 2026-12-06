@@ -38,6 +38,7 @@ use crate::{
     Launch,
     benchmark::{Benchmark, FrameAction, ReportContext, SavedState, StartError},
     captures::Captures,
+    culling_stress,
     frames::FrameClock,
     input::{Command, Input},
     loading::{
@@ -1052,6 +1053,24 @@ impl Viewer {
                 );
                 self.world = test_scene.world;
                 self.loader.open_test(scene_changes, test_scene::views())
+            }
+            OpenedMap::CullingStress => {
+                let stress = match culling_stress::build() {
+                    Ok(built) => built,
+                    Err(error) => {
+                        error!(%error, "failed to build the culling stress scene");
+                        return None;
+                    }
+                };
+                apply_map_settings(&mut self.settings, None);
+                let scene_changes =
+                    scene::scene_changes(&stress.world, stress.assets, Some(stress.ground));
+                self.world = stress.world;
+                self.loader.open_procedural(
+                    "culling_stress",
+                    scene_changes,
+                    culling_stress::views(),
+                )
             }
         };
         self.navigation = initial_view(&self.loader.views(), &mut self.settings);

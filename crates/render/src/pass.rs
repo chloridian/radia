@@ -70,6 +70,38 @@ impl<'e> PassEncoder<'e> {
         self.pass.draw_indexed(indices, base_vertex, instances);
     }
 
+    pub fn draw_indexed_indirect(&mut self, indirect_buffer: &wgpu::Buffer, indirect_offset: u64) {
+        self.count_indirect();
+        self.pass.draw_indexed_indirect(indirect_buffer, indirect_offset);
+    }
+
+    pub fn multi_draw_indexed_indirect_count(
+        &mut self,
+        indirect_buffer: &wgpu::Buffer,
+        indirect_offset: u64,
+        count_buffer: &wgpu::Buffer,
+        count_offset: u64,
+        max_count: u32,
+    ) {
+        self.count_indirect();
+        self.pass.multi_draw_indexed_indirect_count(
+            indirect_buffer,
+            indirect_offset,
+            count_buffer,
+            count_offset,
+            max_count,
+        );
+    }
+
+    fn count_indirect(&mut self) {
+        let stats = &mut self.stats;
+        stats.draw_calls = stats.draw_calls.saturating_add(1);
+        if self.state_changed {
+            stats.batches = stats.batches.saturating_add(1);
+            self.state_changed = false;
+        }
+    }
+
     fn count(&mut self, vertices: usize, instances: usize) {
         let vertices = vertices as u64;
         let instances = instances as u64;
