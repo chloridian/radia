@@ -1,3 +1,4 @@
+mod atmosphere;
 mod budget;
 mod camera;
 mod capture;

@@ -1,6 +1,7 @@
 use std::num::{NonZeroU32, NonZeroU64};
 
 use crate::{
+    atmosphere::ATMOSPHERE_LUT_FORMAT,
     device::{ErrorScope, TEXTURE_SLOTS},
     pass::Pipeline,
     scene::VertexAttributes,
@@ -35,6 +36,11 @@ pub(crate) struct Layouts {
     pub(crate) cull_hiz: wgpu::BindGroupLayout,
     pub(crate) hiz_copy: wgpu::BindGroupLayout,
     pub(crate) hiz_downsample: wgpu::BindGroupLayout,
+    pub(crate) sky_transmittance: wgpu::BindGroupLayout,
+    pub(crate) sky_multiscatter: wgpu::BindGroupLayout,
+    pub(crate) sky_view: wgpu::BindGroupLayout,
+    pub(crate) sky_aerial: wgpu::BindGroupLayout,
+    pub(crate) sky_pass: wgpu::BindGroupLayout,
 }
 
 impl Layouts {
@@ -139,6 +145,38 @@ impl Layouts {
                 format,
                 view_dimension: wgpu::TextureViewDimension::D2,
             },
+            count: None,
+        };
+        let compute_storage_texture_3d = |binding, format| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format,
+                view_dimension: wgpu::TextureViewDimension::D3,
+            },
+            count: None,
+        };
+        let compute_filtering_sampler = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        let fragment_filterable_texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let fragment_filtering_sampler = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         };
         let fragment_uniform = wgpu::BindGroupLayoutEntry {
@@ -265,6 +303,47 @@ impl Layouts {
                     compute_texture(2, wgpu::TextureSampleType::Float { filterable: false }),
                 ],
             ),
+            sky_transmittance: layout(
+                "sky transmittance",
+                &[compute_storage_texture(0, ATMOSPHERE_LUT_FORMAT)],
+            ),
+            sky_multiscatter: layout(
+                "sky multiscatter",
+                &[
+                    compute_texture(0, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_filtering_sampler(1),
+                    compute_storage_texture(2, ATMOSPHERE_LUT_FORMAT),
+                ],
+            ),
+            sky_view: layout(
+                "sky view",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_texture(2, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_filtering_sampler(3),
+                    compute_storage_texture(4, ATMOSPHERE_LUT_FORMAT),
+                ],
+            ),
+            sky_aerial: layout(
+                "sky aerial",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_texture(2, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_filtering_sampler(3),
+                    compute_storage_texture_3d(4, ATMOSPHERE_LUT_FORMAT),
+                ],
+            ),
+            sky_pass: layout(
+                "sky pass",
+                &[
+                    fragment_uniform,
+                    fragment_filterable_texture(1),
+                    fragment_filterable_texture(2),
+                    fragment_filtering_sampler(3),
+                ],
+            ),
         }
     }
 }
@@ -308,6 +387,11 @@ pub(crate) struct Pipelines {
     pub(crate) shadow_taa: wgpu::ComputePipeline,
     pub(crate) hiz_copy: wgpu::ComputePipeline,
     pub(crate) hiz_downsample: wgpu::ComputePipeline,
+    pub(crate) sky_transmittance: wgpu::ComputePipeline,
+    pub(crate) sky_multiscatter: wgpu::ComputePipeline,
+    pub(crate) sky_view: wgpu::ComputePipeline,
+    pub(crate) sky_aerial: wgpu::ComputePipeline,
+    pub(crate) sky_pass: Pipeline,
 }
 
 impl Pipelines {
@@ -328,6 +412,10 @@ impl Pipelines {
             "shadow_taa",
             "hiz_copy",
             "hiz_downsample",
+            "sky_transmittance",
+            "sky_multiscatter",
+            "sky_view",
+            "sky_aerial",
             "depth_prepass",
             "depth_prepass_mirrored",
             "shadow_depth",
@@ -336,6 +424,7 @@ impl Pipelines {
             "lit_mirrored",
             "brightness",
             "brightness_mirrored",
+            "sky_pass",
             "tone_map",
             "copy_bgra8",
             "copy_rgba8",
@@ -364,6 +453,11 @@ pub(crate) fn build(
     let contact_shadows_module = compile(device, sources, &shader::CONTACT_SHADOWS)?;
     let shadow_mask_module = compile(device, sources, &shader::SHADOW_MASK)?;
     let shadow_taa_module = compile(device, sources, &shader::SHADOW_TAA)?;
+    let sky_transmittance_module = compile(device, sources, &shader::SKY_TRANSMITTANCE)?;
+    let sky_multiscatter_module = compile(device, sources, &shader::SKY_MULTISCATTER)?;
+    let sky_view_module = compile(device, sources, &shader::SKY_VIEW)?;
+    let sky_aerial_module = compile(device, sources, &shader::SKY_AERIAL)?;
+    let sky_pass_module = compile(device, sources, &shader::SKY_PASS)?;
     let scope = ErrorScope::push(device);
     let depth_layout =
         pipeline_layout(device, "depth", &[Some(&layouts.frame), Some(&layouts.scene)]);
@@ -396,6 +490,14 @@ pub(crate) fn build(
     let hiz_copy_layout = pipeline_layout(device, "hiz copy", &[Some(&layouts.hiz_copy)]);
     let hiz_downsample_layout =
         pipeline_layout(device, "hiz downsample", &[Some(&layouts.hiz_downsample)]);
+    let sky_transmittance_layout =
+        pipeline_layout(device, "sky transmittance", &[Some(&layouts.sky_transmittance)]);
+    let sky_multiscatter_layout =
+        pipeline_layout(device, "sky multiscatter", &[Some(&layouts.sky_multiscatter)]);
+    let sky_view_layout = pipeline_layout(device, "sky view", &[Some(&layouts.sky_view)]);
+    let sky_aerial_layout = pipeline_layout(device, "sky aerial", &[Some(&layouts.sky_aerial)]);
+    let sky_pass_layout =
+        pipeline_layout(device, "sky pass", &[Some(&layouts.frame), Some(&layouts.sky_pass)]);
     let depth = |label, front_face| {
         Pipeline::new(
             device,
@@ -630,6 +732,50 @@ pub(crate) fn build(
         shadow_taa: compute("shadow taa", &shadow_taa_layout, &shadow_taa_module, "cs_shadow_taa"),
         hiz_copy: compute("hiz copy", &hiz_copy_layout, &hiz, "cs_copy_depth"),
         hiz_downsample: compute("hiz downsample", &hiz_downsample_layout, &hiz, "cs_downsample"),
+        sky_transmittance: compute(
+            "sky transmittance",
+            &sky_transmittance_layout,
+            &sky_transmittance_module,
+            "cs_sky_transmittance",
+        ),
+        sky_multiscatter: compute(
+            "sky multiscatter",
+            &sky_multiscatter_layout,
+            &sky_multiscatter_module,
+            "cs_sky_multiscatter",
+        ),
+        sky_view: compute("sky view", &sky_view_layout, &sky_view_module, "cs_sky_view"),
+        sky_aerial: compute("sky aerial", &sky_aerial_layout, &sky_aerial_module, "cs_sky_aerial"),
+        sky_pass: Pipeline::new(
+            device,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some("sky pass"),
+                layout: Some(&sky_pass_layout),
+                vertex: wgpu::VertexState {
+                    module: &sky_pass_module,
+                    entry_point: Some("vs_sky"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Equal),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &sky_pass_module,
+                    entry_point: Some("fs_sky"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(SCENE_COLOR.into())],
+                }),
+                multiview_mask: None,
+                cache,
+            },
+        ),
     };
     if let Some(error) = scope.pop() {
         return Err(ShaderError::pipeline("pipelines", &error.to_string()));

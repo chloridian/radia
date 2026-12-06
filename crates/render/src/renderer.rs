@@ -21,6 +21,11 @@ use crate::shader::{Reload, Reloader};
 #[cfg(debug_assertions)]
 use crate::thread::WakeMain;
 use crate::{
+    atmosphere::{
+        AERIAL_SIZE, AERIAL_WORKGROUP_SIZE, AtmosphereDirty, AtmosphereError, AtmosphereResources,
+        AtmosphereUniforms, MULTISCATTER_SIZE, SKY_VIEW_SIZE, SKY_WORKGROUP_SIZE,
+        SOLAR_EXPOSURE_SCALE, TRANSMITTANCE_SIZE, camera_altitude_km, sun_transmittance,
+    },
     budget,
     camera::Camera,
     capture::{CaptureError, CaptureRequest, CaptureResult, CaptureSlot},
@@ -110,6 +115,8 @@ enum DrawError {
     ShadowTaaHistory(#[from] ShadowTaaHistoryError),
     #[error(transparent)]
     ShadowMap(#[from] ShadowMapError),
+    #[error(transparent)]
+    Atmosphere(#[from] AtmosphereError),
 }
 
 struct ShadowMapTargets {
@@ -305,6 +312,8 @@ pub(crate) struct Renderer {
     shadow_taa_uniforms: wgpu::Buffer,
     shadow_cascade_uniforms: [wgpu::Buffer; SHADOW_CASCADES],
     shadow_cascade_groups: [wgpu::BindGroup; SHADOW_CASCADES],
+    atmosphere_uniforms: wgpu::Buffer,
+    atmosphere: AtmosphereResources,
     shadow_sampler: wgpu::Sampler,
     shadow_dummy_group: wgpu::BindGroup,
     sampler: wgpu::Sampler,
@@ -438,6 +447,12 @@ impl Renderer {
                 }],
             })
         });
+        let atmosphere_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("atmosphere uniforms"),
+            size: size_of::<AtmosphereUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let shadow_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow comparison"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -476,6 +491,8 @@ impl Renderer {
             shadow_taa_uniforms,
             shadow_cascade_uniforms,
             shadow_cascade_groups,
+            atmosphere_uniforms,
+            atmosphere: AtmosphereResources::default(),
             shadow_sampler,
             shadow_dummy_group,
             sampler,
@@ -653,6 +670,7 @@ impl Renderer {
         let last_submitted = self.submissions.last_submitted();
         self.cached_shadow_map.release(&mut self.memory, last_submitted);
         self.shadow_taa_history.release(&mut self.memory, last_submitted);
+        self.atmosphere.release(&mut self.memory, last_submitted);
         self.shadow_cache.invalidate();
         self.shadow_mask_groups.clear();
         self.shadow_taa_groups.clear();
@@ -736,7 +754,8 @@ impl Renderer {
                     let capture_error = match error {
                         DrawError::Targets(PoolError::Memory(memory))
                         | DrawError::ShadowTaaHistory(ShadowTaaHistoryError::Memory(memory))
-                        | DrawError::ShadowMap(ShadowMapError::Memory(memory)) => {
+                        | DrawError::ShadowMap(ShadowMapError::Memory(memory))
+                        | DrawError::Atmosphere(AtmosphereError::Memory(memory)) => {
                             CaptureError::Memory(memory)
                         }
                         other => CaptureError::BufferCreate(other.to_string()),
@@ -803,8 +822,26 @@ impl Renderer {
         let view_projection = target.camera.view_projection(aspect);
         let inv_view_projection = view_projection.inverse();
         let sun_dir = settings.light.to_light.normalize_or(Vec3::Y);
-        let uniforms = frame_uniforms(target.camera, settings, debug_view, view_projection);
+        let altitude_km = camera_altitude_km(target.camera.position.y);
+        let solar_irradiance =
+            settings.light.color * settings.light.illuminance * SOLAR_EXPOSURE_SCALE;
+        let uniforms =
+            frame_uniforms(target.camera, settings, debug_view, view_projection, altitude_km);
         gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        self.atmosphere.ensure(gpu, &mut self.memory, &self.layouts, &self.atmosphere_uniforms)?;
+        let atmosphere_uniforms = AtmosphereUniforms::new(
+            inv_view_projection,
+            target.camera.position,
+            sun_dir,
+            solar_irradiance,
+        );
+        gpu.queue.write_buffer(
+            &self.atmosphere_uniforms,
+            0,
+            bytemuck::bytes_of(&atmosphere_uniforms),
+        );
+        let atmosphere_dirty =
+            self.atmosphere.prepare(sun_dir, solar_irradiance, altitude_km, view_projection);
         let temporal_frame = self.shadow_frame_index % 64;
         if shadows_active {
             if self.cached_shadow_map.ensure(gpu, &mut self.memory)? {
@@ -943,6 +980,7 @@ impl Renderer {
         let scene = self.scene.as_ref();
         let frame_group = &self.frame_group;
         let shadow_dummy_group = &self.shadow_dummy_group;
+        let sky_pass_group = self.atmosphere.sky_pass_group();
         let scene_pipelines = match (debug_view, &pipelines.wireframe) {
             (DebugView::Brightness, _) => pipelines.brightness.as_draw(),
             (DebugView::Wireframe, Some(wireframe)) => DrawPipelines::uniform(wireframe),
@@ -1162,6 +1200,29 @@ impl Renderer {
                     }
                 },
             );
+            if debug_view == DebugView::Lit {
+                graph.render(
+                    RenderPassDesc {
+                        marker: profiler::marker!("SkyPass", other),
+                        color: &[ColorTarget { texture: scene_color, load: ColorLoad::Load }],
+                        depth: Some(DepthTarget {
+                            texture: depth,
+                            load: DepthLoad::Load,
+                            layer: 0,
+                        }),
+                        reads: &[],
+                    },
+                    move |pass, _| {
+                        let Some(group) = sky_pass_group else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.sky_pass);
+                        pass.set_bind_group(0, frame_group);
+                        pass.set_bind_group(1, group);
+                        pass.draw(0..FULLSCREEN_VERTICES, 0..1);
+                    },
+                );
+            }
             graph.render(
                 RenderPassDesc {
                     marker: profiler::marker!("ToneMappingPass", post_processing),
@@ -1403,6 +1464,15 @@ impl Renderer {
             None => None,
         };
         let mut queries = queries;
+        if atmosphere_dirty.any() {
+            record_atmosphere_passes(
+                encoder,
+                queries.as_deref_mut(),
+                pipelines,
+                &self.atmosphere,
+                atmosphere_dirty,
+            );
+        }
         if shadows_active && let Some(shadow_targets) = self.cached_shadow_map.targets() {
             record_shadow_passes(
                 gpu,
@@ -1472,6 +1542,7 @@ impl Renderer {
                     self.pipelines = Ok(pipelines);
                     self.working_sources = Some(sources);
                     self.shader_error = None;
+                    self.atmosphere.invalidate();
                     info!("shaders reloaded");
                 }
                 Reload::Failed(error) => {
@@ -1483,6 +1554,92 @@ impl Renderer {
                 Reload::Cleared => self.shader_error = None,
             }
         }
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        let last_submitted = self.submissions.last_submitted();
+        self.atmosphere.release(&mut self.memory, last_submitted);
+    }
+}
+
+fn record_atmosphere_passes(
+    encoder: &mut wgpu::CommandEncoder,
+    mut queries: Option<&mut FrameQueries>,
+    pipelines: &Pipelines,
+    atmosphere: &AtmosphereResources,
+    dirty: AtmosphereDirty,
+) {
+    let Some(groups) = atmosphere.groups() else {
+        return;
+    };
+    let mut dispatch = |marker: GpuMarker,
+                        pipeline: &wgpu::ComputePipeline,
+                        group: &wgpu::BindGroup,
+                        workgroups: [u32; 3]| {
+        let timestamp_writes =
+            queries.as_deref_mut().and_then(|q| q.pass(marker, 0)).map(|writes| {
+                wgpu::ComputePassTimestampWrites {
+                    query_set: writes.query_set,
+                    beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+                    end_of_pass_write_index: writes.end_of_pass_write_index,
+                }
+            });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(marker.name),
+            timestamp_writes,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.dispatch_workgroups(workgroups[0], workgroups[1], workgroups[2]);
+    };
+
+    if dirty.transmittance {
+        dispatch(
+            profiler::marker!("SkyTransmittance", other),
+            &pipelines.sky_transmittance,
+            &groups.transmittance,
+            [
+                TRANSMITTANCE_SIZE[0].div_ceil(SKY_WORKGROUP_SIZE),
+                TRANSMITTANCE_SIZE[1].div_ceil(SKY_WORKGROUP_SIZE),
+                1,
+            ],
+        );
+        dispatch(
+            profiler::marker!("SkyMultiScatter", other),
+            &pipelines.sky_multiscatter,
+            &groups.multiscatter,
+            [
+                MULTISCATTER_SIZE[0].div_ceil(SKY_WORKGROUP_SIZE),
+                MULTISCATTER_SIZE[1].div_ceil(SKY_WORKGROUP_SIZE),
+                1,
+            ],
+        );
+    }
+    if dirty.sky_view {
+        dispatch(
+            profiler::marker!("SkyView", other),
+            &pipelines.sky_view,
+            &groups.sky_view,
+            [
+                SKY_VIEW_SIZE[0].div_ceil(SKY_WORKGROUP_SIZE),
+                SKY_VIEW_SIZE[1].div_ceil(SKY_WORKGROUP_SIZE),
+                1,
+            ],
+        );
+    }
+    if dirty.aerial {
+        dispatch(
+            profiler::marker!("SkyAerialPerspective", other),
+            &pipelines.sky_aerial,
+            &groups.aerial,
+            [
+                AERIAL_SIZE[0].div_ceil(AERIAL_WORKGROUP_SIZE),
+                AERIAL_SIZE[1].div_ceil(AERIAL_WORKGROUP_SIZE),
+                AERIAL_SIZE[2].div_ceil(AERIAL_WORKGROUP_SIZE),
+            ],
+        );
     }
 }
 
@@ -2008,15 +2165,19 @@ fn frame_uniforms(
     settings: &RenderSettings,
     debug_view: DebugView,
     view_projection: Mat4,
+    altitude_km: f32,
 ) -> FrameUniforms {
     let light = settings.light;
+    let sun_dir = light.to_light.normalize_or(Vec3::Y);
+    let transmittance = sun_transmittance(altitude_km, sun_dir.y);
+    let attenuated_light = light.color * light.illuminance * transmittance * SOLAR_EXPOSURE_SCALE;
     FrameUniforms {
         view_projection: view_projection.to_cols_array_2d(),
         camera_position: camera.position.to_array(),
         exposure: settings.exposure(),
         to_light: light.to_light.to_array(),
         debug_view: debug_view.shader_value(),
-        light: (light.color * light.illuminance).to_array(),
+        light: attenuated_light.to_array(),
         tone_mapper: settings.tone_mapper.shader_value(),
         ambient: settings.ambient.value().to_array(),
         reserved: 0.0,

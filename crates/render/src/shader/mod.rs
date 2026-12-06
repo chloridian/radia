@@ -15,12 +15,13 @@ use thiserror::Error;
 use crate::device::ErrorScope;
 
 #[cfg(debug_assertions)]
-const FILES: [&str; 15] = [
+const FILES: [&str; 21] = [
     "lib/common.wgsl",
     "lib/brdf.wgsl",
     "lib/fullscreen.wgsl",
     "lib/cull_common.wgsl",
     "lib/shadows.wgsl",
+    "lib/atmosphere.wgsl",
     "passes/cull.wgsl",
     "passes/hiz.wgsl",
     "passes/shadow_cull.wgsl",
@@ -28,17 +29,23 @@ const FILES: [&str; 15] = [
     "passes/contact_shadows.wgsl",
     "passes/shadow_mask.wgsl",
     "passes/shadow_taa.wgsl",
+    "passes/sky_transmittance.wgsl",
+    "passes/sky_multiscatter.wgsl",
+    "passes/sky_view.wgsl",
+    "passes/sky_aerial.wgsl",
+    "passes/sky_pass.wgsl",
     "passes/opaque.wgsl",
     "passes/tone_map.wgsl",
     "passes/copy.wgsl",
 ];
 #[cfg(not(debug_assertions))]
-const BUILT_IN: [(&str, &str); 15] = [
+const BUILT_IN: [(&str, &str); 21] = [
     ("lib/common.wgsl", include_str!("../../shaders/lib/common.wgsl")),
     ("lib/brdf.wgsl", include_str!("../../shaders/lib/brdf.wgsl")),
     ("lib/fullscreen.wgsl", include_str!("../../shaders/lib/fullscreen.wgsl")),
     ("lib/cull_common.wgsl", include_str!("../../shaders/lib/cull_common.wgsl")),
     ("lib/shadows.wgsl", include_str!("../../shaders/lib/shadows.wgsl")),
+    ("lib/atmosphere.wgsl", include_str!("../../shaders/lib/atmosphere.wgsl")),
     ("passes/cull.wgsl", include_str!("../../shaders/passes/cull.wgsl")),
     ("passes/hiz.wgsl", include_str!("../../shaders/passes/hiz.wgsl")),
     ("passes/shadow_cull.wgsl", include_str!("../../shaders/passes/shadow_cull.wgsl")),
@@ -46,6 +53,11 @@ const BUILT_IN: [(&str, &str); 15] = [
     ("passes/contact_shadows.wgsl", include_str!("../../shaders/passes/contact_shadows.wgsl")),
     ("passes/shadow_mask.wgsl", include_str!("../../shaders/passes/shadow_mask.wgsl")),
     ("passes/shadow_taa.wgsl", include_str!("../../shaders/passes/shadow_taa.wgsl")),
+    ("passes/sky_transmittance.wgsl", include_str!("../../shaders/passes/sky_transmittance.wgsl")),
+    ("passes/sky_multiscatter.wgsl", include_str!("../../shaders/passes/sky_multiscatter.wgsl")),
+    ("passes/sky_view.wgsl", include_str!("../../shaders/passes/sky_view.wgsl")),
+    ("passes/sky_aerial.wgsl", include_str!("../../shaders/passes/sky_aerial.wgsl")),
+    ("passes/sky_pass.wgsl", include_str!("../../shaders/passes/sky_pass.wgsl")),
     ("passes/opaque.wgsl", include_str!("../../shaders/passes/opaque.wgsl")),
     ("passes/tone_map.wgsl", include_str!("../../shaders/passes/tone_map.wgsl")),
     ("passes/copy.wgsl", include_str!("../../shaders/passes/copy.wgsl")),
@@ -75,6 +87,27 @@ pub(crate) const SHADOW_MASK: Program = Program {
 };
 pub(crate) const SHADOW_TAA: Program =
     Program { name: "shadow taa", files: &["passes/shadow_taa.wgsl"] };
+pub(crate) const SKY_TRANSMITTANCE: Program = Program {
+    name: "sky transmittance",
+    files: &["lib/atmosphere.wgsl", "passes/sky_transmittance.wgsl"],
+};
+pub(crate) const SKY_MULTISCATTER: Program = Program {
+    name: "sky multiscatter",
+    files: &["lib/atmosphere.wgsl", "passes/sky_multiscatter.wgsl"],
+};
+pub(crate) const SKY_VIEW: Program =
+    Program { name: "sky view", files: &["lib/atmosphere.wgsl", "passes/sky_view.wgsl"] };
+pub(crate) const SKY_AERIAL: Program =
+    Program { name: "sky aerial", files: &["lib/atmosphere.wgsl", "passes/sky_aerial.wgsl"] };
+pub(crate) const SKY_PASS: Program = Program {
+    name: "sky pass",
+    files: &[
+        "lib/common.wgsl",
+        "lib/fullscreen.wgsl",
+        "lib/atmosphere.wgsl",
+        "passes/sky_pass.wgsl",
+    ],
+};
 const MAX_ERROR_BYTES: usize = 256;
 const ELLIPSIS: &str = "...";
 
