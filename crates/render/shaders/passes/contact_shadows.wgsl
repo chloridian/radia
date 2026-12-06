@@ -34,9 +34,11 @@ fn cs_contact_shadows(@builtin(global_invocation_id) id: vec3u) {
 
     let view_dist = params.near / max(surface_depth, 1e-6);
     let ray_len = clamp(view_dist * 0.04, 0.08, 0.6);
+    let start_offset = clamp(view_dist * 0.005, 0.012, 0.06);
+    let ray_origin = world_pos + params.to_light * start_offset;
 
-    let clip_start = params.view_projection * vec4f(world_pos, 1.0);
-    let clip_end = params.view_projection * vec4f(world_pos + params.to_light * ray_len, 1.0);
+    let clip_start = params.view_projection * vec4f(ray_origin, 1.0);
+    let clip_end = params.view_projection * vec4f(ray_origin + params.to_light * ray_len, 1.0);
 
     let jitter = fract(52.9829189 * fract(dot(vec2f(coord), vec2f(0.06711056, 0.00583715))));
     let max_coord = vec2i(i32(params.width) - 1, i32(params.height) - 1);
@@ -57,6 +59,9 @@ fn cs_contact_shadows(@builtin(global_invocation_id) id: vec3u) {
         }
 
         let sample_coord = clamp(vec2i(floor(sample_uv * dims)), vec2i(0), max_coord);
+        if all(sample_coord == coord) {
+            continue;
+        }
         let scene_z = textureLoad(depth_tex, sample_coord, 0);
         if scene_z <= 0.0 {
             continue;
@@ -65,8 +70,8 @@ fn cs_contact_shadows(@builtin(global_invocation_id) id: vec3u) {
         let ray_linear = params.near / ray_z;
         let scene_linear = params.near / scene_z;
         let delta = ray_linear - scene_linear;
-        let bias = clamp(ray_linear * 0.002, 0.003, 0.02);
-        let thickness = clamp(ray_linear * 0.015, 0.015, 0.12);
+        let bias = clamp(ray_linear * 0.005, 0.015, 0.06);
+        let thickness = clamp(ray_linear * 0.02, 0.03, 0.16);
         if delta > bias && delta < thickness {
             let end_fade = 1.0 - smoothstep(0.75, 1.0, t);
             let edge_dist = min(min(sample_uv.x, 1.0 - sample_uv.x), min(sample_uv.y, 1.0 - sample_uv.y));

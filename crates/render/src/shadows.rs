@@ -11,7 +11,7 @@ use crate::{
 
 pub(crate) const SHADOW_CASCADES: usize = 4;
 pub(crate) const SHADOW_RESOLUTION: u32 = 2048;
-pub(crate) const SHADOW_MAX_DISTANCE: f32 = 120.0;
+pub(crate) const SHADOW_MAX_DISTANCE: f32 = 160.0;
 pub(crate) const SHADOW_SPLIT_LAMBDA: f32 = 0.75;
 pub(crate) const SHADOW_BLEND_FRACTION: f32 = 0.10;
 pub(crate) const SUN_ANGULAR_RADIUS: f32 = 0.012;

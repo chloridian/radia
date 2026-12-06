@@ -506,7 +506,7 @@ pub(crate) fn build(
                     depth_write_enabled: Some(true),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+                    bias: wgpu::DepthBiasState { constant: 1, slope_scale: 1.25, clamp: 0.0 },
                 }),
                 multisample: wgpu::MultisampleState::default(),
                 fragment: None,

@@ -12,13 +12,8 @@ struct ShadowUniforms {
 }
 
 const SHADOW_GOLDEN_ANGLE: f32 = 2.399963229728653;
-const SHADOW_BLOCKER_TAPS: u32 = 16u;
 const SHADOW_PCF_TAPS: u32 = 16u;
-const SHADOW_BLOCKER_RADIUS_TEXELS: f32 = 8.0;
-const SHADOW_NORMAL_BIAS_TEXELS: f32 = 1.5;
-const SHADOW_DEPTH_BIAS: f32 = 0.0005;
-const SHADOW_MIN_FILTER_TEXELS: f32 = 1.0;
-const SHADOW_MAX_FILTER_TEXELS: f32 = 10.0;
+const SHADOW_PCF_RADIUS_TEXELS: f32 = 1.75;
 
 const CASCADE_COLORS: array<vec3f, 4> = array<vec3f, 4>(
     vec3f(1.0, 0.2, 0.2),
@@ -72,14 +67,18 @@ fn cascade_blend_weight(view_depth: f32, cascade: u32) -> f32 {
     return saturate((view_depth - (split_far - band)) / band);
 }
 
-fn sample_cascade_pcss(
+fn sample_cascade_pcf(
     world_pos: vec3f,
     geometric_normal: vec3f,
     cascade: u32,
     pixel_pos: vec2f,
 ) -> f32 {
     let texel_size = shadows.texel_sizes[cascade];
-    let biased_world = world_pos + geometric_normal * (texel_size * SHADOW_NORMAL_BIAS_TEXELS);
+    let to_light = safe_normalize(frame.to_light, vec3f(0.0, 1.0, 0.0));
+    let n_dot_l = saturate(dot(geometric_normal, to_light));
+    let slope_factor = sqrt(saturate(1.0 - n_dot_l * n_dot_l));
+    let normal_bias = texel_size * (0.25 + 1.5 * slope_factor);
+    let biased_world = world_pos + geometric_normal * normal_bias;
     let clip = shadows.view_projections[cascade] * vec4f(biased_world, 1.0);
     let ndc = clip.xyz / clip.w;
     let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
@@ -88,43 +87,15 @@ fn sample_cascade_pcss(
         return 1.0;
     }
 
-    let resolution = f32(shadows.resolution);
-    let inv_res = 1.0 / resolution;
-    let max_coord = vec2i(i32(shadows.resolution) - 1);
+    let inv_res = 1.0 / f32(shadows.resolution);
     let layer = i32(cascade);
     let phi = interleaved_gradient_noise(pixel_pos) * (2.0 * PI);
-    let compare_z = receiver_z - SHADOW_DEPTH_BIAS;
-
-    var blocker_sum = 0.0;
-    var blockers = 0u;
-    for (var i = 0u; i < SHADOW_BLOCKER_TAPS; i = i + 1u) {
-        let offset = vogel_disk_sample(i, SHADOW_BLOCKER_TAPS, phi) * (SHADOW_BLOCKER_RADIUS_TEXELS * inv_res);
-        let texel = clamp(vec2i(floor((uv + offset) * resolution)), vec2i(0), max_coord);
-        let depth = textureLoad(shadow_map, texel, layer, 0);
-        if depth < compare_z {
-            blocker_sum += depth;
-            blockers += 1u;
-        }
-    }
-
-    if blockers == 0u {
-        return 1.0;
-    }
-    if blockers == SHADOW_BLOCKER_TAPS {
-        return 0.0;
-    }
-
-    let avg_blocker_z = blocker_sum / f32(blockers);
-    let blocker_dist_m = max(receiver_z - avg_blocker_z, 0.0) * shadows.depth_ranges[cascade];
-    let filter_texels = clamp(
-        (blocker_dist_m * shadows.sun_angular_radius) / texel_size,
-        SHADOW_MIN_FILTER_TEXELS,
-        SHADOW_MAX_FILTER_TEXELS,
-    );
+    let depth_bias = (texel_size * 0.2) / max(shadows.depth_ranges[cascade], 1.0);
+    let compare_z = receiver_z - depth_bias;
 
     var visibility = 0.0;
     for (var i = 0u; i < SHADOW_PCF_TAPS; i = i + 1u) {
-        let offset = vogel_disk_sample(i, SHADOW_PCF_TAPS, phi) * (filter_texels * inv_res);
+        let offset = vogel_disk_sample(i, SHADOW_PCF_TAPS, phi) * (SHADOW_PCF_RADIUS_TEXELS * inv_res);
         visibility += textureSampleCompareLevel(
             shadow_map,
             shadow_sampler,
@@ -146,18 +117,20 @@ fn sample_sun_shadow(
         return 1.0;
     }
     let cascade = select_cascade(view_depth);
-    let primary = sample_cascade_pcss(world_pos, geometric_normal, cascade, pixel_pos);
+    let primary = sample_cascade_pcf(world_pos, geometric_normal, cascade, pixel_pos);
     let blend = cascade_blend_weight(view_depth, cascade);
-    var csm_shadow = primary;
+    var shadow = primary;
     if blend > 0.0 {
-        let secondary = sample_cascade_pcss(world_pos, geometric_normal, cascade + 1u, pixel_pos);
-        csm_shadow = mix(primary, secondary, blend);
+        let secondary = sample_cascade_pcf(world_pos, geometric_normal, cascade + 1u, pixel_pos);
+        shadow = mix(primary, secondary, blend);
     }
     if shadows.contact_enabled != 0u {
         let contact = textureLoad(contact_shadow_map, vec2i(pixel_pos), 0).r;
-        return min(csm_shadow, contact);
+        shadow = min(shadow, contact);
     }
-    return csm_shadow;
+    let max_dist = shadows.cascade_splits[3];
+    let dist_fade = smoothstep(max_dist * 0.85, max_dist, view_depth);
+    return mix(shadow, 1.0, dist_fade);
 }
 
 fn cascade_debug_color(
