@@ -37,20 +37,20 @@ use crate::{
     pipeline_cache::PipelineCache,
     pipelines::{
         self, BRIGHTNESS, CONTACT_SHADOWS, DEPTH, DISPLAY, DrawPipelines, HIZ, Layouts, Pipelines,
-        SCENE_COLOR, VELOCITY,
+        SCENE_COLOR, SHADOW_MASK,
     },
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
     settings::{DebugView, RENDER_SIDE, RenderSettings, RenderSize},
     shader::{ShaderError, Sources},
+    shadow_taa::{
+        SHADOW_TAA_WORKGROUP_SIZE, ShadowMaskParams, ShadowTaaHistory, ShadowTaaHistoryError,
+        ShadowTaaParams, camera_jumped, subtexel_jitter,
+    },
     shadows::{
         CACHED_CASCADE_COUNT, CACHED_CASCADE_START, CascadeCullMode, ContactShadowParams,
         MAX_BEND_DISPATCHES, SHADOW_CASCADES, SHADOW_RESOLUTION, ShadowCache, ShadowCascadeUniform,
         ShadowFrame, ShadowFrameInput, ShadowUniforms, build_bend_dispatches,
-    },
-    taa::{
-        TAA_WORKGROUP_SIZE, TaaHistory, TaaHistoryError, TaaParams, camera_jumped, halton_jitter,
-        jittered_projection,
     },
     timing::FrameQueries,
 };
@@ -62,6 +62,7 @@ const LUMA_WEIGHTS: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 const FULLSCREEN_VERTICES: u32 = 3;
 const VIEWER_LOOP: &str = "ViewerLoop";
 const SHADOW_MAP_NAME: &str = "cached shadow map";
+const SUN_DIR_CHANGE_EPSILON_SQ: f32 = 1e-8;
 const SUN_SHADOW_DYNAMIC_MARKERS: [GpuMarker; CACHED_CASCADE_START] = [
     profiler::marker!("SunShadowCascade0", shadows_and_depth),
     profiler::marker!("SunShadowCascade1", shadows_and_depth),
@@ -79,8 +80,6 @@ const SUN_SHADOW_OVERLAY_MARKERS: [GpuMarker; CACHED_CASCADE_COUNT] = [
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct FrameUniforms {
     view_projection: [[f32; 4]; 4],
-    unjittered_view_projection: [[f32; 4]; 4],
-    prev_view_projection: [[f32; 4]; 4],
     camera_position: [f32; 3],
     exposure: f32,
     to_light: [f32; 3],
@@ -108,7 +107,7 @@ enum DrawError {
     #[error(transparent)]
     Targets(#[from] PoolError),
     #[error(transparent)]
-    TaaHistory(#[from] TaaHistoryError),
+    ShadowTaaHistory(#[from] ShadowTaaHistoryError),
     #[error(transparent)]
     ShadowMap(#[from] ShadowMapError),
 }
@@ -254,7 +253,6 @@ struct GraphKey {
     wireframe: bool,
     shadows_enabled: bool,
     contact_shadows_enabled: bool,
-    taa_enabled: bool,
 }
 
 #[derive(Clone)]
@@ -265,12 +263,25 @@ struct HiZBuildGroups {
     height: u32,
 }
 
-struct TaaViews<'a> {
-    scene: &'a PooledView,
-    velocity: &'a PooledView,
+struct ShadowMaskBindings<'a> {
+    frame_uniforms: &'a wgpu::Buffer,
+    shadow_uniforms: &'a wgpu::Buffer,
+    mask_uniforms: &'a wgpu::Buffer,
+    shadow_sampler: &'a wgpu::Sampler,
     depth: &'a PooledView,
-    history_read: &'a wgpu::TextureView,
-    history_write: &'a wgpu::TextureView,
+    shadow_array: &'a wgpu::TextureView,
+    contact_id: Option<PooledTextureId>,
+    contact_view: &'a wgpu::TextureView,
+    raw_shadow: &'a PooledView,
+}
+
+struct ShadowTaaViews<'a> {
+    raw_shadow: &'a PooledView,
+    depth: &'a PooledView,
+    prev_shadow: &'a wgpu::TextureView,
+    prev_depth: &'a wgpu::TextureView,
+    curr_shadow: &'a wgpu::TextureView,
+    curr_depth: &'a wgpu::TextureView,
     write_index: usize,
 }
 
@@ -290,7 +301,8 @@ pub(crate) struct Renderer {
     shadow_uniforms: wgpu::Buffer,
     contact_shadow_uniforms: wgpu::Buffer,
     contact_shadow_uniform_stride: u32,
-    taa_uniforms: wgpu::Buffer,
+    shadow_mask_uniforms: wgpu::Buffer,
+    shadow_taa_uniforms: wgpu::Buffer,
     shadow_cascade_uniforms: [wgpu::Buffer; SHADOW_CASCADES],
     shadow_cascade_groups: [wgpu::BindGroup; SHADOW_CASCADES],
     shadow_sampler: wgpu::Sampler,
@@ -303,17 +315,20 @@ pub(crate) struct Renderer {
     hiz_build_groups: HashMap<(PooledTextureId, PooledTextureId), HiZBuildGroups>,
     hiz_read_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     contact_shadow_build_groups: HashMap<(PooledTextureId, PooledTextureId), wgpu::BindGroup>,
-    shadow_groups: HashMap<Option<PooledTextureId>, wgpu::BindGroup>,
+    shadow_mask_groups:
+        HashMap<(PooledTextureId, Option<PooledTextureId>, PooledTextureId), wgpu::BindGroup>,
+    shadow_taa_groups: HashMap<(PooledTextureId, PooledTextureId, usize), wgpu::BindGroup>,
+    shadow_groups: HashMap<(usize, Option<PooledTextureId>), wgpu::BindGroup>,
     cached_shadow_map: CachedShadowMap,
     shadow_cache: ShadowCache,
-    taa_groups:
-        HashMap<(PooledTextureId, PooledTextureId, PooledTextureId, usize), wgpu::BindGroup>,
-    taa_history: TaaHistory,
-    taa_frame_index: u64,
+    shadow_taa_history: ShadowTaaHistory,
+    shadow_frame_index: u32,
     prev_view_projection: Option<Mat4>,
     prev_camera: Option<Camera>,
-    prev_taa_active: bool,
-    prev_debug_view: Option<DebugView>,
+    prev_sun_dir: Option<Vec3>,
+    prev_shadows_active: bool,
+    prev_contact_active: bool,
+    prev_show_ground: bool,
     memory: GpuMemory,
     submissions: Submissions,
     scene: Option<GpuScene>,
@@ -393,9 +408,15 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let taa_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("taa uniforms"),
-            size: size_of::<TaaParams>() as u64,
+        let shadow_mask_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow mask uniforms"),
+            size: size_of::<ShadowMaskParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_taa_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow taa uniforms"),
+            size: size_of::<ShadowTaaParams>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -439,8 +460,7 @@ impl Renderer {
             &gpu.device,
             &layouts.shadows,
             &shadow_uniforms,
-            texture_defaults.shadow_dummy_view(),
-            &shadow_sampler,
+            texture_defaults.white_view(),
             texture_defaults.white_view(),
         );
         let mut renderer = Self {
@@ -452,7 +472,8 @@ impl Renderer {
             shadow_uniforms,
             contact_shadow_uniforms,
             contact_shadow_uniform_stride,
-            taa_uniforms,
+            shadow_mask_uniforms,
+            shadow_taa_uniforms,
             shadow_cascade_uniforms,
             shadow_cascade_groups,
             shadow_sampler,
@@ -465,16 +486,19 @@ impl Renderer {
             hiz_build_groups: HashMap::new(),
             hiz_read_groups: HashMap::new(),
             contact_shadow_build_groups: HashMap::new(),
+            shadow_mask_groups: HashMap::new(),
+            shadow_taa_groups: HashMap::new(),
             shadow_groups: HashMap::new(),
             cached_shadow_map: CachedShadowMap::default(),
             shadow_cache: ShadowCache::default(),
-            taa_groups: HashMap::new(),
-            taa_history: TaaHistory::default(),
-            taa_frame_index: 0,
+            shadow_taa_history: ShadowTaaHistory::default(),
+            shadow_frame_index: 0,
             prev_view_projection: None,
             prev_camera: None,
-            prev_taa_active: false,
-            prev_debug_view: None,
+            prev_sun_dir: None,
+            prev_shadows_active: false,
+            prev_contact_active: false,
+            prev_show_ground: false,
             memory,
             submissions: Submissions::default(),
             scene: None,
@@ -546,7 +570,7 @@ impl Renderer {
                     if let Some(old) = self.scene.take() {
                         old.release(&mut self.memory, self.submissions.last_submitted());
                     }
-                    self.taa_history.mark_reset();
+                    self.shadow_taa_history.mark_reset();
                     self.shadow_cache.invalidate();
                     changes
                 }
@@ -626,9 +650,17 @@ impl Renderer {
     }
 
     pub(crate) fn cancel_capture_on_loss(&mut self) -> Option<CaptureResult> {
-        self.cached_shadow_map.release(&mut self.memory, self.submissions.last_submitted());
+        let last_submitted = self.submissions.last_submitted();
+        self.cached_shadow_map.release(&mut self.memory, last_submitted);
+        self.shadow_taa_history.release(&mut self.memory, last_submitted);
         self.shadow_cache.invalidate();
+        self.shadow_mask_groups.clear();
+        self.shadow_taa_groups.clear();
         self.shadow_groups.clear();
+        self.prev_view_projection = None;
+        self.prev_camera = None;
+        self.prev_sun_dir = None;
+        self.prev_shadows_active = false;
         self.capture.cancel_on_loss(&mut self.memory)
     }
 
@@ -703,7 +735,7 @@ impl Renderer {
                 if let Some(request) = encode_capture {
                     let capture_error = match error {
                         DrawError::Targets(PoolError::Memory(memory))
-                        | DrawError::TaaHistory(TaaHistoryError::Memory(memory))
+                        | DrawError::ShadowTaaHistory(ShadowTaaHistoryError::Memory(memory))
                         | DrawError::ShadowMap(ShadowMapError::Memory(memory)) => {
                             CaptureError::Memory(memory)
                         }
@@ -766,61 +798,61 @@ impl Renderer {
         let aspect = size.width.get() as f32 / size.height.get() as f32;
         let (width, height) = (size.width.get(), size.height.get());
         let prepass = debug_view != DebugView::Wireframe;
-        let uses_lit = !matches!(debug_view, DebugView::Brightness | DebugView::Wireframe);
         let shadows_active = prepass && settings.shadows && settings.light.illuminance > 0.0;
         let contact_active = shadows_active && settings.contact_shadows;
-        let taa_active = settings.taa && debug_view == DebugView::Lit;
-        let unjittered_vp = target.camera.view_projection(aspect);
-        let view_projection = if taa_active {
-            let view =
-                Mat4::from_rotation_translation(target.camera.rotation, target.camera.position)
-                    .inverse();
-            let jitter_px = halton_jitter(self.taa_frame_index);
-            jittered_projection(aspect, target.camera.fov_y, jitter_px, width, height) * view
-        } else {
-            unjittered_vp
-        };
-        let taa_reset = if taa_active {
-            let recreated = self.taa_history.ensure(
+        let view_projection = target.camera.view_projection(aspect);
+        let inv_view_projection = view_projection.inverse();
+        let sun_dir = settings.light.to_light.normalize_or(Vec3::Y);
+        let uniforms = frame_uniforms(target.camera, settings, debug_view, view_projection);
+        gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        let temporal_frame = self.shadow_frame_index % 64;
+        if shadows_active {
+            if self.cached_shadow_map.ensure(gpu, &mut self.memory)? {
+                self.shadow_mask_groups.clear();
+                self.shadow_cache.invalidate();
+            }
+            let history_recreated = self.shadow_taa_history.ensure(
                 gpu,
                 &mut self.memory,
                 self.submissions.last_submitted(),
-                &self.layouts.tone_map,
                 width,
                 height,
             )?;
-            if recreated {
-                self.taa_groups.clear();
+            if history_recreated {
+                self.shadow_taa_groups.clear();
+                self.shadow_groups.clear();
             }
-            let reset = recreated
-                || self.taa_history.take_reset()
-                || !self.prev_taa_active
-                || self.prev_debug_view != Some(debug_view)
-                || camera_jumped(self.prev_camera.as_ref(), target.camera);
-            let taa_params = TaaParams::new(width, height, reset);
-            gpu.queue.write_buffer(&self.taa_uniforms, 0, bytemuck::bytes_of(&taa_params));
-            reset
-        } else {
-            false
-        };
-        let prev_view_projection = if taa_reset {
-            unjittered_vp
-        } else {
-            self.prev_view_projection.unwrap_or(unjittered_vp)
-        };
-        let uniforms = frame_uniforms(
-            target.camera,
-            settings,
-            debug_view,
-            view_projection,
-            unjittered_vp,
-            prev_view_projection,
-        );
-        gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
-        let temporal_frame = if taa_active { (self.taa_frame_index % 64) as u32 } else { 0 };
-        if shadows_active && self.cached_shadow_map.ensure(gpu, &mut self.memory)? {
-            self.shadow_groups.clear();
-            self.shadow_cache.invalidate();
+            let sun_changed = self
+                .prev_sun_dir
+                .is_none_or(|prev| (sun_dir - prev).length_squared() > SUN_DIR_CHANGE_EPSILON_SQ);
+            let shadow_taa_reset = history_recreated
+                || self.shadow_taa_history.take_reset()
+                || !self.prev_shadows_active
+                || self.prev_contact_active != contact_active
+                || self.prev_show_ground != settings.show_ground
+                || sun_changed
+                || self.prev_camera.is_none_or(|prev| camera_jumped(&prev, target.camera));
+            let prev_view_projection = if shadow_taa_reset {
+                view_projection
+            } else {
+                self.prev_view_projection.unwrap_or(view_projection)
+            };
+            let mask_params = ShadowMaskParams::new(
+                inv_view_projection,
+                target.camera.position,
+                width,
+                height,
+                subtexel_jitter(self.shadow_frame_index),
+            );
+            let taa_params = ShadowTaaParams::new(
+                inv_view_projection,
+                prev_view_projection,
+                width,
+                height,
+                shadow_taa_reset,
+            );
+            gpu.queue.write_buffer(&self.shadow_mask_uniforms, 0, bytemuck::bytes_of(&mask_params));
+            gpu.queue.write_buffer(&self.shadow_taa_uniforms, 0, bytemuck::bytes_of(&taa_params));
         }
         let (static_revision, has_dynamic) = self.scene.as_ref().map_or((0, false), |scene| {
             (scene.static_shadow_revision(), scene.has_dynamic_objects())
@@ -868,8 +900,9 @@ impl Renderer {
         let hiz_build_group: OnceCell<HiZBuildGroups> = OnceCell::new();
         let hiz_read_group = OnceCell::new();
         let contact_shadow_build_group = OnceCell::new();
+        let shadow_mask_group = OnceCell::new();
+        let shadow_taa_group = OnceCell::new();
         let shadow_group = OnceCell::new();
-        let taa_group = OnceCell::new();
         let limits = GraphLimits {
             max_dimension: gpu.device.limits().max_texture_dimension_2d,
             max_array_layers: gpu.device.limits().max_texture_array_layers,
@@ -887,7 +920,6 @@ impl Renderer {
         let scene_format =
             if debug_view == DebugView::Brightness { BRIGHTNESS } else { SCENE_COLOR };
         let scene_color = graph.texture("scene color", desc(scene_format, width, height));
-        let velocity = uses_lit.then(|| graph.texture("velocity", desc(VELOCITY, width, height)));
         let depth = graph.texture("depth", desc(DEPTH, width, height));
         let hiz = prepass.then(|| {
             graph.texture(
@@ -897,6 +929,8 @@ impl Renderer {
         });
         let contact_shadows = contact_active
             .then(|| graph.texture("contact_shadows", desc(CONTACT_SHADOWS, width, height)));
+        let raw_shadow_mask = shadows_active
+            .then(|| graph.texture("raw_shadow_mask", desc(SHADOW_MASK, width, height)));
         let display = graph.texture("display", desc(DISPLAY, width, height));
         let output = graph.output(
             "window",
@@ -922,21 +956,15 @@ impl Renderer {
         let hiz_build_cell = &hiz_build_group;
         let hiz_read_cell = &hiz_read_group;
         let contact_shadow_build_cell = &contact_shadow_build_group;
+        let shadow_mask_cell = &shadow_mask_group;
+        let shadow_taa_cell = &shadow_taa_group;
         let shadow_cell = &shadow_group;
-        let taa_cell = &taa_group;
         let viewport = letterbox(size, window);
         let opaque_reads: Vec<_> = contact_shadows.into_iter().collect();
-        let mut opaque_colors = vec![ColorTarget {
+        let opaque_colors = [ColorTarget {
             texture: scene_color,
             load: ColorLoad::Clear(background(settings, debug_view)),
         }];
-        if let Some(velocity) = velocity {
-            opaque_colors.push(ColorTarget {
-                texture: velocity,
-                load: ColorLoad::Clear(wgpu::Color::TRANSPARENT),
-            });
-        }
-        let tone_map_reads = if taa_active { &[][..] } else { &[scene_color][..] };
         graph.group(VIEWER_LOOP, |graph| {
             if let Some(hiz) = hiz {
                 graph.compute(
@@ -1071,6 +1099,50 @@ impl Renderer {
                     },
                 );
             }
+            if let Some(raw_shadow_mask) = raw_shadow_mask {
+                let mut mask_reads = vec![depth];
+                if let Some(contact_shadows) = contact_shadows {
+                    mask_reads.push(contact_shadows);
+                }
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("SunShadowMask", shadows_and_depth),
+                        reads: &mask_reads,
+                        writes: &[raw_shadow_mask],
+                    },
+                    move |pass, _| {
+                        let Some(group) = shadow_mask_cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.shadow_mask);
+                        pass.set_bind_group(0, group, &[]);
+                        pass.dispatch_workgroups(
+                            width.div_ceil(SHADOW_TAA_WORKGROUP_SIZE),
+                            height.div_ceil(SHADOW_TAA_WORKGROUP_SIZE),
+                            1,
+                        );
+                    },
+                );
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("ShadowTaa", shadows_and_depth),
+                        reads: &[raw_shadow_mask, depth],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        let Some(group) = shadow_taa_cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.shadow_taa);
+                        pass.set_bind_group(0, group, &[]);
+                        pass.dispatch_workgroups(
+                            width.div_ceil(SHADOW_TAA_WORKGROUP_SIZE),
+                            height.div_ceil(SHADOW_TAA_WORKGROUP_SIZE),
+                            1,
+                        );
+                    },
+                );
+            }
             graph.render(
                 RenderPassDesc {
                     marker: profiler::marker!("OpaquePass", opaque),
@@ -1090,27 +1162,6 @@ impl Renderer {
                     }
                 },
             );
-            if taa_active && let Some(velocity) = velocity {
-                graph.compute(
-                    ComputePassDesc {
-                        marker: profiler::marker!("TaaResolve", post_processing),
-                        reads: &[scene_color, velocity, depth],
-                        writes: &[],
-                    },
-                    move |pass, _| {
-                        let Some(group) = taa_cell.get() else {
-                            return;
-                        };
-                        pass.set_pipeline(&pipelines.taa);
-                        pass.set_bind_group(0, group, &[]);
-                        pass.dispatch_workgroups(
-                            width.div_ceil(TAA_WORKGROUP_SIZE),
-                            height.div_ceil(TAA_WORKGROUP_SIZE),
-                            1,
-                        );
-                    },
-                );
-            }
             graph.render(
                 RenderPassDesc {
                     marker: profiler::marker!("ToneMappingPass", post_processing),
@@ -1119,7 +1170,7 @@ impl Renderer {
                         load: ColorLoad::Clear(wgpu::Color::BLACK),
                     }],
                     depth: None,
-                    reads: tone_map_reads,
+                    reads: &[scene_color],
                 },
                 move |pass, _| {
                     let Some(group) = tone_map_cell.get() else {
@@ -1162,15 +1213,18 @@ impl Renderer {
             self.hiz_read_groups.remove(&id);
             self.contact_shadow_build_groups
                 .retain(|&(depth_id, contact_id), _| depth_id != id && contact_id != id);
-            self.shadow_groups.remove(&Some(id));
-            self.taa_groups.retain(|&(scene_id, velocity_id, depth_id, _), _| {
-                scene_id != id && velocity_id != id && depth_id != id
+            self.shadow_mask_groups.retain(|&(depth_id, contact_id, raw_id), _| {
+                depth_id != id && contact_id != Some(id) && raw_id != id
             });
+            self.shadow_taa_groups
+                .retain(|&(raw_id, depth_id, _), _| raw_id != id && depth_id != id);
+            self.shadow_groups.retain(|&(_, contact_id), _| contact_id != Some(id));
         }
         let views = acquired?;
+        let depth_pooled = plan.slot(depth).and_then(|slot| views.get(slot));
         let contact_pooled =
             contact_shadows.and_then(|texture| plan.slot(texture)).and_then(|slot| views.get(slot));
-        if let Some(depth_pooled) = plan.slot(depth).and_then(|slot| views.get(slot))
+        if let Some(depth_pooled) = depth_pooled
             && let Some(contact_pooled) = contact_pooled
         {
             let group = cached_contact_shadow_build_group(
@@ -1183,19 +1237,66 @@ impl Renderer {
             );
             contact_shadow_build_group.get_or_init(|| group);
         }
-        if shadows_active && let Some(shadow_targets) = self.cached_shadow_map.targets() {
-            let contact = (
-                contact_pooled.map(|view| view.id),
-                contact_pooled.map_or(self.texture_defaults.white_view(), |view| &view.view),
+        if shadows_active
+            && let Some(shadow_targets) = self.cached_shadow_map.targets()
+            && let Some(raw_shadow_pooled) = raw_shadow_mask
+                .and_then(|texture| plan.slot(texture))
+                .and_then(|slot| views.get(slot))
+            && let Some(depth_pooled) = depth_pooled
+            && let (Some(prev_shadow), Some(prev_depth), Some(curr_shadow), Some(curr_depth)) = (
+                self.shadow_taa_history.prev_shadow_view(),
+                self.shadow_taa_history.prev_depth_view(),
+                self.shadow_taa_history.curr_shadow_view(),
+                self.shadow_taa_history.curr_depth_view(),
+            )
+        {
+            let contact_id = contact_pooled.map(|view| view.id);
+            let contact_view =
+                contact_pooled.map_or(self.texture_defaults.white_view(), |view| &view.view);
+            let mask_group = cached_shadow_mask_group(
+                &mut self.shadow_mask_groups,
+                &gpu.device,
+                &self.layouts.shadow_mask,
+                ShadowMaskBindings {
+                    frame_uniforms: &self.uniforms,
+                    shadow_uniforms: &self.shadow_uniforms,
+                    mask_uniforms: &self.shadow_mask_uniforms,
+                    shadow_sampler: &self.shadow_sampler,
+                    depth: depth_pooled,
+                    shadow_array: &shadow_targets.array_view,
+                    contact_id,
+                    contact_view,
+                    raw_shadow: raw_shadow_pooled,
+                },
             );
+            shadow_mask_group.get_or_init(|| mask_group);
+
+            let write_index = self.shadow_taa_history.write_index();
+            let taa_group = cached_shadow_taa_group(
+                &mut self.shadow_taa_groups,
+                &gpu.device,
+                &self.layouts.shadow_taa,
+                &self.shadow_taa_uniforms,
+                ShadowTaaViews {
+                    raw_shadow: raw_shadow_pooled,
+                    depth: depth_pooled,
+                    prev_shadow,
+                    prev_depth,
+                    curr_shadow,
+                    curr_depth,
+                    write_index,
+                },
+            );
+            shadow_taa_group.get_or_init(|| taa_group);
+
             let group = cached_shadow_group(
                 &mut self.shadow_groups,
                 &gpu.device,
                 &self.layouts.shadows,
                 &self.shadow_uniforms,
-                &self.shadow_sampler,
-                &shadow_targets.array_view,
-                contact,
+                write_index,
+                curr_shadow,
+                (contact_id, contact_view),
             );
             shadow_group.get_or_init(|| group);
         }
@@ -1234,35 +1335,7 @@ impl Renderer {
                 settings.show_ground,
             );
         }
-        if taa_active {
-            if let Some(scene_pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot))
-                && let Some(velocity) = velocity
-                && let Some(velocity_pooled) = plan.slot(velocity).and_then(|slot| views.get(slot))
-                && let Some(depth_pooled) = plan.slot(depth).and_then(|slot| views.get(slot))
-                && let (Some(history_read), Some(history_write)) =
-                    (self.taa_history.read_view(), self.taa_history.write_view())
-            {
-                let group = cached_taa_group(
-                    &mut self.taa_groups,
-                    &gpu.device,
-                    &self.layouts.taa,
-                    &self.taa_uniforms,
-                    &self.sampler,
-                    TaaViews {
-                        scene: scene_pooled,
-                        velocity: velocity_pooled,
-                        depth: depth_pooled,
-                        history_read,
-                        history_write,
-                        write_index: self.taa_history.write_index(),
-                    },
-                );
-                taa_group.get_or_init(|| group);
-            }
-            if let Some(group) = self.taa_history.write_tone_map_group() {
-                tone_map_group.get_or_init(|| group.clone());
-            }
-        } else if let Some(pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot)) {
+        if let Some(pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot)) {
             let group = cached_tone_map_group(
                 &mut self.tone_map_groups,
                 &gpu.device,
@@ -1289,7 +1362,6 @@ impl Renderer {
             wireframe: pipelines.wireframe.is_some(),
             shadows_enabled: shadows_active,
             contact_shadows_enabled: contact_active,
-            taa_enabled: taa_active,
         };
         if self.graph_cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
             let (textures, passes) = graph.describe(&plan);
@@ -1351,13 +1423,15 @@ impl Renderer {
         if prepass && let Some(scene) = self.scene.as_mut() {
             scene.swap_visibility();
         }
-        self.prev_view_projection = Some(unjittered_vp);
+        self.prev_view_projection = Some(view_projection);
         self.prev_camera = Some(*target.camera);
-        self.prev_taa_active = taa_active;
-        self.prev_debug_view = Some(debug_view);
-        if taa_active {
-            self.taa_history.swap();
-            self.taa_frame_index = self.taa_frame_index.wrapping_add(1);
+        self.prev_sun_dir = Some(sun_dir);
+        self.prev_shadows_active = shadows_active;
+        self.prev_contact_active = contact_active;
+        self.prev_show_ground = settings.show_ground;
+        if shadows_active {
+            self.shadow_taa_history.advance();
+            self.shadow_frame_index = self.shadow_frame_index.wrapping_add(1);
         }
         Ok(capture_result)
     }
@@ -1586,8 +1660,7 @@ fn create_shadow_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     uniforms: &wgpu::Buffer,
-    shadow_view: &wgpu::TextureView,
-    sampler: &wgpu::Sampler,
+    shadow_mask_view: &wgpu::TextureView,
     contact_view: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1597,11 +1670,10 @@ fn create_shadow_bind_group(
             wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(shadow_view),
+                resource: wgpu::BindingResource::TextureView(shadow_mask_view),
             },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
             wgpu::BindGroupEntry {
-                binding: 3,
+                binding: 2,
                 resource: wgpu::BindingResource::TextureView(contact_view),
             },
         ],
@@ -1646,18 +1718,117 @@ fn cached_contact_shadow_build_group(
 }
 
 fn cached_shadow_group(
-    groups: &mut HashMap<Option<PooledTextureId>, wgpu::BindGroup>,
+    groups: &mut HashMap<(usize, Option<PooledTextureId>), wgpu::BindGroup>,
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     uniforms: &wgpu::Buffer,
-    sampler: &wgpu::Sampler,
-    shadow_view: &wgpu::TextureView,
+    write_index: usize,
+    shadow_mask_view: &wgpu::TextureView,
     (contact_id, contact_view): (Option<PooledTextureId>, &wgpu::TextureView),
 ) -> wgpu::BindGroup {
     groups
-        .entry(contact_id)
+        .entry((write_index, contact_id))
         .or_insert_with(|| {
-            create_shadow_bind_group(device, layout, uniforms, shadow_view, sampler, contact_view)
+            create_shadow_bind_group(device, layout, uniforms, shadow_mask_view, contact_view)
+        })
+        .clone()
+}
+
+fn cached_shadow_mask_group(
+    groups: &mut HashMap<
+        (PooledTextureId, Option<PooledTextureId>, PooledTextureId),
+        wgpu::BindGroup,
+    >,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    bindings: ShadowMaskBindings<'_>,
+) -> wgpu::BindGroup {
+    groups
+        .entry((bindings.depth.id, bindings.contact_id, bindings.raw_shadow.id))
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadow mask"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: bindings.frame_uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: bindings.shadow_uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: bindings.mask_uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&bindings.depth.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(bindings.shadow_array),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Sampler(bindings.shadow_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(bindings.contact_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(&bindings.raw_shadow.view),
+                    },
+                ],
+            })
+        })
+        .clone()
+}
+
+fn cached_shadow_taa_group(
+    groups: &mut HashMap<(PooledTextureId, PooledTextureId, usize), wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+    views: ShadowTaaViews<'_>,
+) -> wgpu::BindGroup {
+    groups
+        .entry((views.raw_shadow.id, views.depth.id, views.write_index))
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadow taa"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&views.raw_shadow.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&views.depth.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(views.prev_shadow),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(views.prev_depth),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(views.curr_shadow),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(views.curr_depth),
+                    },
+                ],
+            })
         })
         .clone()
 }
@@ -1752,55 +1923,6 @@ fn cached_hiz_read_group(
         .clone()
 }
 
-fn cached_taa_group(
-    groups: &mut HashMap<
-        (PooledTextureId, PooledTextureId, PooledTextureId, usize),
-        wgpu::BindGroup,
-    >,
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    uniforms: &wgpu::Buffer,
-    sampler: &wgpu::Sampler,
-    views: TaaViews<'_>,
-) -> wgpu::BindGroup {
-    groups
-        .entry((views.scene.id, views.velocity.id, views.depth.id, views.write_index))
-        .or_insert_with(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("taa"),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&views.scene.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(views.history_read),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&views.velocity.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&views.depth.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::Sampler(sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(views.history_write),
-                    },
-                ],
-            })
-        })
-        .clone()
-}
-
 fn cached_tone_map_group(
     groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
     device: &wgpu::Device,
@@ -1886,14 +2008,10 @@ fn frame_uniforms(
     settings: &RenderSettings,
     debug_view: DebugView,
     view_projection: Mat4,
-    unjittered_view_projection: Mat4,
-    prev_view_projection: Mat4,
 ) -> FrameUniforms {
     let light = settings.light;
     FrameUniforms {
         view_projection: view_projection.to_cols_array_2d(),
-        unjittered_view_projection: unjittered_view_projection.to_cols_array_2d(),
-        prev_view_projection: prev_view_projection.to_cols_array_2d(),
         camera_position: camera.position.to_array(),
         exposure: settings.exposure(),
         to_light: light.to_light.to_array(),

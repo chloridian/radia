@@ -39,7 +39,6 @@ const MIN_MESH_CAPACITY: usize = 64;
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct GpuInstance {
     rows: [[f32; 4]; 3],
-    prev_rows: [[f32; 4]; 3],
     material: u32,
     mesh: u32,
     reserved: [u32; 2],
@@ -52,10 +51,8 @@ impl GpuInstance {
         let row = |axis: usize| {
             [matrix.x_axis[axis], matrix.y_axis[axis], matrix.z_axis[axis], translation[axis]]
         };
-        let rows = [row(0), row(1), row(2)];
         Self {
-            rows,
-            prev_rows: rows,
+            rows: [row(0), row(1), row(2)],
             material,
             mesh: u32::try_from(mesh).unwrap_or(u32::MAX),
             reserved: [0; 2],

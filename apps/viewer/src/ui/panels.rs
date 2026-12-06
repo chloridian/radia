@@ -15,7 +15,7 @@ use crate::{
 
 const TONE_MAPPERS: [(ToneMapper, &str); 2] =
     [(ToneMapper::AgX, "AgX"), (ToneMapper::PbrNeutral, "PBR Neutral")];
-const DEBUG_VIEWS: [(DebugView, &str); 11] = [
+const DEBUG_VIEWS: [(DebugView, &str); 10] = [
     (DebugView::Lit, "Lit"),
     (DebugView::BaseColor, "Base color"),
     (DebugView::Normal, "Normal"),
@@ -26,7 +26,6 @@ const DEBUG_VIEWS: [(DebugView, &str); 11] = [
     (DebugView::Wireframe, "Wireframe"),
     (DebugView::ShadowCascades, "Shadow cascades"),
     (DebugView::ContactShadows, "Contact shadows"),
-    (DebugView::Velocity, "Velocity"),
 ];
 const DEFAULT_FRAME_LIMIT: u32 = 60;
 
@@ -152,10 +151,6 @@ fn settings_editor(ui: &mut egui::Ui, edited: &mut Settings) {
         ui.label("Contact shadows");
         ui.add_enabled(render.shadows, Checkbox::new(&mut render.contact_shadows, ""))
             .on_disabled_hover_text("Enable shadows to use contact shadows");
-        ui.end_row();
-
-        ui.label("TAA");
-        ui.checkbox(&mut render.taa, "");
         ui.end_row();
 
         ui.label("Vsync");

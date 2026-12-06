@@ -23,42 +23,44 @@ const CASCADE_COLORS: array<vec3f, 4> = array<vec3f, 4>(
 );
 const CASCADE_OUTSIDE_COLOR: vec3f = vec3f(0.5, 0.5, 0.5);
 
-@group(3) @binding(0) var<uniform> shadows: ShadowUniforms;
-@group(3) @binding(1) var shadow_map: texture_depth_2d_array;
-@group(3) @binding(2) var shadow_sampler: sampler_comparison;
-@group(3) @binding(3) var contact_shadow_map: texture_2d<f32>;
-
-fn select_cascade(view_depth: f32) -> u32 {
-    if view_depth < shadows.cascade_splits[0] {
+fn select_cascade(cascade_splits: vec4f, view_depth: f32) -> u32 {
+    if view_depth < cascade_splits[0] {
         return 0u;
     }
-    if view_depth < shadows.cascade_splits[1] {
+    if view_depth < cascade_splits[1] {
         return 1u;
     }
-    if view_depth < shadows.cascade_splits[2] {
+    if view_depth < cascade_splits[2] {
         return 2u;
     }
     return 3u;
 }
 
-fn cascade_blend_weight(view_depth: f32, cascade: u32) -> f32 {
+fn cascade_blend_weight(cascade_splits: vec4f, blend_fraction: f32, view_depth: f32, cascade: u32) -> f32 {
     if cascade >= 3u {
         return 0.0;
     }
     var split_near = 0.0;
     if cascade > 0u {
-        split_near = shadows.cascade_splits[cascade - 1u];
+        split_near = cascade_splits[cascade - 1u];
     }
-    let split_far = shadows.cascade_splits[cascade];
-    let band = (split_far - split_near) * shadows.blend_fraction;
+    let split_far = cascade_splits[cascade];
+    let band = (split_far - split_near) * blend_fraction;
     if band <= 0.0 {
         return 0.0;
     }
     return saturate((view_depth - (split_far - band)) / band);
 }
 
-fn sample_pcf_7x7(uv: vec2f, layer: i32, compare_z: f32) -> f32 {
-    let res = f32(shadows.resolution);
+fn sample_pcf_7x7(
+    map: texture_depth_2d_array,
+    samp: sampler_comparison,
+    resolution: u32,
+    uv: vec2f,
+    layer: i32,
+    compare_z: f32,
+) -> f32 {
+    let res = f32(resolution);
     let inv_res = 1.0 / res;
     let texel = uv * res - vec2f(0.5);
     let base = floor(texel);
@@ -84,8 +86,8 @@ fn sample_pcf_7x7(uv: vec2f, layer: i32, compare_z: f32) -> f32 {
     for (var iy = 0u; iy < 4u; iy = iy + 1u) {
         for (var ix = 0u; ix < 4u; ix = ix + 1u) {
             visibility += (wx[ix] * wy[iy]) * textureSampleCompareLevel(
-                shadow_map,
-                shadow_sampler,
+                map,
+                samp,
                 base_uv + vec2f(ox[ix], oy[iy]) * inv_res,
                 layer,
                 compare_z,
@@ -95,8 +97,15 @@ fn sample_pcf_7x7(uv: vec2f, layer: i32, compare_z: f32) -> f32 {
     return visibility * (1.0 / 256.0);
 }
 
-fn sample_pcf_5x5(uv: vec2f, layer: i32, compare_z: f32) -> f32 {
-    let res = f32(shadows.resolution);
+fn sample_pcf_5x5(
+    map: texture_depth_2d_array,
+    samp: sampler_comparison,
+    resolution: u32,
+    uv: vec2f,
+    layer: i32,
+    compare_z: f32,
+) -> f32 {
+    let res = f32(resolution);
     let inv_res = 1.0 / res;
     let texel = uv * res - vec2f(0.5);
     let base = floor(texel);
@@ -112,8 +121,8 @@ fn sample_pcf_5x5(uv: vec2f, layer: i32, compare_z: f32) -> f32 {
     for (var iy = 0u; iy < 3u; iy = iy + 1u) {
         for (var ix = 0u; ix < 3u; ix = ix + 1u) {
             visibility += (wx[ix] * wy[iy]) * textureSampleCompareLevel(
-                shadow_map,
-                shadow_sampler,
+                map,
+                samp,
                 base_uv + vec2f(ox[ix], oy[iy]) * inv_res,
                 layer,
                 compare_z,
@@ -123,8 +132,15 @@ fn sample_pcf_5x5(uv: vec2f, layer: i32, compare_z: f32) -> f32 {
     return visibility * (1.0 / 81.0);
 }
 
-fn sample_pcf_3x3(uv: vec2f, layer: i32, compare_z: f32) -> f32 {
-    let res = f32(shadows.resolution);
+fn sample_pcf_3x3(
+    map: texture_depth_2d_array,
+    samp: sampler_comparison,
+    resolution: u32,
+    uv: vec2f,
+    layer: i32,
+    compare_z: f32,
+) -> f32 {
+    let res = f32(resolution);
     let inv_res = 1.0 / res;
     let texel = uv * res - vec2f(0.5);
     let base = floor(texel);
@@ -140,8 +156,8 @@ fn sample_pcf_3x3(uv: vec2f, layer: i32, compare_z: f32) -> f32 {
     for (var iy = 0u; iy < 2u; iy = iy + 1u) {
         for (var ix = 0u; ix < 2u; ix = ix + 1u) {
             visibility += (wx[ix] * wy[iy]) * textureSampleCompareLevel(
-                shadow_map,
-                shadow_sampler,
+                map,
+                samp,
                 base_uv + vec2f(ox[ix], oy[iy]) * inv_res,
                 layer,
                 compare_z,
@@ -151,18 +167,24 @@ fn sample_pcf_3x3(uv: vec2f, layer: i32, compare_z: f32) -> f32 {
     return visibility * (1.0 / 16.0);
 }
 
-fn sample_cascade(
+fn sample_cascade_pcf(
+    map: texture_depth_2d_array,
+    samp: sampler_comparison,
+    view_projection: mat4x4f,
+    texel_size: f32,
+    depth_range: f32,
+    resolution: u32,
+    to_light: vec3f,
     world_pos: vec3f,
     geometric_normal: vec3f,
     cascade: u32,
+    jitter_texels: vec2f,
 ) -> f32 {
-    let texel_size = shadows.texel_sizes[cascade];
-    let to_light = safe_normalize(frame.to_light, vec3f(0.0, 1.0, 0.0));
     let n_dot_l = saturate(dot(geometric_normal, to_light));
     let slope_factor = sqrt(saturate(1.0 - n_dot_l * n_dot_l));
     let normal_bias = texel_size * (0.25 + 1.5 * slope_factor);
     let biased_world = world_pos + geometric_normal * normal_bias;
-    let clip = shadows.view_projections[cascade] * vec4f(biased_world, 1.0);
+    let clip = view_projection * vec4f(biased_world, 1.0);
     let ndc = clip.xyz / clip.w;
     let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     let receiver_z = ndc.z;
@@ -170,75 +192,38 @@ fn sample_cascade(
         return 1.0;
     }
 
+    let inv_res = 1.0 / f32(resolution);
+    let jittered_uv = uv + jitter_texels * inv_res;
     let layer = i32(cascade);
-    let depth_range = max(shadows.depth_ranges[cascade], 1.0);
-    let depth_bias = (texel_size * 0.35) / depth_range;
+    let depth_bias = (texel_size * 0.35) / max(depth_range, 1.0);
     let compare_z = receiver_z - depth_bias;
 
     if cascade == 0u {
-        return sample_pcf_7x7(uv, layer, compare_z);
+        return sample_pcf_7x7(map, samp, resolution, jittered_uv, layer, compare_z);
     }
     if cascade == 1u {
-        return sample_pcf_5x5(uv, layer, compare_z);
+        return sample_pcf_5x5(map, samp, resolution, jittered_uv, layer, compare_z);
     }
-    return sample_pcf_3x3(uv, layer, compare_z);
-}
-
-fn sample_sun_shadow(
-    world_pos: vec3f,
-    geometric_normal: vec3f,
-    view_depth: f32,
-    pixel_pos: vec2f,
-) -> f32 {
-    if shadows.enabled == 0u || view_depth <= 0.0 || view_depth >= shadows.cascade_splits[3] {
-        return 1.0;
-    }
-    let cascade = select_cascade(view_depth);
-    let blend = cascade_blend_weight(view_depth, cascade);
-    var shadow = sample_cascade(world_pos, geometric_normal, cascade);
-    if blend > 0.0 && cascade < 3u {
-        let next_shadow = sample_cascade(world_pos, geometric_normal, cascade + 1u);
-        shadow = mix(shadow, next_shadow, blend);
-    }
-    if shadows.contact_enabled != 0u {
-        let to_light = safe_normalize(frame.to_light, vec3f(0.0, 1.0, 0.0));
-        let n_dot_l = saturate(dot(geometric_normal, to_light));
-        let dist_weight = 1.0 - smoothstep(8.0, 18.0, view_depth);
-        let ndotl_weight = smoothstep(0.0, 0.18, n_dot_l);
-        let contact_weight = dist_weight * ndotl_weight;
-        let raw_contact = textureLoad(contact_shadow_map, vec2i(pixel_pos), 0).r;
-        let contact = mix(1.0, raw_contact, contact_weight);
-        shadow = min(shadow, contact);
-    }
-    let max_dist = shadows.cascade_splits[3];
-    let dist_fade = smoothstep(max_dist * 0.85, max_dist, view_depth);
-    return mix(shadow, 1.0, dist_fade);
+    return sample_pcf_3x3(map, samp, resolution, jittered_uv, layer, compare_z);
 }
 
 fn cascade_debug_color(
-    world_pos: vec3f,
-    geometric_normal: vec3f,
+    cascade_splits: vec4f,
+    blend_fraction: f32,
+    enabled: u32,
+    shadow: f32,
     view_depth: f32,
-    pixel_pos: vec2f,
 ) -> vec3f {
-    let shadow = sample_sun_shadow(world_pos, geometric_normal, view_depth, pixel_pos);
     let shade_factor = 0.35 + 0.65 * shadow;
-    if shadows.enabled == 0u || view_depth <= 0.0 || view_depth >= shadows.cascade_splits[3] {
+    if enabled == 0u || view_depth <= 0.0 || view_depth >= cascade_splits[3] {
         return CASCADE_OUTSIDE_COLOR * shade_factor;
     }
-    let cascade = select_cascade(view_depth);
+    let cascade = select_cascade(cascade_splits, view_depth);
     let colors = CASCADE_COLORS;
     var tint = colors[cascade];
-    let blend = cascade_blend_weight(view_depth, cascade);
+    let blend = cascade_blend_weight(cascade_splits, blend_fraction, view_depth, cascade);
     if blend > 0.0 {
         tint = mix(tint, colors[cascade + 1u], blend);
     }
     return tint * shade_factor;
-}
-
-fn contact_shadow_debug(pixel_pos: vec2f) -> f32 {
-    if shadows.contact_enabled != 0u {
-        return textureLoad(contact_shadow_map, vec2i(pixel_pos), 0).r;
-    }
-    return 1.0;
 }

@@ -68,12 +68,10 @@ pub fn settings_state(settings: &Settings) -> SettingsState {
             DebugView::Wireframe => mcp::DebugView::Wireframe,
             DebugView::ShadowCascades => mcp::DebugView::ShadowCascades,
             DebugView::ContactShadows => mcp::DebugView::ContactShadows,
-            DebugView::Velocity => mcp::DebugView::Velocity,
         },
         show_ground: render.show_ground,
         shadows: render.shadows,
         contact_shadows: render.contact_shadows,
-        taa: render.taa,
         panels: settings.panels,
         profiler_window: settings.profiler_window,
     }
@@ -115,7 +113,6 @@ pub fn settings_patch(
         show_ground: change.show_ground,
         shadows: change.shadows,
         contact_shadows: change.contact_shadows,
-        taa: change.taa,
         panels: change.panels,
         profiler_window: change.profiler_window,
     })
@@ -133,7 +130,6 @@ pub fn debug_view(view: mcp::DebugView) -> DebugView {
         mcp::DebugView::Wireframe => DebugView::Wireframe,
         mcp::DebugView::ShadowCascades => DebugView::ShadowCascades,
         mcp::DebugView::ContactShadows => DebugView::ContactShadows,
-        mcp::DebugView::Velocity => DebugView::Velocity,
     }
 }
 

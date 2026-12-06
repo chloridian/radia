@@ -18,9 +18,9 @@ mod resources;
 mod scene;
 mod settings;
 mod shader;
+mod shadow_taa;
 mod shadows;
 mod surface;
-mod taa;
 mod thread;
 mod timing;
 
