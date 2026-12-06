@@ -22,26 +22,26 @@ const FILES: [&str; 26] = [
     "lib/cull_common.wgsl",
     "lib/shadows.wgsl",
     "lib/atmosphere.wgsl",
-    "passes/cull.wgsl",
-    "passes/hiz.wgsl",
-    "passes/shadow_cull.wgsl",
-    "passes/shadow_depth.wgsl",
-    "passes/contact_shadows.wgsl",
-    "passes/shadow_mask.wgsl",
-    "passes/shadow_taa.wgsl",
-    "passes/sky_transmittance.wgsl",
-    "passes/sky_multiscatter.wgsl",
-    "passes/sky_view.wgsl",
-    "passes/sky_aerial.wgsl",
-    "passes/sky_pass.wgsl",
-    "passes/ibl_brdf_lut.wgsl",
-    "passes/ibl_env_capture.wgsl",
-    "passes/ibl_env_capture_equirect.wgsl",
-    "passes/ibl_prefilter.wgsl",
-    "passes/ibl_irradiance_sh.wgsl",
+    "passes/culling/cull.wgsl",
+    "passes/culling/hiz.wgsl",
+    "passes/shadows/cull.wgsl",
+    "passes/shadows/depth.wgsl",
+    "passes/shadows/contact.wgsl",
+    "passes/shadows/mask.wgsl",
+    "passes/shadows/taa.wgsl",
+    "passes/sky/transmittance.wgsl",
+    "passes/sky/multiscatter.wgsl",
+    "passes/sky/view.wgsl",
+    "passes/sky/aerial.wgsl",
+    "passes/sky/render.wgsl",
+    "passes/ibl/brdf_lut.wgsl",
+    "passes/ibl/capture_sky.wgsl",
+    "passes/ibl/capture_equirect.wgsl",
+    "passes/ibl/prefilter.wgsl",
+    "passes/ibl/irradiance_sh.wgsl",
     "passes/opaque.wgsl",
-    "passes/tone_map.wgsl",
-    "passes/copy.wgsl",
+    "passes/post/tone_map.wgsl",
+    "passes/post/copy.wgsl",
 ];
 #[cfg(not(debug_assertions))]
 const BUILT_IN: [(&str, &str); 26] = [
@@ -51,29 +51,29 @@ const BUILT_IN: [(&str, &str); 26] = [
     ("lib/cull_common.wgsl", include_str!("../../shaders/lib/cull_common.wgsl")),
     ("lib/shadows.wgsl", include_str!("../../shaders/lib/shadows.wgsl")),
     ("lib/atmosphere.wgsl", include_str!("../../shaders/lib/atmosphere.wgsl")),
-    ("passes/cull.wgsl", include_str!("../../shaders/passes/cull.wgsl")),
-    ("passes/hiz.wgsl", include_str!("../../shaders/passes/hiz.wgsl")),
-    ("passes/shadow_cull.wgsl", include_str!("../../shaders/passes/shadow_cull.wgsl")),
-    ("passes/shadow_depth.wgsl", include_str!("../../shaders/passes/shadow_depth.wgsl")),
-    ("passes/contact_shadows.wgsl", include_str!("../../shaders/passes/contact_shadows.wgsl")),
-    ("passes/shadow_mask.wgsl", include_str!("../../shaders/passes/shadow_mask.wgsl")),
-    ("passes/shadow_taa.wgsl", include_str!("../../shaders/passes/shadow_taa.wgsl")),
-    ("passes/sky_transmittance.wgsl", include_str!("../../shaders/passes/sky_transmittance.wgsl")),
-    ("passes/sky_multiscatter.wgsl", include_str!("../../shaders/passes/sky_multiscatter.wgsl")),
-    ("passes/sky_view.wgsl", include_str!("../../shaders/passes/sky_view.wgsl")),
-    ("passes/sky_aerial.wgsl", include_str!("../../shaders/passes/sky_aerial.wgsl")),
-    ("passes/sky_pass.wgsl", include_str!("../../shaders/passes/sky_pass.wgsl")),
-    ("passes/ibl_brdf_lut.wgsl", include_str!("../../shaders/passes/ibl_brdf_lut.wgsl")),
-    ("passes/ibl_env_capture.wgsl", include_str!("../../shaders/passes/ibl_env_capture.wgsl")),
+    ("passes/culling/cull.wgsl", include_str!("../../shaders/passes/culling/cull.wgsl")),
+    ("passes/culling/hiz.wgsl", include_str!("../../shaders/passes/culling/hiz.wgsl")),
+    ("passes/shadows/cull.wgsl", include_str!("../../shaders/passes/shadows/cull.wgsl")),
+    ("passes/shadows/depth.wgsl", include_str!("../../shaders/passes/shadows/depth.wgsl")),
+    ("passes/shadows/contact.wgsl", include_str!("../../shaders/passes/shadows/contact.wgsl")),
+    ("passes/shadows/mask.wgsl", include_str!("../../shaders/passes/shadows/mask.wgsl")),
+    ("passes/shadows/taa.wgsl", include_str!("../../shaders/passes/shadows/taa.wgsl")),
+    ("passes/sky/transmittance.wgsl", include_str!("../../shaders/passes/sky/transmittance.wgsl")),
+    ("passes/sky/multiscatter.wgsl", include_str!("../../shaders/passes/sky/multiscatter.wgsl")),
+    ("passes/sky/view.wgsl", include_str!("../../shaders/passes/sky/view.wgsl")),
+    ("passes/sky/aerial.wgsl", include_str!("../../shaders/passes/sky/aerial.wgsl")),
+    ("passes/sky/render.wgsl", include_str!("../../shaders/passes/sky/render.wgsl")),
+    ("passes/ibl/brdf_lut.wgsl", include_str!("../../shaders/passes/ibl/brdf_lut.wgsl")),
+    ("passes/ibl/capture_sky.wgsl", include_str!("../../shaders/passes/ibl/capture_sky.wgsl")),
     (
-        "passes/ibl_env_capture_equirect.wgsl",
-        include_str!("../../shaders/passes/ibl_env_capture_equirect.wgsl"),
+        "passes/ibl/capture_equirect.wgsl",
+        include_str!("../../shaders/passes/ibl/capture_equirect.wgsl"),
     ),
-    ("passes/ibl_prefilter.wgsl", include_str!("../../shaders/passes/ibl_prefilter.wgsl")),
-    ("passes/ibl_irradiance_sh.wgsl", include_str!("../../shaders/passes/ibl_irradiance_sh.wgsl")),
+    ("passes/ibl/prefilter.wgsl", include_str!("../../shaders/passes/ibl/prefilter.wgsl")),
+    ("passes/ibl/irradiance_sh.wgsl", include_str!("../../shaders/passes/ibl/irradiance_sh.wgsl")),
     ("passes/opaque.wgsl", include_str!("../../shaders/passes/opaque.wgsl")),
-    ("passes/tone_map.wgsl", include_str!("../../shaders/passes/tone_map.wgsl")),
-    ("passes/copy.wgsl", include_str!("../../shaders/passes/copy.wgsl")),
+    ("passes/post/tone_map.wgsl", include_str!("../../shaders/passes/post/tone_map.wgsl")),
+    ("passes/post/copy.wgsl", include_str!("../../shaders/passes/post/copy.wgsl")),
 ];
 pub(crate) const OPAQUE: Program = Program {
     name: "opaque",
@@ -87,60 +87,60 @@ pub(crate) const OPAQUE: Program = Program {
 };
 pub(crate) const TONE_MAP: Program = Program {
     name: "tone map",
-    files: &["lib/common.wgsl", "lib/fullscreen.wgsl", "passes/tone_map.wgsl"],
+    files: &["lib/common.wgsl", "lib/fullscreen.wgsl", "passes/post/tone_map.wgsl"],
 };
 pub(crate) const COPY: Program =
-    Program { name: "copy", files: &["lib/fullscreen.wgsl", "passes/copy.wgsl"] };
+    Program { name: "copy", files: &["lib/fullscreen.wgsl", "passes/post/copy.wgsl"] };
 pub(crate) const CULL: Program =
-    Program { name: "cull", files: &["lib/cull_common.wgsl", "passes/cull.wgsl"] };
-pub(crate) const HIZ: Program = Program { name: "hiz", files: &["passes/hiz.wgsl"] };
+    Program { name: "cull", files: &["lib/cull_common.wgsl", "passes/culling/cull.wgsl"] };
+pub(crate) const HIZ: Program = Program { name: "hiz", files: &["passes/culling/hiz.wgsl"] };
 pub(crate) const SHADOW_CULL: Program =
-    Program { name: "shadow cull", files: &["lib/cull_common.wgsl", "passes/shadow_cull.wgsl"] };
+    Program { name: "shadow cull", files: &["lib/cull_common.wgsl", "passes/shadows/cull.wgsl"] };
 pub(crate) const SHADOW_DEPTH: Program =
-    Program { name: "shadow depth", files: &["passes/shadow_depth.wgsl"] };
+    Program { name: "shadow depth", files: &["passes/shadows/depth.wgsl"] };
 pub(crate) const CONTACT_SHADOWS: Program =
-    Program { name: "contact shadows", files: &["passes/contact_shadows.wgsl"] };
+    Program { name: "contact shadows", files: &["passes/shadows/contact.wgsl"] };
 pub(crate) const SHADOW_MASK: Program = Program {
     name: "shadow mask",
-    files: &["lib/common.wgsl", "lib/shadows.wgsl", "passes/shadow_mask.wgsl"],
+    files: &["lib/common.wgsl", "lib/shadows.wgsl", "passes/shadows/mask.wgsl"],
 };
 pub(crate) const SHADOW_TAA: Program =
-    Program { name: "shadow taa", files: &["passes/shadow_taa.wgsl"] };
+    Program { name: "shadow taa", files: &["passes/shadows/taa.wgsl"] };
 pub(crate) const SKY_TRANSMITTANCE: Program = Program {
     name: "sky transmittance",
-    files: &["lib/atmosphere.wgsl", "passes/sky_transmittance.wgsl"],
+    files: &["lib/atmosphere.wgsl", "passes/sky/transmittance.wgsl"],
 };
 pub(crate) const SKY_MULTISCATTER: Program = Program {
     name: "sky multiscatter",
-    files: &["lib/atmosphere.wgsl", "passes/sky_multiscatter.wgsl"],
+    files: &["lib/atmosphere.wgsl", "passes/sky/multiscatter.wgsl"],
 };
 pub(crate) const SKY_VIEW: Program =
-    Program { name: "sky view", files: &["lib/atmosphere.wgsl", "passes/sky_view.wgsl"] };
+    Program { name: "sky view", files: &["lib/atmosphere.wgsl", "passes/sky/view.wgsl"] };
 pub(crate) const SKY_AERIAL: Program =
-    Program { name: "sky aerial", files: &["lib/atmosphere.wgsl", "passes/sky_aerial.wgsl"] };
+    Program { name: "sky aerial", files: &["lib/atmosphere.wgsl", "passes/sky/aerial.wgsl"] };
 pub(crate) const SKY_PASS: Program = Program {
     name: "sky pass",
     files: &[
         "lib/common.wgsl",
         "lib/fullscreen.wgsl",
         "lib/atmosphere.wgsl",
-        "passes/sky_pass.wgsl",
+        "passes/sky/render.wgsl",
     ],
 };
 pub(crate) const IBL_BRDF_LUT: Program =
-    Program { name: "ibl brdf lut", files: &["passes/ibl_brdf_lut.wgsl"] };
+    Program { name: "ibl brdf lut", files: &["passes/ibl/brdf_lut.wgsl"] };
 pub(crate) const IBL_ENV_CAPTURE: Program = Program {
     name: "ibl env capture",
-    files: &["lib/atmosphere.wgsl", "passes/ibl_env_capture.wgsl"],
+    files: &["lib/atmosphere.wgsl", "passes/ibl/capture_sky.wgsl"],
 };
 pub(crate) const IBL_ENV_CAPTURE_EQUIRECT: Program = Program {
     name: "ibl env capture equirect",
-    files: &["lib/atmosphere.wgsl", "passes/ibl_env_capture_equirect.wgsl"],
+    files: &["lib/atmosphere.wgsl", "passes/ibl/capture_equirect.wgsl"],
 };
 pub(crate) const IBL_PREFILTER: Program =
-    Program { name: "ibl prefilter", files: &["passes/ibl_prefilter.wgsl"] };
+    Program { name: "ibl prefilter", files: &["passes/ibl/prefilter.wgsl"] };
 pub(crate) const IBL_IRRADIANCE_SH: Program =
-    Program { name: "ibl irradiance sh", files: &["passes/ibl_irradiance_sh.wgsl"] };
+    Program { name: "ibl irradiance sh", files: &["passes/ibl/irradiance_sh.wgsl"] };
 const MAX_ERROR_BYTES: usize = 256;
 const ELLIPSIS: &str = "...";
 
