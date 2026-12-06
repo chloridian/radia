@@ -10,6 +10,23 @@ struct Surface {
     normal: vec3f,
 }
 
+struct IblIrradiance {
+    coeffs: array<vec4f, 9>,
+}
+
+fn evaluate_sh_irradiance(n: vec3f, sh: IblIrradiance) -> vec3f {
+    var irradiance = sh.coeffs[0].rgb * 0.28209479;
+    irradiance += sh.coeffs[1].rgb * (0.48860251 * n.y);
+    irradiance += sh.coeffs[2].rgb * (0.48860251 * n.z);
+    irradiance += sh.coeffs[3].rgb * (0.48860251 * n.x);
+    irradiance += sh.coeffs[4].rgb * (1.09254843 * n.x * n.y);
+    irradiance += sh.coeffs[5].rgb * (1.09254843 * n.y * n.z);
+    irradiance += sh.coeffs[6].rgb * (0.31539157 * (3.0 * n.z * n.z - 1.0));
+    irradiance += sh.coeffs[7].rgb * (1.09254843 * n.x * n.z);
+    irradiance += sh.coeffs[8].rgb * (0.54627422 * (n.x * n.x - n.y * n.y));
+    return max(irradiance, vec3f(0.0));
+}
+
 fn ggx_distribution(n_dot_h: f32, alpha: f32) -> f32 {
     let alpha_squared = alpha * alpha;
     let denom = n_dot_h * n_dot_h * (alpha_squared - 1.0) + 1.0;
@@ -28,7 +45,14 @@ fn schlick_fresnel(f0: vec3f, v_dot_h: f32) -> vec3f {
     return f0 + (vec3f(1.0) - f0) * weight;
 }
 
-fn shade(surface: Surface, to_view: vec3f, shadow: f32) -> vec3f {
+fn shade(
+    surface: Surface,
+    to_view: vec3f,
+    shadow: f32,
+    diffuse_irradiance: vec3f,
+    prefiltered: vec3f,
+    env_brdf: vec2f,
+) -> vec3f {
     let normal = surface.normal;
     let to_light = safe_normalize(frame.to_light, vec3f(0.0, 1.0, 0.0));
     let half_vector = safe_normalize(to_view + to_light, normal);
@@ -42,5 +66,13 @@ fn shade(surface: Surface, to_view: vec3f, shadow: f32) -> vec3f {
     let fresnel = schlick_fresnel(f0, v_dot_h);
     let specular = ggx_distribution(n_dot_h, alpha) * smith_visibility(n_dot_v, n_dot_l, alpha) * fresnel;
     let direct = (diffuse_color / PI + specular) * frame.light * n_dot_l * shadow;
-    return direct + frame.ambient * (diffuse_color + f0);
+
+    let fss_ess = f0 * env_brdf.x + vec3f(env_brdf.y);
+    let ess = env_brdf.x + env_brdf.y;
+    let ems = max(1.0 - ess, 0.0);
+    let f_avg = f0 + (vec3f(1.0) - f0) / 21.0;
+    let fms_ems = fss_ess * f_avg * ems / max(vec3f(1.0) - f_avg * ems, vec3f(1e-4));
+    let kd = diffuse_color * max(vec3f(1.0) - fss_ess - fms_ems, vec3f(0.0));
+    let ibl = (kd / PI) * diffuse_irradiance + (fss_ess + fms_ems) * prefiltered;
+    return direct + ibl;
 }

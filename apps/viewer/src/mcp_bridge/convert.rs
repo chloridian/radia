@@ -4,14 +4,13 @@ use assets::{LibraryMap, RecentMap};
 use glam::Vec3;
 use mcp::{
     CategoryMemory, FrameLimit, FrameState, LightState, MapEntry, MapList, MapLoadStatus, MapState,
-    MemoryResource, ObjectState, Objects, PassMs, PassResource, Profile, ProfileQuery,
-    RadianceState, Resources, SavedViewState, SettingsChange, SettingsState, StatsMs,
-    TextureResource, VramState,
+    MemoryResource, ObjectState, Objects, PassMs, PassResource, Profile, ProfileQuery, Resources,
+    SavedViewState, SettingsChange, SettingsState, StatsMs, TextureResource, VramState,
 };
 use profiler::{FrameRecord, GpuFrame, PassMean, Profiler, Stats, Summary, Vram};
 use render::{
-    DebugView, DirectionalLight, MemoryCategory, Radiance, RenderSize, ResourcesSnapshot,
-    SurfaceSize, ToneMapper,
+    DebugView, DirectionalLight, MemoryCategory, RenderSize, ResourcesSnapshot, SurfaceSize,
+    ToneMapper,
 };
 use world::World;
 
@@ -42,8 +41,6 @@ pub fn settings_state(settings: &Settings) -> SettingsState {
             color: render.light.color.to_array(),
             illuminance: render.light.illuminance,
         },
-        ambient: radiance_state(render.ambient),
-        background: radiance_state(render.background),
         fov_degrees: settings.fov_degrees,
         render_size: match render.render_size {
             RenderSize::Window => mcp::RenderSize::Window,
@@ -96,8 +93,6 @@ pub fn settings_patch(
             color: light.color.map_or(current.light.color, Vec3::from_array),
             illuminance: light.illuminance.unwrap_or(current.light.illuminance),
         }),
-        ambient: change.ambient.map(|ambient| radiance(current.ambient, ambient)),
-        background: change.background.map(|background| radiance(current.background, background)),
         fov_degrees: change.fov_degrees,
         render_size,
         frame_limit: change.frame_limit.map(|limit| match limit {
@@ -349,15 +344,4 @@ fn memory_category_name(category: MemoryCategory) -> &'static str {
 
 fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
-}
-
-fn radiance_state(radiance: Radiance) -> RadianceState {
-    RadianceState { color: radiance.color.to_array(), luminance: radiance.luminance }
-}
-
-fn radiance(current: Radiance, change: mcp::RadianceChange) -> Radiance {
-    Radiance {
-        color: change.color.map_or(current.color, Vec3::from_array),
-        luminance: change.luminance.unwrap_or(current.luminance),
-    }
 }

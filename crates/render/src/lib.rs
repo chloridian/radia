@@ -6,6 +6,7 @@ mod culling;
 mod device;
 mod frame;
 mod graph;
+mod ibl;
 mod in_flight;
 mod memory;
 mod off_screen;
@@ -58,7 +59,7 @@ pub use scene::{
     SceneUpdate, Texture, TextureFormat, TextureId, TextureLevel, VertexAttributes,
 };
 pub use settings::{
-    DebugView, DirectionalLight, RENDER_SIDE, Radiance, RenderSettings, RenderSize, ToneMapper,
+    DebugView, DirectionalLight, RENDER_SIDE, RenderSettings, RenderSize, ToneMapper,
 };
 pub use shader::{ShaderError, ShaderMessage};
 pub use thread::{CloseOutcome, RenderStart, RenderThread, SendFailure, ThreadExit, WakeMain};

@@ -3,6 +3,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use crate::{
     atmosphere::ATMOSPHERE_LUT_FORMAT,
     device::{ErrorScope, TEXTURE_SLOTS},
+    ibl::IBL_LUT_FORMAT,
     pass::Pipeline,
     scene::VertexAttributes,
     shader::{self, Program, ShaderError, Sources},
@@ -41,6 +42,10 @@ pub(crate) struct Layouts {
     pub(crate) sky_view: wgpu::BindGroupLayout,
     pub(crate) sky_aerial: wgpu::BindGroupLayout,
     pub(crate) sky_pass: wgpu::BindGroupLayout,
+    pub(crate) ibl_brdf_lut: wgpu::BindGroupLayout,
+    pub(crate) ibl_env_capture: wgpu::BindGroupLayout,
+    pub(crate) ibl_prefilter: wgpu::BindGroupLayout,
+    pub(crate) ibl_irradiance_sh: wgpu::BindGroupLayout,
 }
 
 impl Layouts {
@@ -157,6 +162,36 @@ impl Layouts {
             },
             count: None,
         };
+        let compute_storage_texture_2d_array = |binding, format| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format,
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+            },
+            count: None,
+        };
+        let compute_cube_texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::Cube,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let compute_texture_2d_array = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        };
         let compute_filtering_sampler = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -173,14 +208,34 @@ impl Layouts {
             },
             count: None,
         };
+        let fragment_filterable_cube_texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::Cube,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let fragment_filterable_texture_3d = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        };
         let fragment_filtering_sampler = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         };
-        let fragment_uniform = wgpu::BindGroupLayoutEntry {
-            binding: 0,
+        let fragment_uniform = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
@@ -222,9 +277,15 @@ impl Layouts {
             shadows: layout(
                 "shadows",
                 &[
-                    fragment_uniform,
+                    fragment_uniform(0),
                     fragment_unfilterable_texture(1),
                     fragment_unfilterable_texture(2),
+                    fragment_uniform(3),
+                    fragment_filterable_cube_texture(4),
+                    fragment_filterable_texture(5),
+                    fragment_filterable_texture_3d(6),
+                    fragment_filtering_sampler(7),
+                    fragment_uniform(8),
                 ],
             ),
             shadow_cascade: layout("shadow cascade", &[vertex_uniform]),
@@ -338,11 +399,34 @@ impl Layouts {
             sky_pass: layout(
                 "sky pass",
                 &[
-                    fragment_uniform,
+                    fragment_uniform(0),
                     fragment_filterable_texture(1),
                     fragment_filterable_texture(2),
                     fragment_filtering_sampler(3),
                 ],
+            ),
+            ibl_brdf_lut: layout("ibl brdf lut", &[compute_storage_texture(0, IBL_LUT_FORMAT)]),
+            ibl_env_capture: layout(
+                "ibl env capture",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_filtering_sampler(2),
+                    compute_storage_texture_2d_array(3, IBL_LUT_FORMAT),
+                ],
+            ),
+            ibl_prefilter: layout(
+                "ibl prefilter",
+                &[
+                    compute_uniform(0),
+                    compute_cube_texture(1),
+                    compute_filtering_sampler(2),
+                    compute_storage_texture_2d_array(3, IBL_LUT_FORMAT),
+                ],
+            ),
+            ibl_irradiance_sh: layout(
+                "ibl irradiance sh",
+                &[compute_texture_2d_array(0), compute_storage(1, false)],
             ),
         }
     }
@@ -392,6 +476,10 @@ pub(crate) struct Pipelines {
     pub(crate) sky_view: wgpu::ComputePipeline,
     pub(crate) sky_aerial: wgpu::ComputePipeline,
     pub(crate) sky_pass: Pipeline,
+    pub(crate) ibl_brdf_lut: wgpu::ComputePipeline,
+    pub(crate) ibl_env_capture: wgpu::ComputePipeline,
+    pub(crate) ibl_prefilter: wgpu::ComputePipeline,
+    pub(crate) ibl_irradiance_sh: wgpu::ComputePipeline,
 }
 
 impl Pipelines {
@@ -416,6 +504,10 @@ impl Pipelines {
             "sky_multiscatter",
             "sky_view",
             "sky_aerial",
+            "ibl_brdf_lut",
+            "ibl_env_capture",
+            "ibl_prefilter",
+            "ibl_irradiance_sh",
             "depth_prepass",
             "depth_prepass_mirrored",
             "shadow_depth",
@@ -458,6 +550,10 @@ pub(crate) fn build(
     let sky_view_module = compile(device, sources, &shader::SKY_VIEW)?;
     let sky_aerial_module = compile(device, sources, &shader::SKY_AERIAL)?;
     let sky_pass_module = compile(device, sources, &shader::SKY_PASS)?;
+    let ibl_brdf_lut_module = compile(device, sources, &shader::IBL_BRDF_LUT)?;
+    let ibl_env_capture_module = compile(device, sources, &shader::IBL_ENV_CAPTURE)?;
+    let ibl_prefilter_module = compile(device, sources, &shader::IBL_PREFILTER)?;
+    let ibl_irradiance_sh_module = compile(device, sources, &shader::IBL_IRRADIANCE_SH)?;
     let scope = ErrorScope::push(device);
     let depth_layout =
         pipeline_layout(device, "depth", &[Some(&layouts.frame), Some(&layouts.scene)]);
@@ -498,6 +594,14 @@ pub(crate) fn build(
     let sky_aerial_layout = pipeline_layout(device, "sky aerial", &[Some(&layouts.sky_aerial)]);
     let sky_pass_layout =
         pipeline_layout(device, "sky pass", &[Some(&layouts.frame), Some(&layouts.sky_pass)]);
+    let ibl_brdf_lut_layout =
+        pipeline_layout(device, "ibl brdf lut", &[Some(&layouts.ibl_brdf_lut)]);
+    let ibl_env_capture_layout =
+        pipeline_layout(device, "ibl env capture", &[Some(&layouts.ibl_env_capture)]);
+    let ibl_prefilter_layout =
+        pipeline_layout(device, "ibl prefilter", &[Some(&layouts.ibl_prefilter)]);
+    let ibl_irradiance_sh_layout =
+        pipeline_layout(device, "ibl irradiance sh", &[Some(&layouts.ibl_irradiance_sh)]);
     let depth = |label, front_face| {
         Pipeline::new(
             device,
@@ -775,6 +879,30 @@ pub(crate) fn build(
                 multiview_mask: None,
                 cache,
             },
+        ),
+        ibl_brdf_lut: compute(
+            "ibl brdf lut",
+            &ibl_brdf_lut_layout,
+            &ibl_brdf_lut_module,
+            "cs_ibl_brdf_lut",
+        ),
+        ibl_env_capture: compute(
+            "ibl env capture",
+            &ibl_env_capture_layout,
+            &ibl_env_capture_module,
+            "cs_ibl_env_capture",
+        ),
+        ibl_prefilter: compute(
+            "ibl prefilter",
+            &ibl_prefilter_layout,
+            &ibl_prefilter_module,
+            "cs_ibl_prefilter",
+        ),
+        ibl_irradiance_sh: compute(
+            "ibl irradiance sh",
+            &ibl_irradiance_sh_layout,
+            &ibl_irradiance_sh_module,
+            "cs_ibl_irradiance_sh",
         ),
     };
     if let Some(error) = scope.pop() {

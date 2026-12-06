@@ -6,8 +6,6 @@ struct Frame {
     debug_view: u32,
     light: vec3f,
     tone_mapper: u32,
-    ambient: vec3f,
-    reserved: f32,
 }
 
 const VIEW_LIT: u32 = 0u;

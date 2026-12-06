@@ -120,8 +120,8 @@ struct AtmosphereTargets {
     _aerial: wgpu::Texture,
     _transmittance_view: wgpu::TextureView,
     _multiscatter_view: wgpu::TextureView,
-    _sky_view_view: wgpu::TextureView,
-    _aerial_view: wgpu::TextureView,
+    sky_view_view: wgpu::TextureView,
+    aerial_view: wgpu::TextureView,
     _sampler: wgpu::Sampler,
     groups: AtmosphereBindGroups,
     reservation: Reservation,
@@ -307,8 +307,8 @@ impl AtmosphereResources {
             _aerial: aerial,
             _transmittance_view: transmittance_view,
             _multiscatter_view: multiscatter_view,
-            _sky_view_view: sky_view_view,
-            _aerial_view: aerial_view,
+            sky_view_view,
+            aerial_view,
             _sampler: sampler,
             groups: AtmosphereBindGroups {
                 transmittance: transmittance_group,
@@ -386,6 +386,16 @@ impl AtmosphereResources {
     #[must_use]
     pub(crate) fn sky_pass_group(&self) -> Option<&wgpu::BindGroup> {
         self.targets.as_ref().map(|targets| &targets.groups.sky_pass)
+    }
+
+    #[must_use]
+    pub(crate) fn sky_view_view(&self) -> Option<&wgpu::TextureView> {
+        self.targets.as_ref().map(|targets| &targets.sky_view_view)
+    }
+
+    #[must_use]
+    pub(crate) fn aerial_view(&self) -> Option<&wgpu::TextureView> {
+        self.targets.as_ref().map(|targets| &targets.aerial_view)
     }
 }
 

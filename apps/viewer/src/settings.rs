@@ -2,14 +2,11 @@ use std::ops::RangeInclusive;
 
 use glam::Vec3;
 pub use render::RENDER_SIDE;
-use render::{
-    DebugView, DirectionalLight, Radiance, RenderSettings, RenderSize, SurfaceSize, ToneMapper,
-};
+use render::{DebugView, DirectionalLight, RenderSettings, RenderSize, SurfaceSize, ToneMapper};
 use thiserror::Error;
 
 pub const EV100: RangeInclusive<f32> = -10.0..=24.0;
 pub const ILLUMINANCE: RangeInclusive<f32> = 0.0..=200_000.0;
-pub const LUMINANCE: RangeInclusive<f32> = 0.0..=50_000.0;
 pub const FOV_DEGREES: RangeInclusive<f32> = 30.0..=100.0;
 pub const FRAME_LIMIT: RangeInclusive<u32> = 30..=1000;
 
@@ -27,8 +24,6 @@ pub struct Settings {
 pub struct SettingsPatch {
     pub ev100: Option<f32>,
     pub light: Option<DirectionalLight>,
-    pub ambient: Option<Radiance>,
-    pub background: Option<Radiance>,
     pub fov_degrees: Option<f32>,
     pub render_size: Option<RenderSize>,
     pub frame_limit: Option<Option<u32>>,
@@ -83,12 +78,6 @@ impl Settings {
                 illuminance: within("the light's illuminance", light.illuminance, ILLUMINANCE)?,
             };
         }
-        if let Some(ambient) = patch.ambient {
-            render.ambient = radiance("ambient light", ambient)?;
-        }
-        if let Some(background) = patch.background {
-            render.background = radiance("the background", background)?;
-        }
         if let Some(size) = patch.render_size {
             render.render_size = render_size(size)?;
         }
@@ -132,8 +121,6 @@ impl Settings {
         SettingsPatch {
             ev100: changed(from.ev100, to.ev100),
             light: changed(from.light, to.light),
-            ambient: changed(from.ambient, to.ambient),
-            background: changed(from.background, to.background),
             fov_degrees: changed(self.fov_degrees, other.fov_degrees),
             render_size: changed(from.render_size, to.render_size),
             frame_limit: changed(self.frame_limit, other.frame_limit),
@@ -179,13 +166,6 @@ fn direction(direction: Vec3) -> Result<Vec3, SettingsError> {
         return Err(SettingsError::NotFinite { setting: "the light direction" });
     }
     direction.try_normalize().ok_or(SettingsError::NoDirection)
-}
-
-fn radiance(setting: &'static str, radiance: Radiance) -> Result<Radiance, SettingsError> {
-    Ok(Radiance {
-        color: color(setting, radiance.color)?,
-        luminance: within(setting, radiance.luminance, LUMINANCE)?,
-    })
 }
 
 fn render_size(size: RenderSize) -> Result<RenderSize, SettingsError> {

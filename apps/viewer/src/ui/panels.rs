@@ -3,13 +3,13 @@ use std::net::SocketAddr;
 use egui::{Checkbox, CollapsingHeader, ComboBox, DragValue, Grid, RichText, ScrollArea, Slider};
 use glam::Vec3;
 use profiler::Profiler;
-use render::{DebugView, Radiance, RenderSize, SurfaceSize, ToneMapper};
+use render::{DebugView, RenderSize, SurfaceSize, ToneMapper};
 use world::World;
 
 use super::maps::{self, MapPickerState, PanelAction};
 use crate::{
     loading::MapStatus,
-    settings::{EV100, FOV_DEGREES, FRAME_LIMIT, ILLUMINANCE, LUMINANCE, RENDER_SIDE, Settings},
+    settings::{EV100, FOV_DEGREES, FRAME_LIMIT, ILLUMINANCE, RENDER_SIDE, Settings},
     views::View,
 };
 
@@ -179,9 +179,6 @@ fn settings_editor(ui: &mut egui::Ui, edited: &mut Settings) {
         direction(ui, &mut render.light.to_light);
     });
     ui.separator();
-    radiance(ui, "Ambient light", &mut render.ambient);
-    radiance(ui, "Background", &mut render.background);
-    ui.separator();
     if ui.button("Restore defaults").clicked() {
         let (panels, profiler_window) = (edited.panels, edited.profiler_window);
         *edited = Settings { panels, profiler_window, ..Settings::default() };
@@ -249,17 +246,6 @@ fn direction(ui: &mut egui::Ui, to_light: &mut Vec3) {
     }
     let angles = SunAngles { elevation, azimuth, to_light: *to_light };
     ui.data_mut(|data| data.insert_temp(id, angles));
-}
-
-fn radiance(ui: &mut egui::Ui, name: &str, radiance: &mut Radiance) {
-    Grid::new(name).num_columns(2).show(ui, |ui| {
-        ui.label(name);
-        ui.add(Slider::new(&mut radiance.luminance, LUMINANCE).suffix(" cd/m²").logarithmic(true));
-        ui.end_row();
-        ui.label("Color");
-        color(ui, &mut radiance.color);
-        ui.end_row();
-    });
 }
 
 fn color(ui: &mut egui::Ui, color: &mut Vec3) {

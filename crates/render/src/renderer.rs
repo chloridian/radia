@@ -37,6 +37,10 @@ use crate::{
         GraphLimits, PoolError, PooledTextureId, PooledView, RenderPassDesc, TextureDesc,
         TexturePool,
     },
+    ibl::{
+        BRDF_LUT_SIZE, ENV_CUBE_FACES, ENV_CUBE_SIZE, IBL_WORKGROUP_SIZE, IblDirty, IblError,
+        IblOpaqueBindings, SkyIblResources, env_cube_mip_size,
+    },
     memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, MemoryError, Reservation, Submissions},
     pass::PassEncoder,
     pipeline_cache::PipelineCache,
@@ -62,8 +66,6 @@ use crate::{
 
 const VRAM_INTERVAL: Duration = Duration::from_millis(500);
 const FALLBACK_CLEAR: wgpu::Color = wgpu::Color { r: 0.012, g: 0.013, b: 0.016, a: 1.0 };
-const HALF_MAX: f32 = 65504.0;
-const LUMA_WEIGHTS: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 const FULLSCREEN_VERTICES: u32 = 3;
 const VIEWER_LOOP: &str = "ViewerLoop";
 const SHADOW_MAP_NAME: &str = "cached shadow map";
@@ -91,8 +93,6 @@ struct FrameUniforms {
     debug_view: u32,
     light: [f32; 3],
     tone_mapper: u32,
-    ambient: [f32; 3],
-    reserved: f32,
 }
 
 #[derive(Debug, Error)]
@@ -117,6 +117,8 @@ enum DrawError {
     ShadowMap(#[from] ShadowMapError),
     #[error(transparent)]
     Atmosphere(#[from] AtmosphereError),
+    #[error(transparent)]
+    Ibl(#[from] IblError),
 }
 
 struct ShadowMapTargets {
@@ -292,6 +294,17 @@ struct ShadowTaaViews<'a> {
     write_index: usize,
 }
 
+struct ShadowGroupBindings<'a> {
+    shadow_uniforms: &'a wgpu::Buffer,
+    shadow_mask_key: Option<usize>,
+    shadow_mask_view: &'a wgpu::TextureView,
+    contact_id: Option<PooledTextureId>,
+    contact_view: &'a wgpu::TextureView,
+    ibl: IblOpaqueBindings<'a>,
+    aerial_view: &'a wgpu::TextureView,
+    atmosphere_uniforms: &'a wgpu::Buffer,
+}
+
 #[derive(Clone, Copy)]
 struct VramSample {
     read_at: Instant,
@@ -314,8 +327,8 @@ pub(crate) struct Renderer {
     shadow_cascade_groups: [wgpu::BindGroup; SHADOW_CASCADES],
     atmosphere_uniforms: wgpu::Buffer,
     atmosphere: AtmosphereResources,
+    ibl: SkyIblResources,
     shadow_sampler: wgpu::Sampler,
-    shadow_dummy_group: wgpu::BindGroup,
     sampler: wgpu::Sampler,
     texture_defaults: TextureDefaults,
     pool: TexturePool,
@@ -327,7 +340,7 @@ pub(crate) struct Renderer {
     shadow_mask_groups:
         HashMap<(PooledTextureId, Option<PooledTextureId>, PooledTextureId), wgpu::BindGroup>,
     shadow_taa_groups: HashMap<(PooledTextureId, PooledTextureId, usize), wgpu::BindGroup>,
-    shadow_groups: HashMap<(usize, Option<PooledTextureId>), wgpu::BindGroup>,
+    shadow_groups: HashMap<(Option<usize>, Option<PooledTextureId>), wgpu::BindGroup>,
     cached_shadow_map: CachedShadowMap,
     shadow_cache: ShadowCache,
     shadow_taa_history: ShadowTaaHistory,
@@ -471,13 +484,6 @@ impl Renderer {
         });
         let mut memory = GpuMemory::default();
         let texture_defaults = TextureDefaults::new(gpu, &mut memory);
-        let shadow_dummy_group = create_shadow_bind_group(
-            &gpu.device,
-            &layouts.shadows,
-            &shadow_uniforms,
-            texture_defaults.white_view(),
-            texture_defaults.white_view(),
-        );
         let mut renderer = Self {
             layouts,
             pipeline_cache,
@@ -493,8 +499,8 @@ impl Renderer {
             shadow_cascade_groups,
             atmosphere_uniforms,
             atmosphere: AtmosphereResources::default(),
+            ibl: SkyIblResources::default(),
             shadow_sampler,
-            shadow_dummy_group,
             sampler,
             texture_defaults,
             pool: TexturePool::default(),
@@ -671,6 +677,7 @@ impl Renderer {
         self.cached_shadow_map.release(&mut self.memory, last_submitted);
         self.shadow_taa_history.release(&mut self.memory, last_submitted);
         self.atmosphere.release(&mut self.memory, last_submitted);
+        self.ibl.release(&mut self.memory, last_submitted);
         self.shadow_cache.invalidate();
         self.shadow_mask_groups.clear();
         self.shadow_taa_groups.clear();
@@ -755,9 +762,8 @@ impl Renderer {
                         DrawError::Targets(PoolError::Memory(memory))
                         | DrawError::ShadowTaaHistory(ShadowTaaHistoryError::Memory(memory))
                         | DrawError::ShadowMap(ShadowMapError::Memory(memory))
-                        | DrawError::Atmosphere(AtmosphereError::Memory(memory)) => {
-                            CaptureError::Memory(memory)
-                        }
+                        | DrawError::Atmosphere(AtmosphereError::Memory(memory))
+                        | DrawError::Ibl(IblError::Memory(memory)) => CaptureError::Memory(memory),
                         other => CaptureError::BufferCreate(other.to_string()),
                     };
                     immediate_capture =
@@ -828,7 +834,27 @@ impl Renderer {
         let uniforms =
             frame_uniforms(target.camera, settings, debug_view, view_projection, altitude_km);
         gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
-        self.atmosphere.ensure(gpu, &mut self.memory, &self.layouts, &self.atmosphere_uniforms)?;
+        let atmosphere_created = self.atmosphere.ensure(
+            gpu,
+            &mut self.memory,
+            &self.layouts,
+            &self.atmosphere_uniforms,
+        )?;
+        let ibl_created = if let Some(sky_view) = self.atmosphere.sky_view_view() {
+            self.ibl.ensure(
+                gpu,
+                &mut self.memory,
+                &self.layouts,
+                &self.atmosphere_uniforms,
+                sky_view,
+                atmosphere_created,
+            )?
+        } else {
+            false
+        };
+        if atmosphere_created || ibl_created {
+            self.shadow_groups.clear();
+        }
         let atmosphere_uniforms = AtmosphereUniforms::new(
             inv_view_projection,
             target.camera.position,
@@ -842,6 +868,7 @@ impl Renderer {
         );
         let atmosphere_dirty =
             self.atmosphere.prepare(sun_dir, solar_irradiance, altitude_km, view_projection);
+        let ibl_dirty = self.ibl.prepare(atmosphere_dirty.sky_view);
         let temporal_frame = self.shadow_frame_index % 64;
         if shadows_active {
             if self.cached_shadow_map.ensure(gpu, &mut self.memory)? {
@@ -979,7 +1006,6 @@ impl Renderer {
 
         let scene = self.scene.as_ref();
         let frame_group = &self.frame_group;
-        let shadow_dummy_group = &self.shadow_dummy_group;
         let sky_pass_group = self.atmosphere.sky_pass_group();
         let scene_pipelines = match (debug_view, &pipelines.wireframe) {
             (DebugView::Brightness, _) => pipelines.brightness.as_draw(),
@@ -999,10 +1025,8 @@ impl Renderer {
         let shadow_cell = &shadow_group;
         let viewport = letterbox(size, window);
         let opaque_reads: Vec<_> = contact_shadows.into_iter().collect();
-        let opaque_colors = [ColorTarget {
-            texture: scene_color,
-            load: ColorLoad::Clear(background(settings, debug_view)),
-        }];
+        let opaque_colors =
+            [ColorTarget { texture: scene_color, load: ColorLoad::Clear(wgpu::Color::BLACK) }];
         graph.group(VIEWER_LOOP, |graph| {
             if let Some(hiz) = hiz {
                 graph.compute(
@@ -1189,9 +1213,11 @@ impl Renderer {
                     reads: &opaque_reads,
                 },
                 move |pass, _| {
-                    if let Some(scene) = scene {
+                    if let Some(scene) = scene
+                        && let Some(group) = shadow_cell.get()
+                    {
                         pass.set_bind_group(0, frame_group);
-                        pass.set_bind_group(3, shadow_cell.get().unwrap_or(shadow_dummy_group));
+                        pass.set_bind_group(3, group);
                         if prepass {
                             scene.draw_opaque_indirect(pass, scene_pipelines, multi_draw_count);
                         } else {
@@ -1298,6 +1324,10 @@ impl Renderer {
             );
             contact_shadow_build_group.get_or_init(|| group);
         }
+        let mut shadow_mask_key = None;
+        let mut shadow_mask_view = self.texture_defaults.white_view();
+        let mut shadow_contact_id = None;
+        let mut shadow_contact_view = self.texture_defaults.white_view();
         if shadows_active
             && let Some(shadow_targets) = self.cached_shadow_map.targets()
             && let Some(raw_shadow_pooled) = raw_shadow_mask
@@ -1350,14 +1380,28 @@ impl Renderer {
             );
             shadow_taa_group.get_or_init(|| taa_group);
 
+            shadow_mask_key = Some(write_index);
+            shadow_mask_view = curr_shadow;
+            shadow_contact_id = contact_id;
+            shadow_contact_view = contact_view;
+        }
+        if let Some(ibl) = self.ibl.opaque_bindings()
+            && let Some(aerial_view) = self.atmosphere.aerial_view()
+        {
             let group = cached_shadow_group(
                 &mut self.shadow_groups,
                 &gpu.device,
                 &self.layouts.shadows,
-                &self.shadow_uniforms,
-                write_index,
-                curr_shadow,
-                (contact_id, contact_view),
+                ShadowGroupBindings {
+                    shadow_uniforms: &self.shadow_uniforms,
+                    shadow_mask_key,
+                    shadow_mask_view,
+                    contact_id: shadow_contact_id,
+                    contact_view: shadow_contact_view,
+                    ibl,
+                    aerial_view,
+                    atmosphere_uniforms: &self.atmosphere_uniforms,
+                },
             );
             shadow_group.get_or_init(|| group);
         }
@@ -1473,6 +1517,9 @@ impl Renderer {
                 atmosphere_dirty,
             );
         }
+        if ibl_dirty.any() {
+            record_ibl_passes(encoder, queries.as_deref_mut(), pipelines, &self.ibl, ibl_dirty);
+        }
         if shadows_active && let Some(shadow_targets) = self.cached_shadow_map.targets() {
             record_shadow_passes(
                 gpu,
@@ -1543,6 +1590,7 @@ impl Renderer {
                     self.working_sources = Some(sources);
                     self.shader_error = None;
                     self.atmosphere.invalidate();
+                    self.ibl.invalidate_all();
                     info!("shaders reloaded");
                 }
                 Reload::Failed(error) => {
@@ -1561,6 +1609,7 @@ impl Drop for Renderer {
     fn drop(&mut self) {
         let last_submitted = self.submissions.last_submitted();
         self.atmosphere.release(&mut self.memory, last_submitted);
+        self.ibl.release(&mut self.memory, last_submitted);
     }
 }
 
@@ -1641,6 +1690,103 @@ fn record_atmosphere_passes(
             ],
         );
     }
+}
+
+fn record_ibl_passes(
+    encoder: &mut wgpu::CommandEncoder,
+    mut queries: Option<&mut FrameQueries>,
+    pipelines: &Pipelines,
+    ibl: &SkyIblResources,
+    dirty: IblDirty,
+) {
+    let Some(groups) = ibl.groups() else {
+        return;
+    };
+
+    if dirty.brdf_lut {
+        dispatch_compute_pass(
+            encoder,
+            queries.as_deref_mut(),
+            profiler::marker!("IblBrdfLut", other),
+            &pipelines.ibl_brdf_lut,
+            &groups.brdf_lut,
+            [
+                BRDF_LUT_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                BRDF_LUT_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                1,
+            ],
+        );
+    }
+    if dirty.env {
+        dispatch_compute_pass(
+            encoder,
+            queries.as_deref_mut(),
+            profiler::marker!("IblEnvCapture", other),
+            &pipelines.ibl_env_capture,
+            &groups.env_capture,
+            [
+                ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                ENV_CUBE_FACES,
+            ],
+        );
+        {
+            let marker = profiler::marker!("IblPrefilter", other);
+            let timestamp_writes =
+                queries.as_deref_mut().and_then(|q| q.pass(marker, 0)).map(|writes| {
+                    wgpu::ComputePassTimestampWrites {
+                        query_set: writes.query_set,
+                        beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+                        end_of_pass_write_index: writes.end_of_pass_write_index,
+                    }
+                });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(marker.name),
+                timestamp_writes,
+            });
+            pass.set_pipeline(&pipelines.ibl_prefilter);
+            for (slot, group) in groups.prefilter.iter().enumerate() {
+                let side = env_cube_mip_size((slot + 1) as u32);
+                pass.set_bind_group(0, group, &[]);
+                pass.dispatch_workgroups(
+                    side.div_ceil(IBL_WORKGROUP_SIZE),
+                    side.div_ceil(IBL_WORKGROUP_SIZE),
+                    ENV_CUBE_FACES,
+                );
+            }
+        }
+        dispatch_compute_pass(
+            encoder,
+            queries,
+            profiler::marker!("IblIrradianceSh", other),
+            &pipelines.ibl_irradiance_sh,
+            &groups.irradiance_sh,
+            [1, 1, 1],
+        );
+    }
+}
+
+fn dispatch_compute_pass(
+    encoder: &mut wgpu::CommandEncoder,
+    queries: Option<&mut FrameQueries>,
+    marker: GpuMarker,
+    pipeline: &wgpu::ComputePipeline,
+    group: &wgpu::BindGroup,
+    workgroups: [u32; 3],
+) {
+    let timestamp_writes =
+        queries.and_then(|q| q.pass(marker, 0)).map(|writes| wgpu::ComputePassTimestampWrites {
+            query_set: writes.query_set,
+            beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+            end_of_pass_write_index: writes.end_of_pass_write_index,
+        });
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some(marker.name),
+        timestamp_writes,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, group, &[]);
+    pass.dispatch_workgroups(workgroups[0], workgroups[1], workgroups[2]);
 }
 
 fn record_shadow_passes(
@@ -1816,22 +1962,47 @@ fn record_shadow_depth_pass(
 fn create_shadow_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    uniforms: &wgpu::Buffer,
-    shadow_mask_view: &wgpu::TextureView,
-    contact_view: &wgpu::TextureView,
+    bindings: &ShadowGroupBindings<'_>,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("shadows"),
         layout,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: bindings.shadow_uniforms.as_entire_binding(),
+            },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(shadow_mask_view),
+                resource: wgpu::BindingResource::TextureView(bindings.shadow_mask_view),
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::TextureView(contact_view),
+                resource: wgpu::BindingResource::TextureView(bindings.contact_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: bindings.ibl.irradiance_sh.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(bindings.ibl.env_cube_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(bindings.ibl.brdf_lut_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(bindings.aerial_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::Sampler(bindings.ibl.env_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: bindings.atmosphere_uniforms.as_entire_binding(),
             },
         ],
     })
@@ -1875,19 +2046,14 @@ fn cached_contact_shadow_build_group(
 }
 
 fn cached_shadow_group(
-    groups: &mut HashMap<(usize, Option<PooledTextureId>), wgpu::BindGroup>,
+    groups: &mut HashMap<(Option<usize>, Option<PooledTextureId>), wgpu::BindGroup>,
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    uniforms: &wgpu::Buffer,
-    write_index: usize,
-    shadow_mask_view: &wgpu::TextureView,
-    (contact_id, contact_view): (Option<PooledTextureId>, &wgpu::TextureView),
+    bindings: ShadowGroupBindings<'_>,
 ) -> wgpu::BindGroup {
     groups
-        .entry((write_index, contact_id))
-        .or_insert_with(|| {
-            create_shadow_bind_group(device, layout, uniforms, shadow_mask_view, contact_view)
-        })
+        .entry((bindings.shadow_mask_key, bindings.contact_id))
+        .or_insert_with(|| create_shadow_bind_group(device, layout, &bindings))
         .clone()
 }
 
@@ -2179,23 +2345,6 @@ fn frame_uniforms(
         debug_view: debug_view.shader_value(),
         light: attenuated_light.to_array(),
         tone_mapper: settings.tone_mapper.shader_value(),
-        ambient: settings.ambient.value().to_array(),
-        reserved: 0.0,
-    }
-}
-
-fn background(settings: &RenderSettings, debug_view: DebugView) -> wgpu::Color {
-    let radiance = settings.background.value();
-    match debug_view {
-        DebugView::Lit => {
-            let exposed = (radiance * settings.exposure()).clamp(Vec3::ZERO, Vec3::splat(HALF_MAX));
-            wgpu::Color { r: exposed.x.into(), g: exposed.y.into(), b: exposed.z.into(), a: 1.0 }
-        }
-        DebugView::Brightness => {
-            let luminance = radiance.dot(LUMA_WEIGHTS);
-            wgpu::Color { r: luminance.into(), g: 0.0, b: 0.0, a: 1.0 }
-        }
-        _ => wgpu::Color::BLACK,
     }
 }
 
@@ -2221,6 +2370,12 @@ fn clear(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_uniforms_is_16_byte_aligned() {
+        assert_eq!(size_of::<FrameUniforms>() % 16, 0);
+        assert_eq!(size_of::<FrameUniforms>(), 112);
+    }
 
     #[test]
     fn letterbox_stays_within_window_bounds() {

@@ -49,6 +49,12 @@ const SPECULAR_AA_THRESHOLD: f32 = 0.2;
 @group(3) @binding(0) var<uniform> shadows: ShadowUniforms;
 @group(3) @binding(1) var sun_shadow_mask: texture_2d<f32>;
 @group(3) @binding(2) var contact_shadow_map: texture_2d<f32>;
+@group(3) @binding(3) var<uniform> ibl_irradiance: IblIrradiance;
+@group(3) @binding(4) var env_cube: texture_cube<f32>;
+@group(3) @binding(5) var brdf_lut: texture_2d<f32>;
+@group(3) @binding(6) var aerial_perspective_lut: texture_3d<f32>;
+@group(3) @binding(7) var env_sampler: sampler;
+@group(3) @binding(8) var<uniform> atmosphere: AtmosphereUniforms;
 
 @vertex
 fn vs_depth(@location(0) position: vec3f, @builtin(instance_index) index: u32) -> @invariant @builtin(position) vec4f {
@@ -113,6 +119,22 @@ fn depth_shade(world: vec3f) -> f32 {
     return 1.0 - saturate(log2(distance / DEPTH_VIEW_NEAR) / log2(DEPTH_VIEW_RANGE));
 }
 
+fn shade_surface(surface: Surface, to_view: vec3f, shadow: f32) -> vec3f {
+    let n_dot_v = max(dot(surface.normal, to_view), MIN_N_DOT_V);
+    let reflection = reflect(-to_view, surface.normal);
+    let max_mip = f32(max(textureNumLevels(env_cube), 1u) - 1u);
+    let lod = saturate(surface.roughness) * max_mip;
+    let diffuse_irradiance = evaluate_sh_irradiance(surface.normal, ibl_irradiance);
+    let prefiltered = textureSampleLevel(env_cube, env_sampler, reflection, lod).rgb;
+    let env_brdf = textureSampleLevel(
+        brdf_lut,
+        env_sampler,
+        vec2f(n_dot_v, saturate(surface.roughness)),
+        0.0,
+    ).rg;
+    return shade(surface, to_view, shadow, diffuse_irradiance, prefiltered, env_brdf);
+}
+
 @fragment
 fn fs_lit(in: VertexOut) -> @location(0) vec4f {
     let geometric = safe_normalize(in.normal, vec3f(0.0, 1.0, 0.0));
@@ -166,7 +188,23 @@ fn fs_lit(in: VertexOut) -> @location(0) vec4f {
                 shadows.enabled != 0u,
             );
             let shadow = select(0.0, mask_shadow, dot(geometric, to_light) > 0.0);
-            return vec4f(limit_half(shade(surface, to_view, shadow) * frame.exposure), 1.0);
+            var lit = shade_surface(surface, to_view, shadow);
+            let dist_km = length(in.world - frame.camera_position) * 0.001;
+            let ap_fade = smoothstep(0.005, 0.025, dist_km);
+            if ap_fade > 0.0 {
+                let slice = sqrt(saturate(dist_km / max(atmosphere.aerial_max_distance_km, 0.001)));
+                let clip_pos = frame.view_projection * vec4f(in.world, 1.0);
+                let ndc = clip_pos.xy / max(abs(clip_pos.w), 1e-6);
+                let screen_uv = saturate(vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5));
+                let ap = textureSampleLevel(
+                    aerial_perspective_lut,
+                    env_sampler,
+                    vec3f(screen_uv, slice),
+                    0.0,
+                );
+                lit = mix(lit, lit * ap.a + ap.rgb, ap_fade);
+            }
+            return vec4f(limit_half(lit * frame.exposure), 1.0);
         }
     }
 }
@@ -183,7 +221,7 @@ fn fs_brightness(in: VertexOut) -> @location(0) f32 {
         shadows.enabled != 0u,
     );
     let shadow = select(0.0, mask_shadow, dot(geometric, to_light) > 0.0);
-    return max(luminance(shade(surface, to_view, shadow)), 0.0);
+    return max(luminance(shade_surface(surface, to_view, shadow)), 0.0);
 }
 
 @fragment

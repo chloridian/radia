@@ -10,9 +10,8 @@ pub use request::{
     ChangeStatus, CompareCapturesArgs, CompareInfo, DebugView, FrameLimit, FrameState, LightChange,
     LightState, LogEntry, LogLevel, LogQuery, Logs, MAX_READ_PIXELS, MapEntry, MapList,
     MapLoadStatus, MapState, MapTarget, MemoryResource, ObjectState, Objects, PAGE_LIMIT, Page,
-    PassMs, PassResource, PixelRead, PixelSample, PixelValue, Profile, ProfileQuery,
-    RadianceChange, RadianceState, Read, ReadPixelsArgs, RenderSize, Reply, Request, Resources,
-    SavedViewState, SettingsChange, SettingsState, State, StatsMs, TextureResource, ToneMapper,
-    ToolError, VramState,
+    PassMs, PassResource, PixelRead, PixelSample, PixelValue, Profile, ProfileQuery, Read,
+    ReadPixelsArgs, RenderSize, Reply, Request, Resources, SavedViewState, SettingsChange,
+    SettingsState, State, StatsMs, TextureResource, ToneMapper, ToolError, VramState,
 };
 pub use server::{McpServer, StartError, Wake};

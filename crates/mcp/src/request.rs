@@ -243,21 +243,10 @@ pub struct LightChange {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RadianceChange {
-    #[schemars(description = "Linear color, each channel from 0 to 1.")]
-    pub color: Option<[f32; 3]>,
-    #[schemars(description = "Luminance in cd/m², from 0 to 50,000.")]
-    pub luminance: Option<f32>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct SettingsChange {
     #[schemars(description = "Exposure as EV100, from -10 to 24.")]
     pub ev100: Option<f32>,
     pub light: Option<LightChange>,
-    pub ambient: Option<RadianceChange>,
-    pub background: Option<RadianceChange>,
     #[schemars(description = "Vertical field of view in degrees, from 30 to 100.")]
     pub fov_degrees: Option<f32>,
     #[schemars(description = "\"window\", or a fixed size from 256 to 4096 on each side.")]
@@ -382,8 +371,6 @@ pub struct Capabilities {
 pub struct SettingsState {
     pub ev100: f32,
     pub light: LightState,
-    pub ambient: RadianceState,
-    pub background: RadianceState,
     pub fov_degrees: f32,
     pub render_size: RenderSize,
     pub frame_limit: FrameLimit,
@@ -402,12 +389,6 @@ pub struct LightState {
     pub direction: [f32; 3],
     pub color: [f32; 3],
     pub illuminance: f32,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct RadianceState {
-    pub color: [f32; 3],
-    pub luminance: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -739,8 +720,6 @@ mod tests {
                     color: [1.0, 1.0, 1.0],
                     illuminance: 1000.0,
                 },
-                ambient: RadianceState { color: [1.0, 1.0, 1.0], luminance: 1.0 },
-                background: RadianceState { color: [0.0, 0.0, 0.0], luminance: 0.0 },
                 fov_degrees: 60.0,
                 render_size: RenderSize::Fixed { width: 1920, height: 1080 },
                 frame_limit: FrameLimit::Off,

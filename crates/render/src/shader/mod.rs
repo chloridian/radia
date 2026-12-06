@@ -15,7 +15,7 @@ use thiserror::Error;
 use crate::device::ErrorScope;
 
 #[cfg(debug_assertions)]
-const FILES: [&str; 21] = [
+const FILES: [&str; 25] = [
     "lib/common.wgsl",
     "lib/brdf.wgsl",
     "lib/fullscreen.wgsl",
@@ -34,12 +34,16 @@ const FILES: [&str; 21] = [
     "passes/sky_view.wgsl",
     "passes/sky_aerial.wgsl",
     "passes/sky_pass.wgsl",
+    "passes/ibl_brdf_lut.wgsl",
+    "passes/ibl_env_capture.wgsl",
+    "passes/ibl_prefilter.wgsl",
+    "passes/ibl_irradiance_sh.wgsl",
     "passes/opaque.wgsl",
     "passes/tone_map.wgsl",
     "passes/copy.wgsl",
 ];
 #[cfg(not(debug_assertions))]
-const BUILT_IN: [(&str, &str); 21] = [
+const BUILT_IN: [(&str, &str); 25] = [
     ("lib/common.wgsl", include_str!("../../shaders/lib/common.wgsl")),
     ("lib/brdf.wgsl", include_str!("../../shaders/lib/brdf.wgsl")),
     ("lib/fullscreen.wgsl", include_str!("../../shaders/lib/fullscreen.wgsl")),
@@ -58,13 +62,23 @@ const BUILT_IN: [(&str, &str); 21] = [
     ("passes/sky_view.wgsl", include_str!("../../shaders/passes/sky_view.wgsl")),
     ("passes/sky_aerial.wgsl", include_str!("../../shaders/passes/sky_aerial.wgsl")),
     ("passes/sky_pass.wgsl", include_str!("../../shaders/passes/sky_pass.wgsl")),
+    ("passes/ibl_brdf_lut.wgsl", include_str!("../../shaders/passes/ibl_brdf_lut.wgsl")),
+    ("passes/ibl_env_capture.wgsl", include_str!("../../shaders/passes/ibl_env_capture.wgsl")),
+    ("passes/ibl_prefilter.wgsl", include_str!("../../shaders/passes/ibl_prefilter.wgsl")),
+    ("passes/ibl_irradiance_sh.wgsl", include_str!("../../shaders/passes/ibl_irradiance_sh.wgsl")),
     ("passes/opaque.wgsl", include_str!("../../shaders/passes/opaque.wgsl")),
     ("passes/tone_map.wgsl", include_str!("../../shaders/passes/tone_map.wgsl")),
     ("passes/copy.wgsl", include_str!("../../shaders/passes/copy.wgsl")),
 ];
 pub(crate) const OPAQUE: Program = Program {
     name: "opaque",
-    files: &["passes/opaque.wgsl", "lib/common.wgsl", "lib/brdf.wgsl", "lib/shadows.wgsl"],
+    files: &[
+        "passes/opaque.wgsl",
+        "lib/common.wgsl",
+        "lib/brdf.wgsl",
+        "lib/shadows.wgsl",
+        "lib/atmosphere.wgsl",
+    ],
 };
 pub(crate) const TONE_MAP: Program = Program {
     name: "tone map",
@@ -108,6 +122,16 @@ pub(crate) const SKY_PASS: Program = Program {
         "passes/sky_pass.wgsl",
     ],
 };
+pub(crate) const IBL_BRDF_LUT: Program =
+    Program { name: "ibl brdf lut", files: &["passes/ibl_brdf_lut.wgsl"] };
+pub(crate) const IBL_ENV_CAPTURE: Program = Program {
+    name: "ibl env capture",
+    files: &["lib/atmosphere.wgsl", "passes/ibl_env_capture.wgsl"],
+};
+pub(crate) const IBL_PREFILTER: Program =
+    Program { name: "ibl prefilter", files: &["passes/ibl_prefilter.wgsl"] };
+pub(crate) const IBL_IRRADIANCE_SH: Program =
+    Program { name: "ibl irradiance sh", files: &["passes/ibl_irradiance_sh.wgsl"] };
 const MAX_ERROR_BYTES: usize = 256;
 const ELLIPSIS: &str = "...";
 
