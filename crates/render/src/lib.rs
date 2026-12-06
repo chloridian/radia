@@ -53,8 +53,8 @@ pub use resources::{
     ResourcesSnapshot,
 };
 pub use scene::{
-    Material, MaterialId, Mesh, MeshId, SceneChanges, SceneError, SceneObject, SceneUpdate,
-    Texture, TextureFormat, TextureId, TextureLevel, VertexAttributes,
+    Material, MaterialId, Mesh, MeshId, Mobility, SceneChanges, SceneError, SceneObject,
+    SceneUpdate, Texture, TextureFormat, TextureId, TextureLevel, VertexAttributes,
 };
 pub use settings::{
     DebugView, DirectionalLight, RENDER_SIDE, Radiance, RenderSettings, RenderSize, ToneMapper,

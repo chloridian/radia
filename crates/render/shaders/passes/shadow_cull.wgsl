@@ -4,7 +4,7 @@ struct ShadowCullParams {
     object_count: u32,
     list_stride: u32,
     flags: u32,
-    _pad: u32,
+    cascade_modes: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: ShadowCullParams;
@@ -35,6 +35,7 @@ fn cs_cull_shadows(@builtin(global_invocation_id) gid: vec3u) {
     let multi_draw = (params.flags & CULL_MULTI_DRAW_COUNT) != 0u;
     let mirrored = (obj.flags & FLAG_MIRRORED) != 0u;
     let is_ground = (obj.flags & FLAG_GROUND) != 0u;
+    let is_dynamic = (obj.flags & FLAG_DYNAMIC) != 0u;
     let show_ground = (params.flags & CULL_SHOW_GROUND) != 0u;
     let resident = (obj.flags & FLAG_RESIDENT) != 0u && mesh.resident != 0u;
     let eligible = resident && (show_ground || !is_ground);
@@ -42,7 +43,13 @@ fn cs_cull_shadows(@builtin(global_invocation_id) gid: vec3u) {
     let zero = empty_draw();
 
     for (var cascade = 0u; cascade < 4u; cascade = cascade + 1u) {
+        let mode = (params.cascade_modes >> (cascade * 2u)) & 3u;
+        if mode == 0u {
+            continue;
+        }
+        let mobility_ok = mode == 1u || (mode == 2u && !is_dynamic) || (mode == 3u && is_dynamic);
         let visible = eligible
+            && mobility_ok
             && obj.world_bounds.w >= params.texel_sizes[cascade] * 1.5
             && in_frustum(params.planes[cascade], obj.world_bounds.xyz, obj.world_bounds.w);
         let normal_list = cascade * 2u;

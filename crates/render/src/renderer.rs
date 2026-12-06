@@ -25,14 +25,15 @@ use crate::{
     camera::Camera,
     capture::{CaptureError, CaptureRequest, CaptureResult, CaptureSlot},
     culling::{HIZ_WORKGROUP_SIZE, IndirectList, hiz_mip_count, hiz_mip_size},
-    device::Gpu,
+    device::{ErrorScope, Gpu},
     frame::{FrameId, SurfaceSize, UploadProgress},
     graph::{
         ColorLoad, ColorTarget, ComputePassDesc, DepthLoad, DepthTarget, Graph, GraphError,
         GraphLimits, PoolError, PooledTextureId, PooledView, RenderPassDesc, TextureDesc,
         TexturePool,
     },
-    memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, Submissions},
+    memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, MemoryError, Reservation, Submissions},
+    pass::PassEncoder,
     pipeline_cache::PipelineCache,
     pipelines::{
         self, BRIGHTNESS, CONTACT_SHADOWS, DEPTH, DISPLAY, DrawPipelines, HIZ, Layouts, Pipelines,
@@ -43,8 +44,9 @@ use crate::{
     settings::{DebugView, RENDER_SIDE, RenderSettings, RenderSize},
     shader::{ShaderError, Sources},
     shadows::{
-        ContactShadowParams, MAX_BEND_DISPATCHES, SHADOW_CASCADES, SHADOW_RESOLUTION,
-        ShadowCascadeUniform, ShadowUniforms, build_bend_dispatches, compute_cascades,
+        CACHED_CASCADE_COUNT, CACHED_CASCADE_START, CascadeCullMode, ContactShadowParams,
+        MAX_BEND_DISPATCHES, SHADOW_CASCADES, SHADOW_RESOLUTION, ShadowCache, ShadowCascadeUniform,
+        ShadowFrame, ShadowFrameInput, ShadowUniforms, build_bend_dispatches,
     },
     taa::{
         TAA_WORKGROUP_SIZE, TaaHistory, TaaHistoryError, TaaParams, camera_jumped, halton_jitter,
@@ -59,11 +61,18 @@ const HALF_MAX: f32 = 65504.0;
 const LUMA_WEIGHTS: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 const FULLSCREEN_VERTICES: u32 = 3;
 const VIEWER_LOOP: &str = "ViewerLoop";
-const SUN_SHADOW_MARKERS: [GpuMarker; SHADOW_CASCADES] = [
+const SHADOW_MAP_NAME: &str = "cached shadow map";
+const SUN_SHADOW_DYNAMIC_MARKERS: [GpuMarker; CACHED_CASCADE_START] = [
     profiler::marker!("SunShadowCascade0", shadows_and_depth),
     profiler::marker!("SunShadowCascade1", shadows_and_depth),
-    profiler::marker!("SunShadowCascade2", shadows_and_depth),
-    profiler::marker!("SunShadowCascade3", shadows_and_depth),
+];
+const SUN_SHADOW_STATIC_MARKERS: [GpuMarker; CACHED_CASCADE_COUNT] = [
+    profiler::marker!("SunShadowCascade2Static", shadows_and_depth),
+    profiler::marker!("SunShadowCascade3Static", shadows_and_depth),
+];
+const SUN_SHADOW_OVERLAY_MARKERS: [GpuMarker; CACHED_CASCADE_COUNT] = [
+    profiler::marker!("SunShadowCascade2Dynamic", shadows_and_depth),
+    profiler::marker!("SunShadowCascade3Dynamic", shadows_and_depth),
 ];
 
 #[repr(C)]
@@ -83,6 +92,14 @@ struct FrameUniforms {
 }
 
 #[derive(Debug, Error)]
+enum ShadowMapError {
+    #[error(transparent)]
+    Memory(#[from] MemoryError),
+    #[error("creating {SHADOW_MAP_NAME} failed: {0}")]
+    Create(String),
+}
+
+#[derive(Debug, Error)]
 enum DrawError {
     #[error(transparent)]
     Shaders(#[from] ShaderError),
@@ -92,6 +109,134 @@ enum DrawError {
     Targets(#[from] PoolError),
     #[error(transparent)]
     TaaHistory(#[from] TaaHistoryError),
+    #[error(transparent)]
+    ShadowMap(#[from] ShadowMapError),
+}
+
+struct ShadowMapTargets {
+    active: wgpu::Texture,
+    array_view: wgpu::TextureView,
+    active_layers: [wgpu::TextureView; SHADOW_CASCADES],
+    static_cache: wgpu::Texture,
+    static_layers: [wgpu::TextureView; CACHED_CASCADE_COUNT],
+    reservation: Reservation,
+}
+
+#[derive(Default)]
+struct CachedShadowMap {
+    targets: Option<ShadowMapTargets>,
+}
+
+impl CachedShadowMap {
+    fn ensure(&mut self, gpu: &Gpu, memory: &mut GpuMemory) -> Result<bool, ShadowMapError> {
+        if self.targets.is_some() {
+            return Ok(false);
+        }
+        let texel =
+            u64::from(DEPTH.block_copy_size(Some(wgpu::TextureAspect::DepthOnly)).unwrap_or(4));
+        let layer_bytes = u64::from(SHADOW_RESOLUTION) * u64::from(SHADOW_RESOLUTION) * texel;
+        let total_bytes = layer_bytes * (SHADOW_CASCADES + CACHED_CASCADE_COUNT) as u64;
+        let reservation =
+            memory.reserve(SHADOW_MAP_NAME, MemoryCategory::RenderTargets, total_bytes)?;
+        let scope = ErrorScope::push(&gpu.device);
+        let active = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sun shadow active"),
+            size: wgpu::Extent3d {
+                width: SHADOW_RESOLUTION,
+                height: SHADOW_RESOLUTION,
+                depth_or_array_layers: SHADOW_CASCADES as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let static_cache = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sun shadow static cache"),
+            size: wgpu::Extent3d {
+                width: SHADOW_RESOLUTION,
+                height: SHADOW_RESOLUTION,
+                depth_or_array_layers: CACHED_CASCADE_COUNT as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let array_view = active.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("sun shadow active array"),
+            format: Some(DEPTH),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            base_array_layer: 0,
+            array_layer_count: Some(SHADOW_CASCADES as u32),
+            ..wgpu::TextureViewDescriptor::default()
+        });
+        let layer_view = |texture: &wgpu::Texture, layer: u32, label| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some(label),
+                format: Some(DEPTH),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_mip_level: 0,
+                mip_level_count: Some(1),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                ..wgpu::TextureViewDescriptor::default()
+            })
+        };
+        let active_layers: [wgpu::TextureView; SHADOW_CASCADES] =
+            array::from_fn(|layer| layer_view(&active, layer as u32, "sun shadow active layer"));
+        let static_layers: [wgpu::TextureView; CACHED_CASCADE_COUNT] = array::from_fn(|layer| {
+            layer_view(&static_cache, layer as u32, "sun shadow static layer")
+        });
+        if let Some(error) = scope.pop() {
+            memory.release_unused(reservation);
+            return Err(ShadowMapError::Create(error.to_string()));
+        }
+        self.targets = Some(ShadowMapTargets {
+            active,
+            array_view,
+            active_layers,
+            static_cache,
+            static_layers,
+            reservation,
+        });
+        Ok(true)
+    }
+
+    fn release(&mut self, memory: &mut GpuMemory, after: GpuSerial) {
+        if let Some(old) = self.targets.take() {
+            memory.release_after(old.reservation, after);
+        }
+    }
+
+    fn targets(&self) -> Option<&ShadowMapTargets> {
+        self.targets.as_ref()
+    }
+}
+
+struct ShadowRecordContext<'a> {
+    scene: Option<&'a GpuScene>,
+    pipelines: &'a Pipelines,
+    cascade_groups: &'a [wgpu::BindGroup; SHADOW_CASCADES],
+    targets: &'a ShadowMapTargets,
+    frame: &'a ShadowFrame,
+    show_ground: bool,
+    multi_draw_count: bool,
+}
+
+struct ShadowDepthTarget<'a> {
+    marker: GpuMarker,
+    view: &'a wgpu::TextureView,
+    load: wgpu::LoadOp<f32>,
+    cascade: usize,
 }
 
 pub(crate) struct DrawTarget<'t> {
@@ -158,7 +303,9 @@ pub(crate) struct Renderer {
     hiz_build_groups: HashMap<(PooledTextureId, PooledTextureId), HiZBuildGroups>,
     hiz_read_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     contact_shadow_build_groups: HashMap<(PooledTextureId, PooledTextureId), wgpu::BindGroup>,
-    shadow_groups: HashMap<(PooledTextureId, Option<PooledTextureId>), wgpu::BindGroup>,
+    shadow_groups: HashMap<Option<PooledTextureId>, wgpu::BindGroup>,
+    cached_shadow_map: CachedShadowMap,
+    shadow_cache: ShadowCache,
     taa_groups:
         HashMap<(PooledTextureId, PooledTextureId, PooledTextureId, usize), wgpu::BindGroup>,
     taa_history: TaaHistory,
@@ -319,6 +466,8 @@ impl Renderer {
             hiz_read_groups: HashMap::new(),
             contact_shadow_build_groups: HashMap::new(),
             shadow_groups: HashMap::new(),
+            cached_shadow_map: CachedShadowMap::default(),
+            shadow_cache: ShadowCache::default(),
             taa_groups: HashMap::new(),
             taa_history: TaaHistory::default(),
             taa_frame_index: 0,
@@ -398,6 +547,7 @@ impl Renderer {
                         old.release(&mut self.memory, self.submissions.last_submitted());
                     }
                     self.taa_history.mark_reset();
+                    self.shadow_cache.invalidate();
                     changes
                 }
                 SceneUpdate::Add(changes) => changes,
@@ -476,6 +626,9 @@ impl Renderer {
     }
 
     pub(crate) fn cancel_capture_on_loss(&mut self) -> Option<CaptureResult> {
+        self.cached_shadow_map.release(&mut self.memory, self.submissions.last_submitted());
+        self.shadow_cache.invalidate();
+        self.shadow_groups.clear();
         self.capture.cancel_on_loss(&mut self.memory)
     }
 
@@ -550,7 +703,8 @@ impl Renderer {
                 if let Some(request) = encode_capture {
                     let capture_error = match error {
                         DrawError::Targets(PoolError::Memory(memory))
-                        | DrawError::TaaHistory(TaaHistoryError::Memory(memory)) => {
+                        | DrawError::TaaHistory(TaaHistoryError::Memory(memory))
+                        | DrawError::ShadowMap(ShadowMapError::Memory(memory)) => {
                             CaptureError::Memory(memory)
                         }
                         other => CaptureError::BufferCreate(other.to_string()),
@@ -664,14 +818,24 @@ impl Renderer {
         );
         gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let temporal_frame = if taa_active { (self.taa_frame_index % 64) as u32 } else { 0 };
-        let shadow_frame = compute_cascades(
-            target.camera,
+        if shadows_active && self.cached_shadow_map.ensure(gpu, &mut self.memory)? {
+            self.shadow_groups.clear();
+            self.shadow_cache.invalidate();
+        }
+        let (static_revision, has_dynamic) = self.scene.as_ref().map_or((0, false), |scene| {
+            (scene.static_shadow_revision(), scene.has_dynamic_objects())
+        });
+        let shadow_frame = self.shadow_cache.compute(&ShadowFrameInput {
+            camera: target.camera,
             aspect,
-            settings.light.to_light,
-            shadows_active,
-            contact_active,
+            to_sun: settings.light.to_light,
+            enabled: shadows_active,
+            contact_enabled: contact_active,
             temporal_frame,
-        );
+            static_revision,
+            show_ground: settings.show_ground,
+            has_dynamic,
+        });
         gpu.queue.write_buffer(
             &self.shadow_uniforms,
             0,
@@ -730,19 +894,6 @@ impl Renderer {
                 TextureDesc { width, height, format: HIZ, samples: 1, mips: hiz_mips, layers: 1 },
             )
         });
-        let sun_shadows = shadows_active.then(|| {
-            graph.texture(
-                "sun_shadows",
-                TextureDesc {
-                    width: SHADOW_RESOLUTION,
-                    height: SHADOW_RESOLUTION,
-                    format: DEPTH,
-                    samples: 1,
-                    mips: 1,
-                    layers: SHADOW_CASCADES as u32,
-                },
-            )
-        });
         let contact_shadows = contact_active
             .then(|| graph.texture("contact_shadows", desc(CONTACT_SHADOWS, width, height)));
         let display = graph.texture("display", desc(DISPLAY, width, height));
@@ -756,7 +907,6 @@ impl Renderer {
 
         let scene = self.scene.as_ref();
         let frame_group = &self.frame_group;
-        let shadow_cascade_groups = &self.shadow_cascade_groups;
         let shadow_dummy_group = &self.shadow_dummy_group;
         let scene_pipelines = match (debug_view, &pipelines.wireframe) {
             (DebugView::Brightness, _) => pipelines.brightness.as_draw(),
@@ -764,7 +914,6 @@ impl Renderer {
             _ => pipelines.lit.as_draw(),
         };
         let depth_pipelines = pipelines.depth.as_draw();
-        let shadow_depth_pipelines = pipelines.shadow_depth.as_draw();
         let multi_draw_count = gpu.capabilities.multi_draw_indirect_count;
         let opaque_depth_load = if prepass { DepthLoad::Load } else { DepthLoad::Clear(0.0) };
         let tone_map_cell = &tone_map_group;
@@ -775,7 +924,7 @@ impl Renderer {
         let shadow_cell = &shadow_group;
         let taa_cell = &taa_group;
         let viewport = letterbox(size, window);
-        let opaque_reads: Vec<_> = sun_shadows.into_iter().chain(contact_shadows).collect();
+        let opaque_reads: Vec<_> = contact_shadows.into_iter().collect();
         let mut opaque_colors = vec![ColorTarget {
             texture: scene_color,
             load: ColorLoad::Clear(background(settings, debug_view)),
@@ -788,46 +937,6 @@ impl Renderer {
         }
         let tone_map_reads = if taa_active { &[][..] } else { &[scene_color][..] };
         graph.group(VIEWER_LOOP, |graph| {
-            if let Some(sun_shadows) = sun_shadows {
-                graph.compute(
-                    ComputePassDesc {
-                        marker: profiler::marker!("SunShadowCull", shadows_and_depth),
-                        reads: &[],
-                        writes: &[],
-                    },
-                    move |pass, _| {
-                        if let Some(scene) = scene {
-                            scene.encode_shadow_cull(pass, &pipelines.shadow_cull);
-                        }
-                    },
-                );
-                for (cascade, marker) in SUN_SHADOW_MARKERS.into_iter().enumerate() {
-                    let cascade_group = &shadow_cascade_groups[cascade];
-                    graph.render(
-                        RenderPassDesc {
-                            marker,
-                            color: &[],
-                            depth: Some(DepthTarget {
-                                texture: sun_shadows,
-                                load: DepthLoad::Clear(1.0),
-                                layer: cascade as u32,
-                            }),
-                            reads: &[],
-                        },
-                        move |pass, _| {
-                            if let Some(scene) = scene {
-                                pass.set_bind_group(0, cascade_group);
-                                scene.draw_shadow_indirect(
-                                    pass,
-                                    shadow_depth_pipelines,
-                                    cascade,
-                                    multi_draw_count,
-                                );
-                            }
-                        },
-                    );
-                }
-            }
             if let Some(hiz) = hiz {
                 graph.compute(
                     ComputePassDesc {
@@ -1052,8 +1161,7 @@ impl Renderer {
             self.hiz_read_groups.remove(&id);
             self.contact_shadow_build_groups
                 .retain(|&(depth_id, contact_id), _| depth_id != id && contact_id != id);
-            self.shadow_groups
-                .retain(|&(shadow_id, contact_id), _| shadow_id != id && contact_id != Some(id));
+            self.shadow_groups.remove(&Some(id));
             self.taa_groups.retain(|&(scene_id, velocity_id, depth_id, _), _| {
                 scene_id != id && velocity_id != id && depth_id != id
             });
@@ -1074,9 +1182,7 @@ impl Renderer {
             );
             contact_shadow_build_group.get_or_init(|| group);
         }
-        if let Some(sun_shadows) = sun_shadows
-            && let Some(pooled) = plan.slot(sun_shadows).and_then(|slot| views.get(slot))
-        {
+        if shadows_active && let Some(shadow_targets) = self.cached_shadow_map.targets() {
             let contact = (
                 contact_pooled.map(|view| view.id),
                 contact_pooled.map_or(self.texture_defaults.white_view(), |view| &view.view),
@@ -1087,7 +1193,7 @@ impl Renderer {
                 &self.layouts.shadows,
                 &self.shadow_uniforms,
                 &self.shadow_sampler,
-                pooled,
+                &shadow_targets.array_view,
                 contact,
             );
             shadow_group.get_or_init(|| group);
@@ -1126,15 +1232,6 @@ impl Renderer {
                 hiz_mips,
                 settings.show_ground,
             );
-            if shadows_active {
-                scene.prepare_shadow_cull(
-                    gpu,
-                    encoder,
-                    &shadow_frame.planes,
-                    shadow_frame.uniforms.texel_sizes,
-                    settings.show_ground,
-                );
-            }
         }
         if taa_active {
             if let Some(scene_pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot))
@@ -1232,6 +1329,23 @@ impl Renderer {
             },
             None => None,
         };
+        let mut queries = queries;
+        if shadows_active && let Some(shadow_targets) = self.cached_shadow_map.targets() {
+            record_shadow_passes(
+                gpu,
+                encoder,
+                queries.as_deref_mut(),
+                ShadowRecordContext {
+                    scene: self.scene.as_ref(),
+                    pipelines,
+                    cascade_groups: &self.shadow_cascade_groups,
+                    targets: shadow_targets,
+                    frame: &shadow_frame,
+                    show_ground: settings.show_ground,
+                    multi_draw_count,
+                },
+            );
+        }
         graph.record(&plan, &gpu.device, encoder, &views, output_view, queries, capture_copy);
         if prepass && let Some(scene) = self.scene.as_mut() {
             scene.swap_visibility();
@@ -1294,6 +1408,176 @@ impl Renderer {
                 Reload::Cleared => self.shader_error = None,
             }
         }
+    }
+}
+
+fn record_shadow_passes(
+    gpu: &Gpu,
+    encoder: &mut wgpu::CommandEncoder,
+    mut queries: Option<&mut FrameQueries>,
+    ctx: ShadowRecordContext<'_>,
+) {
+    if let Some(scene) = ctx.scene {
+        scene.prepare_shadow_cull(
+            gpu,
+            encoder,
+            &ctx.frame.planes,
+            ctx.frame.uniforms.texel_sizes,
+            ctx.show_ground,
+            ctx.frame.primary_modes,
+        );
+        let marker = profiler::marker!("SunShadowCull", shadows_and_depth);
+        let timestamp_writes =
+            queries.as_deref_mut().and_then(|q| q.pass(marker, 0)).map(|writes| {
+                wgpu::ComputePassTimestampWrites {
+                    query_set: writes.query_set,
+                    beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+                    end_of_pass_write_index: writes.end_of_pass_write_index,
+                }
+            });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(marker.name),
+            timestamp_writes,
+        });
+        scene.encode_shadow_cull(&mut pass, &ctx.pipelines.shadow_cull);
+    }
+
+    for (cascade, marker) in SUN_SHADOW_DYNAMIC_MARKERS.into_iter().enumerate() {
+        record_shadow_depth_pass(
+            encoder,
+            queries.as_deref_mut(),
+            &ctx,
+            ShadowDepthTarget {
+                marker,
+                view: &ctx.targets.active_layers[cascade],
+                load: wgpu::LoadOp::Clear(1.0),
+                cascade,
+            },
+        );
+    }
+
+    for (slot, marker) in SUN_SHADOW_STATIC_MARKERS.into_iter().enumerate() {
+        if ctx.frame.static_rebuild[slot] {
+            let cascade = CACHED_CASCADE_START + slot;
+            record_shadow_depth_pass(
+                encoder,
+                queries.as_deref_mut(),
+                &ctx,
+                ShadowDepthTarget {
+                    marker,
+                    view: &ctx.targets.static_layers[slot],
+                    load: wgpu::LoadOp::Clear(1.0),
+                    cascade,
+                },
+            );
+        }
+    }
+
+    for slot in 0..CACHED_CASCADE_COUNT {
+        if ctx.frame.copy_static[slot] {
+            let cascade = (CACHED_CASCADE_START + slot) as u32;
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &ctx.targets.static_cache,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: slot as u32 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &ctx.targets.active,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: cascade },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: SHADOW_RESOLUTION,
+                    height: SHADOW_RESOLUTION,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
+    if ctx.frame.has_dynamic_overlay()
+        && let Some(scene) = ctx.scene
+    {
+        scene.prepare_shadow_dynamic_cull(
+            gpu,
+            encoder,
+            &ctx.frame.planes,
+            ctx.frame.uniforms.texel_sizes,
+            ctx.show_ground,
+            ctx.frame.dynamic_modes,
+        );
+        let marker = profiler::marker!("SunShadowCullDynamic", shadows_and_depth);
+        let timestamp_writes =
+            queries.as_deref_mut().and_then(|q| q.pass(marker, 0)).map(|writes| {
+                wgpu::ComputePassTimestampWrites {
+                    query_set: writes.query_set,
+                    beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+                    end_of_pass_write_index: writes.end_of_pass_write_index,
+                }
+            });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(marker.name),
+                timestamp_writes,
+            });
+            scene.encode_shadow_dynamic_cull(&mut pass, &ctx.pipelines.shadow_cull);
+        }
+
+        for (slot, marker) in SUN_SHADOW_OVERLAY_MARKERS.into_iter().enumerate() {
+            let cascade = CACHED_CASCADE_START + slot;
+            if ctx.frame.dynamic_modes[cascade] == CascadeCullMode::DynamicOnly {
+                record_shadow_depth_pass(
+                    encoder,
+                    queries.as_deref_mut(),
+                    &ctx,
+                    ShadowDepthTarget {
+                        marker,
+                        view: &ctx.targets.active_layers[cascade],
+                        load: wgpu::LoadOp::Load,
+                        cascade,
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn record_shadow_depth_pass(
+    encoder: &mut wgpu::CommandEncoder,
+    mut queries: Option<&mut FrameQueries>,
+    ctx: &ShadowRecordContext<'_>,
+    target: ShadowDepthTarget<'_>,
+) {
+    let timestamp_writes = queries.as_deref_mut().and_then(|q| q.pass(target.marker, 0));
+    let timed = timestamp_writes.is_some();
+    let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(target.marker.name),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: target.view,
+            depth_ops: Some(wgpu::Operations { load: target.load, store: wgpu::StoreOp::Store }),
+            stencil_ops: None,
+        }),
+        timestamp_writes,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    let mut pass = PassEncoder::new(render_pass);
+    if let Some(scene) = ctx.scene {
+        pass.set_bind_group(0, &ctx.cascade_groups[target.cascade]);
+        scene.draw_shadow_indirect(
+            &mut pass,
+            ctx.pipelines.shadow_depth.as_draw(),
+            target.cascade,
+            ctx.multi_draw_count,
+        );
+    }
+    let stats = pass.finish();
+    if timed && let Some(queries) = queries {
+        queries.stats(stats);
     }
 }
 
@@ -1361,18 +1645,18 @@ fn cached_contact_shadow_build_group(
 }
 
 fn cached_shadow_group(
-    groups: &mut HashMap<(PooledTextureId, Option<PooledTextureId>), wgpu::BindGroup>,
+    groups: &mut HashMap<Option<PooledTextureId>, wgpu::BindGroup>,
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     uniforms: &wgpu::Buffer,
     sampler: &wgpu::Sampler,
-    pooled: &PooledView,
+    shadow_view: &wgpu::TextureView,
     (contact_id, contact_view): (Option<PooledTextureId>, &wgpu::TextureView),
 ) -> wgpu::BindGroup {
     groups
-        .entry((pooled.id, contact_id))
+        .entry(contact_id)
         .or_insert_with(|| {
-            create_shadow_bind_group(device, layout, uniforms, &pooled.view, sampler, contact_view)
+            create_shadow_bind_group(device, layout, uniforms, shadow_view, sampler, contact_view)
         })
         .clone()
 }

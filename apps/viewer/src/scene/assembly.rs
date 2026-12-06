@@ -7,8 +7,8 @@ use assets::{
 };
 use glam::{Mat4, Vec3};
 use render::{
-    Material, MaterialId, Mesh, MeshId, SceneChanges, SceneObject, Texture, TextureFormat,
-    TextureId, TextureLevel, VertexAttributes,
+    Material, MaterialId, Mesh, MeshId, Mobility, SceneChanges, SceneObject, Texture,
+    TextureFormat, TextureId, TextureLevel, VertexAttributes,
 };
 use thiserror::Error;
 use world::{MaterialKey, MeshKey, Model, Transform, TransformError, World};
@@ -167,6 +167,7 @@ impl SceneAssembly {
                             mesh,
                             material,
                             ground: false,
+                            mobility: Mobility::Static,
                         });
                     }
                     PrimitiveRef::Blend { material } => {
@@ -276,7 +277,13 @@ impl SceneAssembly {
                     transform,
                     Model { mesh: MeshKey::new(mesh.0), material: MaterialKey::new(material.0) },
                 );
-                objects.push(SceneObject { transform: matrix, mesh, material, ground: false });
+                objects.push(SceneObject {
+                    transform: matrix,
+                    mesh,
+                    material,
+                    ground: false,
+                    mobility: Mobility::Static,
+                });
             }
         }
 

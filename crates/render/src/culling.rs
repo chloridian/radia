@@ -15,6 +15,7 @@ pub(crate) const HIZ_WORKGROUP_SIZE: u32 = 8;
 pub(crate) const FLAG_MIRRORED: u32 = 1 << 0;
 pub(crate) const FLAG_GROUND: u32 = 1 << 1;
 pub(crate) const FLAG_RESIDENT: u32 = 1 << 2;
+pub(crate) const FLAG_DYNAMIC: u32 = 1 << 3;
 
 pub(crate) const CULL_SHOW_GROUND: u32 = 1 << 0;
 pub(crate) const CULL_MULTI_DRAW_COUNT: u32 = 1 << 1;

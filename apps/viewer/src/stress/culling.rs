@@ -116,7 +116,11 @@ pub fn build() -> Result<CullingStressScene, CullingStressError> {
         cube().ok_or(CullingStressError::ZeroNormal)?,
         plane().ok_or(CullingStressError::ZeroNormal)?,
     ];
-    Ok(CullingStressScene { world, assets: Assets { meshes, materials }, ground })
+    Ok(CullingStressScene {
+        world,
+        assets: Assets { meshes, materials, dynamic: Vec::new() },
+        ground,
+    })
 }
 
 fn palette() -> Vec<Material> {

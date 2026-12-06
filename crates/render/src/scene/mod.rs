@@ -69,12 +69,20 @@ impl Material {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mobility {
+    #[default]
+    Static,
+    Dynamic,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneObject {
     pub transform: Affine3A,
     pub mesh: MeshId,
     pub material: MaterialId,
     pub ground: bool,
+    pub mobility: Mobility,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

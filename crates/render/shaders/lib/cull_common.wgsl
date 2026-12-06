@@ -26,6 +26,7 @@ struct DrawIndexedIndirectArgs {
 const FLAG_MIRRORED: u32 = 1u << 0u;
 const FLAG_GROUND: u32 = 1u << 1u;
 const FLAG_RESIDENT: u32 = 1u << 2u;
+const FLAG_DYNAMIC: u32 = 1u << 3u;
 
 const CULL_SHOW_GROUND: u32 = 1u << 0u;
 const CULL_MULTI_DRAW_COUNT: u32 = 1u << 1u;

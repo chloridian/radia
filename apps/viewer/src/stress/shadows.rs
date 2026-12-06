@@ -66,7 +66,7 @@ pub fn build() -> Result<ShadowTestScene, ShadowTestError> {
     add_multi_height_casters(&mut world)?;
     add_cascade_avenue(&mut world)?;
     add_contact_shadow_cases(&mut world)?;
-    add_cascade_accent_targets(&mut world)?;
+    let dynamic = add_cascade_accent_targets(&mut world)?;
 
     let ground = world.spawn(
         Transform::new(Vec3::ZERO, Quat::IDENTITY, Vec3::new(GROUND_SIZE, 1.0, GROUND_SIZE))?,
@@ -78,7 +78,7 @@ pub fn build() -> Result<ShadowTestScene, ShadowTestError> {
         cube().ok_or(ShadowTestError::ZeroNormal)?,
         plane().ok_or(ShadowTestError::ZeroNormal)?,
     ];
-    Ok(ShadowTestScene { world, assets: Assets { meshes, materials }, ground })
+    Ok(ShadowTestScene { world, assets: Assets { meshes, materials, dynamic }, ground })
 }
 
 fn add_grounded_cubes_and_spheres(world: &mut World) -> Result<(), ShadowTestError> {
@@ -274,20 +274,22 @@ fn add_contact_shadow_cases(world: &mut World) -> Result<(), ShadowTestError> {
     Ok(())
 }
 
-fn add_cascade_accent_targets(world: &mut World) -> Result<(), ShadowTestError> {
+fn add_cascade_accent_targets(world: &mut World) -> Result<Vec<ObjectId>, ShadowTestError> {
     let targets = [
         (-6.0f32, MAT_ACCENT_C0),
         (-22.0, MAT_ACCENT_C1),
         (-55.0, MAT_ACCENT_C2),
         (-100.0, MAT_ACCENT_C3),
     ];
+    let mut dynamic = Vec::with_capacity(targets.len());
     for (z, material) in targets {
-        world.spawn(
+        let id = world.spawn(
             Transform::new(Vec3::new(0.0, 1.25, z), Quat::IDENTITY, Vec3::new(1.2, 2.5, 1.2))?,
             Model { mesh: CUBE, material },
         );
+        dynamic.push(id);
     }
-    Ok(())
+    Ok(dynamic)
 }
 
 fn palette() -> Vec<Material> {

@@ -3,12 +3,13 @@ mod assembly;
 mod assembly_tests;
 
 pub use assembly::{ModelParts, SceneAssembly, SkippedObject};
-use render::{Material, MaterialId, Mesh, MeshId, SceneChanges, SceneObject};
+use render::{Material, MaterialId, Mesh, MeshId, Mobility, SceneChanges, SceneObject};
 use world::{ObjectId, World};
 
 pub struct Assets {
     pub meshes: Vec<Mesh>,
     pub materials: Vec<Material>,
+    pub dynamic: Vec<ObjectId>,
 }
 
 pub fn scene_changes(world: &World, assets: Assets, ground: Option<ObjectId>) -> SceneChanges {
@@ -32,6 +33,11 @@ pub fn scene_changes(world: &World, assets: Assets, ground: Option<ObjectId>) ->
             mesh: MeshId(object.model.mesh.get()),
             material: MaterialId(object.model.material.get()),
             ground: Some(object.id) == ground,
+            mobility: if assets.dynamic.contains(&object.id) {
+                Mobility::Dynamic
+            } else {
+                Mobility::Static
+            },
         })
         .collect();
     SceneChanges { meshes, textures: Vec::new(), materials, objects }

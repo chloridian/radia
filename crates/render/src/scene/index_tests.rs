@@ -1,8 +1,8 @@
 use glam::{Affine3A, Vec3};
 
 use super::{
-    Material, MaterialId, Mesh, MeshId, SceneChanges, SceneError, SceneIndex, SceneObject, Texture,
-    TextureFormat, TextureId, TextureLevel, VertexAttributes,
+    Material, MaterialId, Mesh, MeshId, Mobility, SceneChanges, SceneError, SceneIndex,
+    SceneObject, Texture, TextureFormat, TextureId, TextureLevel, VertexAttributes,
 };
 
 type Case = (fn(&mut SceneChanges), fn(&SceneError) -> bool);
@@ -50,6 +50,7 @@ fn base() -> SceneChanges {
             mesh: MeshId(0),
             material: MaterialId(0),
             ground: true,
+            mobility: Mobility::Static,
         }],
     }
 }
@@ -64,6 +65,7 @@ fn addition() -> SceneChanges {
             mesh: MeshId(1),
             material: MaterialId(1),
             ground: false,
+            mobility: Mobility::Static,
         }],
     }
 }
@@ -205,6 +207,7 @@ fn later_changes_use_earlier_ones() {
             mesh: MeshId(0),
             material: MaterialId(0),
             ground: false,
+            mobility: Mobility::Static,
         }],
     };
     assert!(index.check(&follow_up, &limits).is_ok());

@@ -119,7 +119,11 @@ pub fn build() -> Result<TestScene, TestSceneError> {
     );
     Ok(TestScene {
         world: scene.world,
-        assets: Assets { meshes: vec![sphere()?, cube()?, plane()?], materials: scene.materials },
+        assets: Assets {
+            meshes: vec![sphere()?, cube()?, plane()?],
+            materials: scene.materials,
+            dynamic: Vec::new(),
+        },
         ground,
     })
 }
