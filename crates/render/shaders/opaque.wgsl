@@ -29,7 +29,7 @@ struct VertexIn {
 }
 
 struct VertexOut {
-    @builtin(position) clip: vec4f,
+    @invariant @builtin(position) clip: vec4f,
     @location(0) world: vec3f,
     @location(1) normal: vec3f,
     @location(2) @interpolate(flat) material: u32,
@@ -48,7 +48,7 @@ const SPECULAR_AA_THRESHOLD: f32 = 0.2;
 @group(2) @binding(1) var material_sampler: sampler;
 
 @vertex
-fn vs_depth(@location(0) position: vec3f, @builtin(instance_index) index: u32) -> @builtin(position) vec4f {
+fn vs_depth(@location(0) position: vec3f, @builtin(instance_index) index: u32) -> @invariant @builtin(position) vec4f {
     let instance = instances[index];
     let local = vec4f(position, 1.0);
     let world = vec3f(dot(instance.row0, local), dot(instance.row1, local), dot(instance.row2, local));
