@@ -9,6 +9,10 @@ struct ShadowUniforms {
     sun_angular_radius: f32,
     blend_fraction: f32,
     contact_enabled: u32,
+    temporal_frame: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 }
 
 const SHADOW_GOLDEN_ANGLE: f32 = 2.399963229728653;
@@ -29,7 +33,8 @@ const CASCADE_OUTSIDE_COLOR: vec3f = vec3f(0.5, 0.5, 0.5);
 @group(3) @binding(3) var contact_shadow_map: texture_2d<f32>;
 
 fn interleaved_gradient_noise(pixel_pos: vec2f) -> f32 {
-    return fract(52.9829189 * fract(dot(pixel_pos, vec2f(0.06711056, 0.00583715))));
+    let p = pixel_pos + vec2f(5.588238 * f32(shadows.temporal_frame));
+    return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
 }
 
 fn vogel_disk_sample(index: u32, count: u32, phi: f32) -> vec2f {
@@ -117,15 +122,18 @@ fn sample_sun_shadow(
         return 1.0;
     }
     let cascade = select_cascade(view_depth);
-    let primary = sample_cascade_pcf(world_pos, geometric_normal, cascade, pixel_pos);
     let blend = cascade_blend_weight(view_depth, cascade);
-    var shadow = primary;
-    if blend > 0.0 {
-        let secondary = sample_cascade_pcf(world_pos, geometric_normal, cascade + 1u, pixel_pos);
-        shadow = mix(primary, secondary, blend);
-    }
+    let ign = interleaved_gradient_noise(pixel_pos + vec2f(17.0, 31.0));
+    let chosen = select(cascade, cascade + 1u, blend > 0.0 && ign < blend);
+    var shadow = sample_cascade_pcf(world_pos, geometric_normal, chosen, pixel_pos);
     if shadows.contact_enabled != 0u {
-        let contact = textureLoad(contact_shadow_map, vec2i(pixel_pos), 0).r;
+        let to_light = safe_normalize(frame.to_light, vec3f(0.0, 1.0, 0.0));
+        let n_dot_l = saturate(dot(geometric_normal, to_light));
+        let dist_weight = 1.0 - smoothstep(20.0, 35.0, view_depth);
+        let ndotl_weight = smoothstep(0.0, 0.18, n_dot_l);
+        let contact_weight = dist_weight * ndotl_weight;
+        let raw_contact = textureLoad(contact_shadow_map, vec2i(pixel_pos), 0).r;
+        let contact = mix(1.0, raw_contact, contact_weight);
         shadow = min(shadow, contact);
     }
     let max_dist = shadows.cascade_splits[3];

@@ -2,6 +2,7 @@ use std::{
     array,
     cell::OnceCell,
     collections::HashMap,
+    num::NonZeroU64,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -42,8 +43,8 @@ use crate::{
     settings::{DebugView, RENDER_SIDE, RenderSettings, RenderSize},
     shader::{ShaderError, Sources},
     shadows::{
-        CONTACT_SHADOW_WORKGROUP_SIZE, ContactShadowParams, SHADOW_CASCADES, SHADOW_RESOLUTION,
-        ShadowCascadeUniform, ShadowUniforms, compute_cascades,
+        ContactShadowParams, MAX_BEND_DISPATCHES, SHADOW_CASCADES, SHADOW_RESOLUTION,
+        ShadowCascadeUniform, ShadowUniforms, build_bend_dispatches, compute_cascades,
     },
     taa::{
         TAA_WORKGROUP_SIZE, TaaHistory, TaaHistoryError, TaaParams, camera_jumped, halton_jitter,
@@ -143,6 +144,7 @@ pub(crate) struct Renderer {
     frame_group: wgpu::BindGroup,
     shadow_uniforms: wgpu::Buffer,
     contact_shadow_uniforms: wgpu::Buffer,
+    contact_shadow_uniform_stride: u32,
     taa_uniforms: wgpu::Buffer,
     shadow_cascade_uniforms: [wgpu::Buffer; SHADOW_CASCADES],
     shadow_cascade_groups: [wgpu::BindGroup; SHADOW_CASCADES],
@@ -235,9 +237,12 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let uniform_align = gpu.device.limits().min_uniform_buffer_offset_alignment.max(1);
+        let contact_shadow_uniform_stride =
+            (size_of::<ContactShadowParams>() as u32).div_ceil(uniform_align) * uniform_align;
         let contact_shadow_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("contact shadow uniforms"),
-            size: size_of::<ContactShadowParams>() as u64,
+            size: u64::from(contact_shadow_uniform_stride) * MAX_BEND_DISPATCHES as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -299,6 +304,7 @@ impl Renderer {
             frame_group,
             shadow_uniforms,
             contact_shadow_uniforms,
+            contact_shadow_uniform_stride,
             taa_uniforms,
             shadow_cascade_uniforms,
             shadow_cascade_groups,
@@ -657,12 +663,14 @@ impl Renderer {
             prev_view_projection,
         );
         gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        let temporal_frame = if taa_active { (self.taa_frame_index % 64) as u32 } else { 0 };
         let shadow_frame = compute_cascades(
             target.camera,
             aspect,
             settings.light.to_light,
             shadows_active,
             contact_active,
+            temporal_frame,
         );
         gpu.queue.write_buffer(
             &self.shadow_uniforms,
@@ -675,19 +683,19 @@ impl Renderer {
                 gpu.queue.write_buffer(buffer, 0, bytemuck::bytes_of(cascade));
             }
         }
-        if contact_active {
-            let contact_params = ContactShadowParams::new(
-                target.camera,
-                aspect,
-                settings.light.to_light,
-                width,
-                height,
-            );
-            gpu.queue.write_buffer(
-                &self.contact_shadow_uniforms,
-                0,
-                bytemuck::bytes_of(&contact_params),
-            );
+        let bend_dispatches = contact_active.then(|| {
+            build_bend_dispatches(view_projection, settings.light.to_light, width, height)
+        });
+        if let Some(list) = &bend_dispatches {
+            for (index, &dispatch) in list.as_slice().iter().enumerate() {
+                let contact_params = list.params(dispatch, width, height, temporal_frame);
+                let offset = u64::from(self.contact_shadow_uniform_stride) * index as u64;
+                gpu.queue.write_buffer(
+                    &self.contact_shadow_uniforms,
+                    offset,
+                    bytemuck::bytes_of(&contact_params),
+                );
+            }
         }
 
         let tone_map_group = OnceCell::new();
@@ -926,7 +934,10 @@ impl Renderer {
                     },
                 );
             }
-            if let Some(contact_shadows) = contact_shadows {
+            if let Some(contact_shadows) = contact_shadows
+                && let Some(list) = bend_dispatches
+            {
+                let contact_uniform_stride = self.contact_shadow_uniform_stride;
                 graph.compute(
                     ComputePassDesc {
                         marker: profiler::marker!("ScreenSpaceShadows", shadows_and_depth),
@@ -938,12 +949,15 @@ impl Renderer {
                             return;
                         };
                         pass.set_pipeline(&pipelines.contact_shadows);
-                        pass.set_bind_group(0, group, &[]);
-                        pass.dispatch_workgroups(
-                            width.div_ceil(CONTACT_SHADOW_WORKGROUP_SIZE),
-                            height.div_ceil(CONTACT_SHADOW_WORKGROUP_SIZE),
-                            1,
-                        );
+                        for (index, dispatch) in list.as_slice().iter().enumerate() {
+                            let offset = contact_uniform_stride * index as u32;
+                            pass.set_bind_group(0, group, &[offset]);
+                            pass.dispatch_workgroups(
+                                dispatch.wave_count[0],
+                                dispatch.wave_count[1],
+                                dispatch.wave_count[2],
+                            );
+                        }
                     },
                 );
             }
@@ -1324,7 +1338,14 @@ fn cached_contact_shadow_build_group(
                 label: Some("contact shadows"),
                 layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: uniforms,
+                            offset: 0,
+                            size: NonZeroU64::new(size_of::<ContactShadowParams>() as u64),
+                        }),
+                    },
                     wgpu::BindGroupEntry {
                         binding: 1,
                         resource: wgpu::BindingResource::TextureView(&depth.view),

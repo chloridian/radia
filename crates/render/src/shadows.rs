@@ -1,6 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{
-    Mat4, Vec3,
+    Mat4, Vec3, Vec4,
     camera::rh::{proj::directx, view},
 };
 
@@ -13,16 +13,23 @@ pub(crate) const SHADOW_CASCADES: usize = 4;
 pub(crate) const SHADOW_RESOLUTION: u32 = 2048;
 pub(crate) const SHADOW_MAX_DISTANCE: f32 = 160.0;
 pub(crate) const SHADOW_SPLIT_LAMBDA: f32 = 0.75;
-pub(crate) const SHADOW_BLEND_FRACTION: f32 = 0.10;
+pub(crate) const SHADOW_BLEND_FRACTION: f32 = 0.15;
 pub(crate) const SUN_ANGULAR_RADIUS: f32 = 0.012;
 pub(crate) const SHADOW_CASTER_PADDING: f32 = 150.0;
 pub(crate) const SHADOW_INDIRECT_LIST_COUNT: usize = SHADOW_CASCADES * 2;
 pub(crate) const SHADOW_DRAW_COUNTS_BYTES: u64 =
     (SHADOW_INDIRECT_LIST_COUNT * size_of::<u32>()) as u64;
-pub(crate) const CONTACT_SHADOW_STEPS: u32 = 24;
-pub(crate) const CONTACT_SHADOW_WORKGROUP_SIZE: u32 = 8;
+pub(crate) const CONTACT_SHADOW_STEPS: u32 = 16;
+pub(crate) const CONTACT_SHADOW_WORKGROUP_SIZE: u32 = 64;
+pub(crate) const MAX_BEND_DISPATCHES: usize = 4;
 
 const VERTICAL_SUN_THRESHOLD: f32 = 0.99;
+const BEND_WAVE_SIZE: i32 = CONTACT_SHADOW_WORKGROUP_SIZE as i32;
+const BEND_LIGHT_XY_LIMIT: f32 = 1_000_000.0;
+const BEND_PARALLEL_W_EPSILON: f32 = 1e-5;
+const CONTACT_SURFACE_THICKNESS: f32 = 0.025;
+const CONTACT_BILINEAR_THRESHOLD: f32 = 0.25;
+const CONTACT_SHADOW_CONTRAST: f32 = 1.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -37,39 +44,72 @@ pub(crate) struct ShadowUniforms {
     pub(crate) sun_angular_radius: f32,
     pub(crate) blend_fraction: f32,
     pub(crate) contact_enabled: u32,
+    pub(crate) temporal_frame: u32,
+    pub(crate) _pad: [u32; 3],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct ContactShadowParams {
-    pub(crate) inv_view_projection: [[f32; 4]; 4],
-    pub(crate) view_projection: [[f32; 4]; 4],
-    pub(crate) to_light: [f32; 3],
+    pub(crate) light_projection: [f32; 4],
+    pub(crate) inv_depth_texture_size: [f32; 2],
     pub(crate) near: f32,
+    pub(crate) surface_thickness: f32,
+    pub(crate) bilinear_threshold: f32,
+    pub(crate) shadow_contrast: f32,
+    pub(crate) wave_offset: [i32; 2],
+    pub(crate) light_xy: [i32; 2],
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) steps: u32,
+    pub(crate) temporal_frame: u32,
+    pub(crate) dispatch_mode: u32,
     pub(crate) _pad: u32,
 }
 
-impl ContactShadowParams {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BendDispatch {
+    pub(crate) wave_offset: [i32; 2],
+    pub(crate) wave_count: [u32; 3],
+    pub(crate) dispatch_mode: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BendDispatchList {
+    pub(crate) light_projection: [f32; 4],
+    pub(crate) light_xy: [i32; 2],
+    dispatches: [BendDispatch; MAX_BEND_DISPATCHES],
+    count: usize,
+}
+
+impl BendDispatchList {
     #[must_use]
-    pub(crate) fn new(
-        camera: &Camera,
-        aspect: f32,
-        to_light: Vec3,
+    pub(crate) fn as_slice(&self) -> &[BendDispatch] {
+        &self.dispatches[..self.count]
+    }
+
+    #[must_use]
+    pub(crate) fn params(
+        &self,
+        dispatch: BendDispatch,
         width: u32,
         height: u32,
-    ) -> Self {
-        let view_projection = camera.view_projection(aspect);
-        Self {
-            inv_view_projection: view_projection.inverse().to_cols_array_2d(),
-            view_projection: view_projection.to_cols_array_2d(),
-            to_light: to_light.normalize_or(Vec3::Y).to_array(),
+        temporal_frame: u32,
+    ) -> ContactShadowParams {
+        ContactShadowParams {
+            light_projection: self.light_projection,
+            inv_depth_texture_size: [1.0 / (width.max(1) as f32), 1.0 / (height.max(1) as f32)],
             near: Camera::NEAR,
+            surface_thickness: CONTACT_SURFACE_THICKNESS,
+            bilinear_threshold: CONTACT_BILINEAR_THRESHOLD,
+            shadow_contrast: CONTACT_SHADOW_CONTRAST,
+            wave_offset: dispatch.wave_offset,
+            light_xy: self.light_xy,
             width,
             height,
             steps: CONTACT_SHADOW_STEPS,
+            temporal_frame,
+            dispatch_mode: dispatch.dispatch_mode,
             _pad: 0,
         }
     }
@@ -119,6 +159,7 @@ pub(crate) fn compute_cascades(
     to_sun: Vec3,
     enabled: bool,
     contact_enabled: bool,
+    temporal_frame: u32,
 ) -> ShadowFrame {
     let forward = (camera.rotation * Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
     let splits = compute_split_distances();
@@ -136,6 +177,8 @@ pub(crate) fn compute_cascades(
                 sun_angular_radius: SUN_ANGULAR_RADIUS,
                 blend_fraction: SHADOW_BLEND_FRACTION,
                 contact_enabled: 0,
+                temporal_frame,
+                _pad: [0; 3],
             },
             cascades: [ShadowCascadeUniform { view_projection: identity }; SHADOW_CASCADES],
             planes: [[[0.0; 4]; 6]; SHADOW_CASCADES],
@@ -202,10 +245,139 @@ pub(crate) fn compute_cascades(
             sun_angular_radius: SUN_ANGULAR_RADIUS,
             blend_fraction: SHADOW_BLEND_FRACTION,
             contact_enabled: u32::from(contact_enabled),
+            temporal_frame,
+            _pad: [0; 3],
         },
         cascades,
         planes,
     }
+}
+
+#[must_use]
+pub(crate) fn build_bend_dispatches(
+    view_projection: Mat4,
+    to_light: Vec3,
+    width: u32,
+    height: u32,
+) -> BendDispatchList {
+    let mut dispatches = [BendDispatch::default(); MAX_BEND_DISPATCHES];
+    let mut count = 0;
+
+    let sun_dir = to_light.normalize_or(Vec3::Y);
+    let light_clip = view_projection * Vec4::new(sun_dir.x, sun_dir.y, sun_dir.z, 0.0);
+    let is_parallel = light_clip.w.abs() < BEND_PARALLEL_W_EPSILON;
+    let w_safe = if is_parallel { BEND_PARALLEL_W_EPSILON } else { light_clip.w };
+    let light_projection = if is_parallel {
+        [light_clip.x, light_clip.y, light_clip.z, 0.0]
+    } else {
+        light_clip.to_array()
+    };
+
+    if width == 0 || height == 0 {
+        return BendDispatchList { light_projection, light_xy: [0, 0], dispatches, count: 0 };
+    }
+
+    let ndc_x = light_clip.x / w_safe;
+    let ndc_y = light_clip.y / w_safe;
+    let lx = ((ndc_x * 0.5 + 0.5) * width as f32)
+        .clamp(-BEND_LIGHT_XY_LIMIT, BEND_LIGHT_XY_LIMIT)
+        .round() as i32;
+    let ly = ((0.5 - ndc_y * 0.5) * height as f32)
+        .clamp(-BEND_LIGHT_XY_LIMIT, BEND_LIGHT_XY_LIMIT)
+        .round() as i32;
+
+    let w = width as i32;
+    let h = height as i32;
+
+    // West wedge (+X inward): x < lx and |y - ly| <= lx - x.
+    let west_x_max = lx.clamp(0, w);
+    if west_x_max > 0 {
+        let max_dx = lx;
+        let y_min = ly.saturating_sub(max_dx).clamp(0, h);
+        let y_max = ly.saturating_add(max_dx).saturating_add(1).clamp(0, h);
+        if y_min < y_max {
+            let y0_min = if y_min < ly { y_min - BEND_WAVE_SIZE } else { y_min };
+            let y0_max = if y_max > ly { y_max + BEND_WAVE_SIZE } else { y_max };
+            dispatches[count] = BendDispatch {
+                wave_offset: [0, y0_min],
+                wave_count: [
+                    (west_x_max as u32).div_ceil(CONTACT_SHADOW_WORKGROUP_SIZE),
+                    (y0_max - y0_min) as u32,
+                    1,
+                ],
+                dispatch_mode: 0,
+            };
+            count += 1;
+        }
+    }
+
+    // East wedge (-X inward): x >= lx and |y - ly| <= x - lx.
+    let east_x_min = lx.clamp(0, w);
+    if east_x_min < w {
+        let max_dx = (w - 1).saturating_sub(lx);
+        let y_min = ly.saturating_sub(max_dx).clamp(0, h);
+        let y_max = ly.saturating_add(max_dx).saturating_add(1).clamp(0, h);
+        if y_min < y_max {
+            let y0_min = if y_min < ly { y_min - BEND_WAVE_SIZE } else { y_min };
+            let y0_max = if y_max > ly { y_max + BEND_WAVE_SIZE } else { y_max };
+            dispatches[count] = BendDispatch {
+                wave_offset: [w - 1, y0_min],
+                wave_count: [
+                    ((w - east_x_min) as u32).div_ceil(CONTACT_SHADOW_WORKGROUP_SIZE),
+                    (y0_max - y0_min) as u32,
+                    1,
+                ],
+                dispatch_mode: 1,
+            };
+            count += 1;
+        }
+    }
+
+    // North wedge (+Y inward): y < ly and |x - lx| < ly - y.
+    let north_y_max = ly.clamp(0, h);
+    if north_y_max > 0 {
+        let max_dy = ly;
+        let x_min = lx.saturating_sub(max_dy).clamp(0, w);
+        let x_max = lx.saturating_add(max_dy).saturating_add(1).clamp(0, w);
+        if x_min < x_max {
+            let x0_min = if x_min < lx { x_min - BEND_WAVE_SIZE } else { x_min };
+            let x0_max = if x_max > lx { x_max + BEND_WAVE_SIZE } else { x_max };
+            dispatches[count] = BendDispatch {
+                wave_offset: [x0_min, 0],
+                wave_count: [
+                    (north_y_max as u32).div_ceil(CONTACT_SHADOW_WORKGROUP_SIZE),
+                    (x0_max - x0_min) as u32,
+                    1,
+                ],
+                dispatch_mode: 2,
+            };
+            count += 1;
+        }
+    }
+
+    // South wedge (-Y inward): y > ly and |x - lx| < y - ly.
+    let south_y_min = ly.saturating_add(1).clamp(0, h);
+    if south_y_min < h {
+        let max_dy = (h - 1).saturating_sub(ly);
+        let x_min = lx.saturating_sub(max_dy).clamp(0, w);
+        let x_max = lx.saturating_add(max_dy).saturating_add(1).clamp(0, w);
+        if x_min < x_max {
+            let x0_min = if x_min < lx { x_min - BEND_WAVE_SIZE } else { x_min };
+            let x0_max = if x_max > lx { x_max + BEND_WAVE_SIZE } else { x_max };
+            dispatches[count] = BendDispatch {
+                wave_offset: [x0_min, h - 1],
+                wave_count: [
+                    ((h - south_y_min) as u32).div_ceil(CONTACT_SHADOW_WORKGROUP_SIZE),
+                    (x0_max - x0_min) as u32,
+                    1,
+                ],
+                dispatch_mode: 3,
+            };
+            count += 1;
+        }
+    }
+
+    BendDispatchList { light_projection, light_xy: [lx, ly], dispatches, count }
 }
 
 #[must_use]
@@ -248,8 +420,8 @@ mod tests {
             rotation: Quat::from_euler(glam::EulerRot::YXZ, 1.1, -0.4, 0.2),
             fov_y: FRAC_PI_3,
         };
-        let base = compute_cascades(&base_camera, aspect, sun, true, true);
-        let rotated = compute_cascades(&rotated_camera, aspect, sun, true, true);
+        let base = compute_cascades(&base_camera, aspect, sun, true, true, 0);
+        let rotated = compute_cascades(&rotated_camera, aspect, sun, true, true, 0);
 
         for c in 0..SHADOW_CASCADES {
             assert_eq!(base.uniforms.texel_sizes[c], rotated.uniforms.texel_sizes[c]);
@@ -262,7 +434,7 @@ mod tests {
             rotation: Quat::IDENTITY,
             fov_y: FRAC_PI_3,
         };
-        let shifted = compute_cascades(&shifted_camera, aspect, sun, true, true);
+        let shifted = compute_cascades(&shifted_camera, aspect, sun, true, true, 0);
         let world_point = Vec4::new(1.5, 0.25, -4.0, 1.0);
         let res = SHADOW_RESOLUTION as f32;
         for c in 0..SHADOW_CASCADES {
@@ -291,7 +463,7 @@ mod tests {
             fov_y: FRAC_PI_4,
         };
         for sun in [Vec3::Y, Vec3::NEG_Y, Vec3::new(0.0, 0.9999, 0.0001).normalize()] {
-            let frame = compute_cascades(&camera, 16.0 / 9.0, sun, true, true);
+            let frame = compute_cascades(&camera, 16.0 / 9.0, sun, true, true, 0);
             for vp in frame.uniforms.view_projections {
                 assert!(vp.iter().flatten().all(|value| value.is_finite()), "non-finite for {sun}");
             }
@@ -308,7 +480,7 @@ mod tests {
     fn cascade_depth_maps_to_unit_interval() {
         let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_2 };
         let sun = Vec3::new(0.4, 1.0, 0.3).normalize();
-        let frame = compute_cascades(&camera, 1.0, sun, true, true);
+        let frame = compute_cascades(&camera, 1.0, sun, true, true, 0);
         let vp0 = Mat4::from_cols_array_2d(&frame.uniforms.view_projections[0]);
         let sample = Vec4::new(0.0, 0.0, -1.0, 1.0);
         let ndc = vp0 * sample;
@@ -321,7 +493,7 @@ mod tests {
         assert_eq!(size_of::<ShadowCascadeUniform>() % 16, 0);
         assert_eq!(size_of::<ShadowCullParams>() % 16, 0);
         assert_eq!(size_of::<ContactShadowParams>() % 16, 0);
-        assert_eq!(size_of::<ContactShadowParams>(), 160);
+        assert_eq!(size_of::<ContactShadowParams>(), 80);
     }
 
     #[test]
@@ -331,9 +503,127 @@ mod tests {
         let cases =
             [(true, true, 1, 1), (true, false, 1, 0), (false, true, 0, 0), (false, false, 0, 0)];
         for (shadows, contact, expected_enabled, expected_contact) in cases {
-            let frame = compute_cascades(&camera, 16.0 / 9.0, sun, shadows, contact);
+            let frame = compute_cascades(&camera, 16.0 / 9.0, sun, shadows, contact, 7);
             assert_eq!(frame.uniforms.enabled, expected_enabled);
             assert_eq!(frame.uniforms.contact_enabled, expected_contact);
+            assert_eq!(frame.uniforms.temporal_frame, 7);
+        }
+    }
+
+    fn simulate_scanline_pixel(
+        dispatch: BendDispatch,
+        light_xy: [i32; 2],
+        wg_x: u32,
+        wg_y: u32,
+        step_index: i32,
+    ) -> [i32; 2] {
+        let step_f = step_index as f32;
+        match dispatch.dispatch_mode {
+            0 => {
+                let x_start = dispatch.wave_offset[0] + (wg_x as i32) * BEND_WAVE_SIZE;
+                let y0 = dispatch.wave_offset[1] + (wg_y as i32);
+                let dist = (light_xy[0] - x_start).max(1);
+                let slope = ((light_xy[1] - y0) as f32 / dist as f32).clamp(-2.0, 2.0);
+                [x_start + step_index, y0 + (slope * step_f).round_ties_even() as i32]
+            }
+            1 => {
+                let x_start = dispatch.wave_offset[0] - (wg_x as i32) * BEND_WAVE_SIZE;
+                let y0 = dispatch.wave_offset[1] + (wg_y as i32);
+                let dist = (x_start - light_xy[0]).max(0);
+                let slope = if dist > 0 {
+                    ((light_xy[1] - y0) as f32 / dist as f32).clamp(-2.0, 2.0)
+                } else {
+                    0.0
+                };
+                [x_start - step_index, y0 + (slope * step_f).round_ties_even() as i32]
+            }
+            2 => {
+                let y_start = dispatch.wave_offset[1] + (wg_x as i32) * BEND_WAVE_SIZE;
+                let x0 = dispatch.wave_offset[0] + (wg_y as i32);
+                let dist = (light_xy[1] - y_start).max(1);
+                let slope = ((light_xy[0] - x0) as f32 / dist as f32).clamp(-2.0, 2.0);
+                [x0 + (slope * step_f).round_ties_even() as i32, y_start + step_index]
+            }
+            _ => {
+                let y_start = dispatch.wave_offset[1] - (wg_x as i32) * BEND_WAVE_SIZE;
+                let x0 = dispatch.wave_offset[0] + (wg_y as i32);
+                let dist = (y_start - light_xy[1]).max(1);
+                let slope = ((light_xy[0] - x0) as f32 / dist as f32).clamp(-2.0, 2.0);
+                [x0 + (slope * step_f).round_ties_even() as i32, y_start - step_index]
+            }
+        }
+    }
+
+    fn pixel_in_wedge(mode: u32, coord: [i32; 2], light_xy: [i32; 2]) -> bool {
+        let dx = light_xy[0] - coord[0];
+        let dy = light_xy[1] - coord[1];
+        match mode {
+            0 => dx > 0 && dy.abs() <= dx,
+            1 => dx <= 0 && dy.abs() <= -dx,
+            2 => dy > 0 && dx.abs() < dy,
+            _ => dy < 0 && dx.abs() < -dy,
+        }
+    }
+
+    #[test]
+    fn build_bend_dispatches_covers_every_pixel_for_all_sun_directions() {
+        let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
+        let width = 160u32;
+        let height = 90u32;
+        let aspect = width as f32 / height as f32;
+        let vp = camera.view_projection(aspect);
+
+        let directions = [
+            ("in front center", Vec3::new(0.0, 0.0, -1.0)),
+            ("in front offset", Vec3::new(0.25, 0.15, -1.0).normalize()),
+            ("behind camera", Vec3::new(0.2, 0.3, 1.0).normalize()),
+            ("behind center", Vec3::new(0.0, 0.0, 1.0)),
+            ("overhead", Vec3::Y),
+            ("side right", Vec3::X),
+            ("side left", Vec3::NEG_X),
+            ("horizon diagonal", Vec3::new(0.8, 0.01, -0.6).normalize()),
+        ];
+
+        for (label, sun_dir) in directions {
+            let list = build_bend_dispatches(vp, sun_dir, width, height);
+            assert!(
+                list.light_projection.iter().all(|v| v.is_finite()),
+                "{label}: non-finite light_projection {:?}",
+                list.light_projection
+            );
+            assert!(
+                !list.as_slice().is_empty() && list.as_slice().len() <= MAX_BEND_DISPATCHES,
+                "{label}: unexpected dispatch count {}",
+                list.as_slice().len()
+            );
+
+            let mut covered = vec![false; (width * height) as usize];
+            for &dispatch in list.as_slice() {
+                assert!(dispatch.wave_count[0] > 0 && dispatch.wave_count[0] <= 65535);
+                assert!(dispatch.wave_count[1] > 0 && dispatch.wave_count[1] <= 65535);
+                assert_eq!(dispatch.wave_count[2], 1);
+
+                for wg_x in 0..dispatch.wave_count[0] {
+                    for wg_y in 0..dispatch.wave_count[1] {
+                        for tid in 0..BEND_WAVE_SIZE {
+                            let coord =
+                                simulate_scanline_pixel(dispatch, list.light_xy, wg_x, wg_y, tid);
+                            if coord[0] >= 0
+                                && coord[0] < width as i32
+                                && coord[1] >= 0
+                                && coord[1] < height as i32
+                                && pixel_in_wedge(dispatch.dispatch_mode, coord, list.light_xy)
+                            {
+                                let idx = (coord[1] as u32 * width + coord[0] as u32) as usize;
+                                covered[idx] = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let missed = covered.iter().filter(|&&hit| !hit).count();
+            assert_eq!(missed, 0, "{label}: missed {missed} pixels (light_xy={:?})", list.light_xy);
         }
     }
 }

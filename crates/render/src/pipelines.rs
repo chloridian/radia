@@ -1,10 +1,11 @@
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 
 use crate::{
     device::{ErrorScope, TEXTURE_SLOTS},
     pass::Pipeline,
     scene::VertexAttributes,
     shader::{self, Program, ShaderError, Sources},
+    shadows::ContactShadowParams,
 };
 
 pub(crate) const SCENE_COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -80,6 +81,16 @@ impl Layouts {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
                 min_binding_size: None,
+            },
+            count: None,
+        };
+        let compute_dynamic_uniform = |min_size| wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: NonZeroU64::new(min_size),
             },
             count: None,
         };
@@ -193,7 +204,7 @@ impl Layouts {
             contact_shadows: layout(
                 "contact shadows",
                 &[
-                    compute_uniform,
+                    compute_dynamic_uniform(size_of::<ContactShadowParams>() as u64),
                     compute_texture(1, wgpu::TextureSampleType::Depth),
                     compute_storage_texture(2, HIZ),
                 ],
