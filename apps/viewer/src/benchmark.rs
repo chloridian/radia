@@ -481,7 +481,7 @@ mod tests {
     use winit::{event::MouseButton, keyboard::KeyCode};
 
     use super::*;
-    use crate::test_scene;
+    use crate::test_scenes::correctness::default;
 
     fn moving_navigation() -> Navigation {
         let mut navigation = Navigation::looking_at(Vec3::new(3.0, 2.0, 5.0), Vec3::ZERO);
@@ -544,7 +544,7 @@ mod tests {
 
     #[test]
     fn camera_path_is_deterministic_and_finite_across_all_frames() {
-        let views = test_scene::views();
+        let views = default::views();
         let path = build_path(&views);
         let fov_y = 60f32.to_radians();
         for frame in 0..=MEASURED_FRAMES {
@@ -573,7 +573,7 @@ mod tests {
         let mut settings = custom_settings();
         let original_nav = navigation.clone();
         let original_settings = settings;
-        let single_view = &test_scene::views()[..1];
+        let single_view = &default::views()[..1];
 
         let result = benchmark.start(
             single_view,
@@ -594,7 +594,7 @@ mod tests {
     #[test]
     fn start_while_hidden_fails_without_modifying_state() {
         let mut benchmark = Benchmark::default();
-        let views = test_scene::views();
+        let views = default::views();
         let mut navigation = moving_navigation();
         let mut settings = custom_settings();
         let original_nav = navigation.clone();
@@ -620,7 +620,7 @@ mod tests {
     #[test]
     fn second_start_is_rejected_and_cancel_restores_saved_state() {
         let mut benchmark = Benchmark::default();
-        let views = test_scene::views();
+        let views = default::views();
         let mut navigation = moving_navigation();
         let mut settings = custom_settings();
         let original_nav = navigation.clone();
@@ -670,7 +670,7 @@ mod tests {
     #[test]
     fn failure_and_shader_timeout_restore_saved_state() {
         let mut benchmark = Benchmark::default();
-        let views = test_scene::views();
+        let views = default::views();
         let mut navigation = moving_navigation();
         let mut settings = custom_settings();
         let original_nav = navigation.clone();
@@ -721,7 +721,7 @@ mod tests {
     #[test]
     fn full_run_collects_gpu_results_and_finishes_with_report() {
         let mut benchmark = Benchmark::default();
-        let views = test_scene::views();
+        let views = default::views();
         let path = build_path(&views);
         let mut navigation = moving_navigation();
         let mut settings = custom_settings();

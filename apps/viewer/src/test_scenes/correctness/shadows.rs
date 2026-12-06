@@ -3,8 +3,11 @@ use render::Material;
 use thiserror::Error;
 use world::{MaterialKey, MeshKey, Model, ObjectId, Transform, TransformError, World};
 
-use super::{cube, plane, sphere};
-use crate::{scene::Assets, views::View};
+use crate::{
+    scene::Assets,
+    test_scenes::primitives::{cube, plane, sphere},
+    views::View,
+};
 
 const SPHERE_SEGMENTS: u32 = 24;
 const SPHERE_RINGS: u32 = 16;

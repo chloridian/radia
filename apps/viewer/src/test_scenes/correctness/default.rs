@@ -1,12 +1,15 @@
-use std::f32::consts::{FRAC_PI_4, FRAC_PI_6, PI, TAU};
+use std::f32::consts::{FRAC_PI_4, FRAC_PI_6, PI};
 
-use assets::TangentFrame;
 use glam::{Quat, Vec3};
-use render::{Material, Mesh, VertexAttributes};
+use render::Material;
 use thiserror::Error;
 use world::{MaterialKey, MeshKey, Model, ObjectId, Transform, TransformError, World};
 
-use crate::{scene::Assets, views::View};
+use crate::{
+    scene::Assets,
+    test_scenes::primitives::{cube, plane, sphere},
+    views::View,
+};
 
 const SPHERE_SEGMENTS: u32 = 64;
 const SPHERE_RINGS: u32 = 32;
@@ -117,13 +120,14 @@ pub fn build() -> Result<TestScene, TestSceneError> {
         ground_material,
         Transform::new(Vec3::ZERO, Quat::IDENTITY, Vec3::new(GROUND_SIZE, 1.0, GROUND_SIZE))?,
     );
+    let meshes = vec![
+        sphere(SPHERE_SEGMENTS, SPHERE_RINGS).ok_or(TestSceneError::ZeroNormal)?,
+        cube().ok_or(TestSceneError::ZeroNormal)?,
+        plane().ok_or(TestSceneError::ZeroNormal)?,
+    ];
     Ok(TestScene {
         world: scene.world,
-        assets: Assets {
-            meshes: vec![sphere()?, cube()?, plane()?],
-            materials: scene.materials,
-            dynamic: Vec::new(),
-        },
+        assets: Assets { meshes, materials: scene.materials, dynamic: Vec::new() },
         ground,
     })
 }
@@ -168,85 +172,4 @@ impl Builder {
 
 fn index(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
-}
-
-fn frame(normal: Vec3, tangent: Vec3, v_direction: Vec3) -> Result<u32, TestSceneError> {
-    let handedness = if normal.cross(tangent).dot(v_direction) < 0.0 { -1.0 } else { 1.0 };
-    TangentFrame::encode(normal.to_array(), [tangent.x, tangent.y, tangent.z, handedness])
-        .map(TangentFrame::bits)
-        .ok_or(TestSceneError::ZeroNormal)
-}
-
-fn sphere() -> Result<Mesh, TestSceneError> {
-    let mut positions = Vec::new();
-    let mut attributes = Vec::new();
-    for ring in 0..=SPHERE_RINGS {
-        let polar = PI * ring as f32 / SPHERE_RINGS as f32;
-        for segment in 0..=SPHERE_SEGMENTS {
-            let azimuth = TAU * segment as f32 / SPHERE_SEGMENTS as f32;
-            let point =
-                Vec3::new(polar.sin() * azimuth.cos(), polar.cos(), -polar.sin() * azimuth.sin());
-            let tangent = Vec3::new(-azimuth.sin(), 0.0, -azimuth.cos());
-            let v_direction =
-                Vec3::new(polar.cos() * azimuth.cos(), -polar.sin(), -polar.cos() * azimuth.sin());
-            let uv = [segment as f32 / SPHERE_SEGMENTS as f32, ring as f32 / SPHERE_RINGS as f32];
-            positions.push(point.to_array());
-            attributes.push(VertexAttributes { frame: frame(point, tangent, v_direction)?, uv });
-        }
-    }
-    let row = SPHERE_SEGMENTS + 1;
-    let mut indices = Vec::new();
-    for ring in 0..SPHERE_RINGS {
-        for segment in 0..SPHERE_SEGMENTS {
-            let a = ring * row + segment;
-            let b = a + row;
-            indices.extend_from_slice(&[a, b, b + 1, a, b + 1, a + 1]);
-        }
-    }
-    Ok(Mesh { positions, attributes, indices })
-}
-
-fn cube() -> Result<Mesh, TestSceneError> {
-    let faces = [
-        (Vec3::X, Vec3::Y, Vec3::Z),
-        (Vec3::NEG_X, Vec3::Z, Vec3::Y),
-        (Vec3::Y, Vec3::Z, Vec3::X),
-        (Vec3::NEG_Y, Vec3::X, Vec3::Z),
-        (Vec3::Z, Vec3::X, Vec3::Y),
-        (Vec3::NEG_Z, Vec3::Y, Vec3::X),
-    ];
-    let mut mesh = Mesh::default();
-    for (normal, u, v) in faces {
-        quad(&mut mesh, normal * 0.5, normal, u * 0.5, v * 0.5)?;
-    }
-    Ok(mesh)
-}
-
-fn plane() -> Result<Mesh, TestSceneError> {
-    let mut mesh = Mesh::default();
-    quad(&mut mesh, Vec3::ZERO, Vec3::Y, Vec3::Z * 0.5, Vec3::X * 0.5)?;
-    Ok(mesh)
-}
-
-fn quad(
-    mesh: &mut Mesh,
-    center: Vec3,
-    normal: Vec3,
-    u: Vec3,
-    v: Vec3,
-) -> Result<(), TestSceneError> {
-    let first = index(mesh.positions.len());
-    let encoded = frame(normal, u.normalize(), -v)?;
-    let corners = [
-        (center - u - v, [0.0, 1.0]),
-        (center + u - v, [1.0, 1.0]),
-        (center + u + v, [1.0, 0.0]),
-        (center - u + v, [0.0, 0.0]),
-    ];
-    for (corner, uv) in corners {
-        mesh.positions.push(corner.to_array());
-        mesh.attributes.push(VertexAttributes { frame: encoded, uv });
-    }
-    mesh.indices.extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
-    Ok(())
 }

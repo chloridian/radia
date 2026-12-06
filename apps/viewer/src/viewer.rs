@@ -48,7 +48,10 @@ use crate::{
     navigation::Navigation,
     scene,
     settings::{Settings, SettingsPatch},
-    stress, test_scene,
+    test_scenes::{
+        correctness::{default, shadows},
+        stress::culling,
+    },
     ui::{
         EguiOverlay, FrameTarget, MapPickerState, PanelAction, Panels, ProfilerWindow, Ui, UiFrame,
         show_panels,
@@ -1037,7 +1040,7 @@ impl Viewer {
                 self.loader.open_map(file, &mut self.world)
             }
             OpenedMap::Test => {
-                let test_scene = match test_scene::build() {
+                let test_scene = match default::build() {
                     Ok(built) => built,
                     Err(error) => {
                         error!(%error, "failed to build the test scene");
@@ -1051,10 +1054,10 @@ impl Viewer {
                     Some(test_scene.ground),
                 );
                 self.world = test_scene.world;
-                self.loader.open_test(scene_changes, test_scene::views())
+                self.loader.open_test(scene_changes, default::views())
             }
             OpenedMap::ShadowTest => {
-                let shadows = match stress::shadows::build() {
+                let shadows = match shadows::build() {
                     Ok(built) => built,
                     Err(error) => {
                         error!(%error, "failed to build the shadow test scene");
@@ -1065,10 +1068,10 @@ impl Viewer {
                 let scene_changes =
                     scene::scene_changes(&shadows.world, shadows.assets, Some(shadows.ground));
                 self.world = shadows.world;
-                self.loader.open_procedural("shadow_test", scene_changes, stress::shadows::views())
+                self.loader.open_procedural("shadow_test", scene_changes, shadows::views())
             }
             OpenedMap::CullingStress => {
-                let stress = match stress::culling::build() {
+                let stress = match culling::build() {
                     Ok(built) => built,
                     Err(error) => {
                         error!(%error, "failed to build the culling stress scene");
@@ -1079,11 +1082,7 @@ impl Viewer {
                 let scene_changes =
                     scene::scene_changes(&stress.world, stress.assets, Some(stress.ground));
                 self.world = stress.world;
-                self.loader.open_procedural(
-                    "culling_stress",
-                    scene_changes,
-                    stress::culling::views(),
-                )
+                self.loader.open_procedural("culling_stress", scene_changes, culling::views())
             }
         };
         self.navigation = initial_view(&self.loader.views(), &mut self.settings);
@@ -1492,11 +1491,11 @@ fn initial_view(views: &[View], settings: &mut Settings) -> Navigation {
 }
 
 fn open_test_scene(loader: &mut Loader, world: &mut World) -> anyhow::Result<OpenId> {
-    let test_scene = test_scene::build().context("building the test scene")?;
+    let test_scene = default::build().context("building the test scene")?;
     let scene_changes =
         scene::scene_changes(&test_scene.world, test_scene.assets, Some(test_scene.ground));
     *world = test_scene.world;
-    Ok(loader.open_test(scene_changes, test_scene::views()))
+    Ok(loader.open_test(scene_changes, default::views()))
 }
 
 fn apply_map_settings(settings: &mut Settings, map: Option<&MapFile>) {

@@ -1,13 +1,10 @@
-pub mod culling;
-pub mod shadows;
-
 use std::f32::consts::{PI, TAU};
 
 use assets::TangentFrame;
 use glam::Vec3;
 use render::{Mesh, VertexAttributes};
 
-pub(super) fn sphere(segments: u32, rings: u32) -> Option<Mesh> {
+pub(crate) fn sphere(segments: u32, rings: u32) -> Option<Mesh> {
     let mut positions = Vec::new();
     let mut attributes = Vec::new();
     for ring in 0..=rings {
@@ -36,7 +33,7 @@ pub(super) fn sphere(segments: u32, rings: u32) -> Option<Mesh> {
     Some(Mesh { positions, attributes, indices })
 }
 
-pub(super) fn cube() -> Option<Mesh> {
+pub(crate) fn cube() -> Option<Mesh> {
     let faces = [
         (Vec3::X, Vec3::Y, Vec3::Z),
         (Vec3::NEG_X, Vec3::Z, Vec3::Y),
@@ -52,7 +49,7 @@ pub(super) fn cube() -> Option<Mesh> {
     Some(mesh)
 }
 
-pub(super) fn plane() -> Option<Mesh> {
+pub(crate) fn plane() -> Option<Mesh> {
     let mut mesh = Mesh::default();
     quad(&mut mesh, Vec3::ZERO, Vec3::Y, Vec3::Z * 0.5, Vec3::X * 0.5)?;
     Some(mesh)
