@@ -19,6 +19,8 @@ pub(crate) const SHADOW_CASTER_PADDING: f32 = 150.0;
 pub(crate) const SHADOW_INDIRECT_LIST_COUNT: usize = SHADOW_CASCADES * 2;
 pub(crate) const SHADOW_DRAW_COUNTS_BYTES: u64 =
     (SHADOW_INDIRECT_LIST_COUNT * size_of::<u32>()) as u64;
+pub(crate) const CONTACT_SHADOW_STEPS: u32 = 24;
+pub(crate) const CONTACT_SHADOW_WORKGROUP_SIZE: u32 = 8;
 
 const VERTICAL_SUN_THRESHOLD: f32 = 0.99;
 
@@ -34,7 +36,43 @@ pub(crate) struct ShadowUniforms {
     pub(crate) resolution: u32,
     pub(crate) sun_angular_radius: f32,
     pub(crate) blend_fraction: f32,
+    pub(crate) contact_enabled: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct ContactShadowParams {
+    pub(crate) inv_view_projection: [[f32; 4]; 4],
+    pub(crate) view_projection: [[f32; 4]; 4],
+    pub(crate) to_light: [f32; 3],
+    pub(crate) near: f32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) steps: u32,
     pub(crate) _pad: u32,
+}
+
+impl ContactShadowParams {
+    #[must_use]
+    pub(crate) fn new(
+        camera: &Camera,
+        aspect: f32,
+        to_light: Vec3,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        let view_projection = camera.view_projection(aspect);
+        Self {
+            inv_view_projection: view_projection.inverse().to_cols_array_2d(),
+            view_projection: view_projection.to_cols_array_2d(),
+            to_light: to_light.normalize_or(Vec3::Y).to_array(),
+            near: Camera::NEAR,
+            width,
+            height,
+            steps: CONTACT_SHADOW_STEPS,
+            _pad: 0,
+        }
+    }
 }
 
 #[repr(C)]
@@ -80,6 +118,7 @@ pub(crate) fn compute_cascades(
     aspect: f32,
     to_sun: Vec3,
     enabled: bool,
+    contact_enabled: bool,
 ) -> ShadowFrame {
     let forward = (camera.rotation * Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
     let splits = compute_split_distances();
@@ -96,7 +135,7 @@ pub(crate) fn compute_cascades(
                 resolution: SHADOW_RESOLUTION,
                 sun_angular_radius: SUN_ANGULAR_RADIUS,
                 blend_fraction: SHADOW_BLEND_FRACTION,
-                _pad: 0,
+                contact_enabled: 0,
             },
             cascades: [ShadowCascadeUniform { view_projection: identity }; SHADOW_CASCADES],
             planes: [[[0.0; 4]; 6]; SHADOW_CASCADES],
@@ -162,7 +201,7 @@ pub(crate) fn compute_cascades(
             resolution: SHADOW_RESOLUTION,
             sun_angular_radius: SUN_ANGULAR_RADIUS,
             blend_fraction: SHADOW_BLEND_FRACTION,
-            _pad: 0,
+            contact_enabled: u32::from(contact_enabled),
         },
         cascades,
         planes,
@@ -209,8 +248,8 @@ mod tests {
             rotation: Quat::from_euler(glam::EulerRot::YXZ, 1.1, -0.4, 0.2),
             fov_y: FRAC_PI_3,
         };
-        let base = compute_cascades(&base_camera, aspect, sun, true);
-        let rotated = compute_cascades(&rotated_camera, aspect, sun, true);
+        let base = compute_cascades(&base_camera, aspect, sun, true, true);
+        let rotated = compute_cascades(&rotated_camera, aspect, sun, true, true);
 
         for c in 0..SHADOW_CASCADES {
             assert_eq!(base.uniforms.texel_sizes[c], rotated.uniforms.texel_sizes[c]);
@@ -223,7 +262,7 @@ mod tests {
             rotation: Quat::IDENTITY,
             fov_y: FRAC_PI_3,
         };
-        let shifted = compute_cascades(&shifted_camera, aspect, sun, true);
+        let shifted = compute_cascades(&shifted_camera, aspect, sun, true, true);
         let world_point = Vec4::new(1.5, 0.25, -4.0, 1.0);
         let res = SHADOW_RESOLUTION as f32;
         for c in 0..SHADOW_CASCADES {
@@ -252,7 +291,7 @@ mod tests {
             fov_y: FRAC_PI_4,
         };
         for sun in [Vec3::Y, Vec3::NEG_Y, Vec3::new(0.0, 0.9999, 0.0001).normalize()] {
-            let frame = compute_cascades(&camera, 16.0 / 9.0, sun, true);
+            let frame = compute_cascades(&camera, 16.0 / 9.0, sun, true, true);
             for vp in frame.uniforms.view_projections {
                 assert!(vp.iter().flatten().all(|value| value.is_finite()), "non-finite for {sun}");
             }
@@ -269,7 +308,7 @@ mod tests {
     fn cascade_depth_maps_to_unit_interval() {
         let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_2 };
         let sun = Vec3::new(0.4, 1.0, 0.3).normalize();
-        let frame = compute_cascades(&camera, 1.0, sun, true);
+        let frame = compute_cascades(&camera, 1.0, sun, true, true);
         let vp0 = Mat4::from_cols_array_2d(&frame.uniforms.view_projections[0]);
         let sample = Vec4::new(0.0, 0.0, -1.0, 1.0);
         let ndc = vp0 * sample;
@@ -281,5 +320,20 @@ mod tests {
         assert_eq!(size_of::<ShadowUniforms>() % 16, 0);
         assert_eq!(size_of::<ShadowCascadeUniform>() % 16, 0);
         assert_eq!(size_of::<ShadowCullParams>() % 16, 0);
+        assert_eq!(size_of::<ContactShadowParams>() % 16, 0);
+        assert_eq!(size_of::<ContactShadowParams>(), 160);
+    }
+
+    #[test]
+    fn contact_enabled_tracks_shadow_and_contact_toggles() {
+        let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
+        let sun = Vec3::new(0.4, 1.0, 0.3).normalize();
+        let cases =
+            [(true, true, 1, 1), (true, false, 1, 0), (false, true, 0, 0), (false, false, 0, 0)];
+        for (shadows, contact, expected_enabled, expected_contact) in cases {
+            let frame = compute_cascades(&camera, 16.0 / 9.0, sun, shadows, contact);
+            assert_eq!(frame.uniforms.enabled, expected_enabled);
+            assert_eq!(frame.uniforms.contact_enabled, expected_contact);
+        }
     }
 }

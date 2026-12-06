@@ -267,6 +267,8 @@ pub struct SettingsChange {
     pub tone_mapper: Option<ToneMapper>,
     pub debug_view: Option<DebugView>,
     pub show_ground: Option<bool>,
+    pub shadows: Option<bool>,
+    pub contact_shadows: Option<bool>,
     pub panels: Option<bool>,
     pub profiler_window: Option<bool>,
 }
@@ -388,6 +390,8 @@ pub struct SettingsState {
     pub tone_mapper: ToneMapper,
     pub debug_view: DebugView,
     pub show_ground: bool,
+    pub shadows: bool,
+    pub contact_shadows: bool,
     pub panels: bool,
     pub profiler_window: bool,
 }
@@ -743,6 +747,8 @@ mod tests {
                 tone_mapper: ToneMapper::Agx,
                 debug_view: DebugView::Lit,
                 show_ground: true,
+                shadows: true,
+                contact_shadows: true,
                 panels: false,
                 profiler_window: false,
             },

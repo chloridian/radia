@@ -85,6 +85,8 @@ pub struct RenderSettings {
     pub tone_mapper: ToneMapper,
     pub debug_view: DebugView,
     pub show_ground: bool,
+    pub shadows: bool,
+    pub contact_shadows: bool,
     pub render_size: RenderSize,
 }
 
@@ -108,6 +110,8 @@ impl Default for RenderSettings {
             tone_mapper: ToneMapper::AgX,
             debug_view: DebugView::Lit,
             show_ground: true,
+            shadows: true,
+            contact_shadows: true,
             render_size: RenderSize::Window,
         }
     }

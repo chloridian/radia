@@ -36,6 +36,8 @@ pub struct SettingsPatch {
     pub tone_mapper: Option<ToneMapper>,
     pub debug_view: Option<DebugView>,
     pub show_ground: Option<bool>,
+    pub shadows: Option<bool>,
+    pub contact_shadows: Option<bool>,
     pub panels: Option<bool>,
     pub profiler_window: Option<bool>,
 }
@@ -99,6 +101,12 @@ impl Settings {
         if let Some(show_ground) = patch.show_ground {
             render.show_ground = show_ground;
         }
+        if let Some(shadows) = patch.shadows {
+            render.shadows = shadows;
+        }
+        if let Some(contact_shadows) = patch.contact_shadows {
+            render.contact_shadows = contact_shadows;
+        }
         if let Some(fov) = patch.fov_degrees {
             next.fov_degrees = within("the field of view", fov, FOV_DEGREES)?;
         }
@@ -133,6 +141,8 @@ impl Settings {
             tone_mapper: changed(from.tone_mapper, to.tone_mapper),
             debug_view: changed(from.debug_view, to.debug_view),
             show_ground: changed(from.show_ground, to.show_ground),
+            shadows: changed(from.shadows, to.shadows),
+            contact_shadows: changed(from.contact_shadows, to.contact_shadows),
             panels: changed(self.panels, other.panels),
             profiler_window: changed(self.profiler_window, other.profiler_window),
         }
@@ -223,5 +233,23 @@ mod tests {
         applied.apply(&from.patch_to(&to)).unwrap();
         to.render.light.to_light = Vec3::Y;
         assert_eq!(applied, to);
+    }
+
+    #[test]
+    fn shadow_toggles_round_trip_through_patch_to() {
+        let cases = [(true, false), (false, true), (false, false), (true, true)];
+        let from = Settings::default();
+        assert!(from.render.shadows);
+        assert!(from.render.contact_shadows);
+        for (shadows, contact_shadows) in cases {
+            let mut to = from;
+            to.render.shadows = shadows;
+            to.render.contact_shadows = contact_shadows;
+            let patch = from.patch_to(&to);
+            let mut applied = from;
+            applied.apply(&patch).unwrap();
+            assert_eq!(applied.render.shadows, shadows);
+            assert_eq!(applied.render.contact_shadows, contact_shadows);
+        }
     }
 }

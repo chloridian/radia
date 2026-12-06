@@ -34,14 +34,16 @@ use crate::{
     memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, Submissions},
     pipeline_cache::PipelineCache,
     pipelines::{
-        self, BRIGHTNESS, DEPTH, DISPLAY, DrawPipelines, HIZ, Layouts, Pipelines, SCENE_COLOR,
+        self, BRIGHTNESS, CONTACT_SHADOWS, DEPTH, DISPLAY, DrawPipelines, HIZ, Layouts, Pipelines,
+        SCENE_COLOR,
     },
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
     settings::{DebugView, RENDER_SIDE, RenderSettings, RenderSize},
     shader::{ShaderError, Sources},
     shadows::{
-        SHADOW_CASCADES, SHADOW_RESOLUTION, ShadowCascadeUniform, ShadowUniforms, compute_cascades,
+        CONTACT_SHADOW_WORKGROUP_SIZE, ContactShadowParams, SHADOW_CASCADES, SHADOW_RESOLUTION,
+        ShadowCascadeUniform, ShadowUniforms, compute_cascades,
     },
     timing::FrameQueries,
 };
@@ -97,6 +99,7 @@ struct GraphKey {
     debug_view: DebugView,
     wireframe: bool,
     shadows_enabled: bool,
+    contact_shadows_enabled: bool,
 }
 
 #[derive(Clone)]
@@ -121,6 +124,7 @@ pub(crate) struct Renderer {
     uniforms: wgpu::Buffer,
     frame_group: wgpu::BindGroup,
     shadow_uniforms: wgpu::Buffer,
+    contact_shadow_uniforms: wgpu::Buffer,
     shadow_cascade_uniforms: [wgpu::Buffer; SHADOW_CASCADES],
     shadow_cascade_groups: [wgpu::BindGroup; SHADOW_CASCADES],
     shadow_sampler: wgpu::Sampler,
@@ -132,7 +136,8 @@ pub(crate) struct Renderer {
     copy_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     hiz_build_groups: HashMap<(PooledTextureId, PooledTextureId), HiZBuildGroups>,
     hiz_read_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
-    shadow_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    contact_shadow_build_groups: HashMap<(PooledTextureId, PooledTextureId), wgpu::BindGroup>,
+    shadow_groups: HashMap<(PooledTextureId, Option<PooledTextureId>), wgpu::BindGroup>,
     memory: GpuMemory,
     submissions: Submissions,
     scene: Option<GpuScene>,
@@ -203,6 +208,12 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let contact_shadow_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("contact shadow uniforms"),
+            size: size_of::<ContactShadowParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let shadow_cascade_uniforms: [wgpu::Buffer; SHADOW_CASCADES] = array::from_fn(|_| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow cascade uniforms"),
@@ -245,6 +256,7 @@ impl Renderer {
             &shadow_uniforms,
             texture_defaults.shadow_dummy_view(),
             &shadow_sampler,
+            texture_defaults.white_view(),
         );
         let mut renderer = Self {
             layouts,
@@ -253,6 +265,7 @@ impl Renderer {
             uniforms,
             frame_group,
             shadow_uniforms,
+            contact_shadow_uniforms,
             shadow_cascade_uniforms,
             shadow_cascade_groups,
             shadow_sampler,
@@ -264,6 +277,7 @@ impl Renderer {
             copy_groups: HashMap::new(),
             hiz_build_groups: HashMap::new(),
             hiz_read_groups: HashMap::new(),
+            contact_shadow_build_groups: HashMap::new(),
             shadow_groups: HashMap::new(),
             memory,
             submissions: Submissions::default(),
@@ -547,28 +561,50 @@ impl Renderer {
             (view, _) => view,
         };
         let aspect = size.width.get() as f32 / size.height.get() as f32;
+        let (width, height) = (size.width.get(), size.height.get());
         let prepass = debug_view != DebugView::Wireframe;
-        let shadows_enabled = prepass && settings.light.illuminance > 0.0;
+        let shadows_active = prepass && settings.shadows && settings.light.illuminance > 0.0;
+        let contact_active = shadows_active && settings.contact_shadows;
         let uniforms = frame_uniforms(target.camera, settings, debug_view, aspect);
         gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
-        let shadow_frame =
-            compute_cascades(target.camera, aspect, settings.light.to_light, shadows_enabled);
+        let shadow_frame = compute_cascades(
+            target.camera,
+            aspect,
+            settings.light.to_light,
+            shadows_active,
+            contact_active,
+        );
         gpu.queue.write_buffer(
             &self.shadow_uniforms,
             0,
             bytemuck::bytes_of(&shadow_frame.uniforms),
         );
-        if shadows_enabled {
+        if shadows_active {
             for (buffer, cascade) in self.shadow_cascade_uniforms.iter().zip(&shadow_frame.cascades)
             {
                 gpu.queue.write_buffer(buffer, 0, bytemuck::bytes_of(cascade));
             }
+        }
+        if contact_active {
+            let contact_params = ContactShadowParams::new(
+                target.camera,
+                aspect,
+                settings.light.to_light,
+                width,
+                height,
+            );
+            gpu.queue.write_buffer(
+                &self.contact_shadow_uniforms,
+                0,
+                bytemuck::bytes_of(&contact_params),
+            );
         }
 
         let tone_map_group = OnceCell::new();
         let copy_group = OnceCell::new();
         let hiz_build_group: OnceCell<HiZBuildGroups> = OnceCell::new();
         let hiz_read_group = OnceCell::new();
+        let contact_shadow_build_group = OnceCell::new();
         let shadow_group = OnceCell::new();
         let limits = GraphLimits {
             max_dimension: gpu.device.limits().max_texture_dimension_2d,
@@ -583,7 +619,6 @@ impl Renderer {
             mips: 1,
             layers: 1,
         };
-        let (width, height) = (size.width.get(), size.height.get());
         let hiz_mips = hiz_mip_count(width, height);
         let scene_format =
             if debug_view == DebugView::Brightness { BRIGHTNESS } else { SCENE_COLOR };
@@ -595,7 +630,7 @@ impl Renderer {
                 TextureDesc { width, height, format: HIZ, samples: 1, mips: hiz_mips, layers: 1 },
             )
         });
-        let sun_shadows = shadows_enabled.then(|| {
+        let sun_shadows = shadows_active.then(|| {
             graph.texture(
                 "sun_shadows",
                 TextureDesc {
@@ -608,6 +643,8 @@ impl Renderer {
                 },
             )
         });
+        let contact_shadows = contact_active
+            .then(|| graph.texture("contact_shadows", desc(CONTACT_SHADOWS, width, height)));
         let display = graph.texture("display", desc(DISPLAY, width, height));
         let output = graph.output(
             "window",
@@ -634,9 +671,10 @@ impl Renderer {
         let copy_cell = &copy_group;
         let hiz_build_cell = &hiz_build_group;
         let hiz_read_cell = &hiz_read_group;
+        let contact_shadow_build_cell = &contact_shadow_build_group;
         let shadow_cell = &shadow_group;
         let viewport = letterbox(size, window);
-        let opaque_reads: Vec<_> = sun_shadows.into_iter().collect();
+        let opaque_reads: Vec<_> = sun_shadows.into_iter().chain(contact_shadows).collect();
         graph.group(VIEWER_LOOP, |graph| {
             if let Some(sun_shadows) = sun_shadows {
                 graph.compute(
@@ -784,6 +822,27 @@ impl Renderer {
                     },
                 );
             }
+            if let Some(contact_shadows) = contact_shadows {
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("ScreenSpaceShadows", shadows_and_depth),
+                        reads: &[depth],
+                        writes: &[contact_shadows],
+                    },
+                    move |pass, _| {
+                        let Some(group) = contact_shadow_build_cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.contact_shadows);
+                        pass.set_bind_group(0, group, &[]);
+                        pass.dispatch_workgroups(
+                            width.div_ceil(CONTACT_SHADOW_WORKGROUP_SIZE),
+                            height.div_ceil(CONTACT_SHADOW_WORKGROUP_SIZE),
+                            1,
+                        );
+                    },
+                );
+            }
             graph.render(
                 RenderPassDesc {
                     marker: profiler::marker!("OpaquePass", opaque),
@@ -855,12 +914,34 @@ impl Renderer {
             self.copy_groups.remove(&id);
             self.hiz_build_groups.retain(|&(depth_id, hiz_id), _| depth_id != id && hiz_id != id);
             self.hiz_read_groups.remove(&id);
-            self.shadow_groups.remove(&id);
+            self.contact_shadow_build_groups
+                .retain(|&(depth_id, contact_id), _| depth_id != id && contact_id != id);
+            self.shadow_groups
+                .retain(|&(shadow_id, contact_id), _| shadow_id != id && contact_id != Some(id));
         }
         let views = acquired?;
+        let contact_pooled =
+            contact_shadows.and_then(|texture| plan.slot(texture)).and_then(|slot| views.get(slot));
+        if let Some(depth_pooled) = plan.slot(depth).and_then(|slot| views.get(slot))
+            && let Some(contact_pooled) = contact_pooled
+        {
+            let group = cached_contact_shadow_build_group(
+                &mut self.contact_shadow_build_groups,
+                &gpu.device,
+                &self.layouts.contact_shadows,
+                &self.contact_shadow_uniforms,
+                depth_pooled,
+                contact_pooled,
+            );
+            contact_shadow_build_group.get_or_init(|| group);
+        }
         if let Some(sun_shadows) = sun_shadows
             && let Some(pooled) = plan.slot(sun_shadows).and_then(|slot| views.get(slot))
         {
+            let contact = (
+                contact_pooled.map(|view| view.id),
+                contact_pooled.map_or(self.texture_defaults.white_view(), |view| &view.view),
+            );
             let group = cached_shadow_group(
                 &mut self.shadow_groups,
                 &gpu.device,
@@ -868,6 +949,7 @@ impl Renderer {
                 &self.shadow_uniforms,
                 &self.shadow_sampler,
                 pooled,
+                contact,
             );
             shadow_group.get_or_init(|| group);
         }
@@ -905,7 +987,7 @@ impl Renderer {
                 hiz_mips,
                 settings.show_ground,
             );
-            if shadows_enabled {
+            if shadows_active {
                 scene.prepare_shadow_cull(
                     gpu,
                     encoder,
@@ -940,7 +1022,8 @@ impl Renderer {
             window_format: target.texture.format(),
             debug_view,
             wireframe: pipelines.wireframe.is_some(),
-            shadows_enabled,
+            shadows_enabled: shadows_active,
+            contact_shadows_enabled: contact_active,
         };
         if self.graph_cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
             let (textures, passes) = graph.describe(&plan);
@@ -1044,6 +1127,7 @@ fn create_shadow_bind_group(
     uniforms: &wgpu::Buffer,
     shadow_view: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
+    contact_view: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("shadows"),
@@ -1055,22 +1139,57 @@ fn create_shadow_bind_group(
                 resource: wgpu::BindingResource::TextureView(shadow_view),
             },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(contact_view),
+            },
         ],
     })
 }
 
+fn cached_contact_shadow_build_group(
+    groups: &mut HashMap<(PooledTextureId, PooledTextureId), wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+    depth: &PooledView,
+    contact: &PooledView,
+) -> wgpu::BindGroup {
+    groups
+        .entry((depth.id, contact.id))
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("contact shadows"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&depth.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&contact.view),
+                    },
+                ],
+            })
+        })
+        .clone()
+}
+
 fn cached_shadow_group(
-    groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
+    groups: &mut HashMap<(PooledTextureId, Option<PooledTextureId>), wgpu::BindGroup>,
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     uniforms: &wgpu::Buffer,
     sampler: &wgpu::Sampler,
     pooled: &PooledView,
+    (contact_id, contact_view): (Option<PooledTextureId>, &wgpu::TextureView),
 ) -> wgpu::BindGroup {
     groups
-        .entry(pooled.id)
+        .entry((pooled.id, contact_id))
         .or_insert_with(|| {
-            create_shadow_bind_group(device, layout, uniforms, &pooled.view, sampler)
+            create_shadow_bind_group(device, layout, uniforms, &pooled.view, sampler, contact_view)
         })
         .clone()
 }

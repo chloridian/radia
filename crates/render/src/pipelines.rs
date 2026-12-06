@@ -11,6 +11,7 @@ pub(crate) const SCENE_COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16F
 pub(crate) const BRIGHTNESS: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub(crate) const HIZ: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+pub(crate) const CONTACT_SHADOWS: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const DISPLAY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub(crate) const WINDOW_FORMATS: [wgpu::TextureFormat; 2] =
     [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm];
@@ -23,6 +24,7 @@ pub(crate) struct Layouts {
     pub(crate) shadows: wgpu::BindGroupLayout,
     pub(crate) shadow_cascade: wgpu::BindGroupLayout,
     pub(crate) shadow_cull: wgpu::BindGroupLayout,
+    pub(crate) contact_shadows: wgpu::BindGroupLayout,
     pub(crate) tone_map: wgpu::BindGroupLayout,
     pub(crate) copy: wgpu::BindGroupLayout,
     pub(crate) cull: wgpu::BindGroupLayout,
@@ -145,6 +147,16 @@ impl Layouts {
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
             count: None,
         };
+        let contact_shadow_map = wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some(label),
@@ -155,7 +167,10 @@ impl Layouts {
             frame: layout("frame", &[uniform]),
             scene: layout("scene", &[storage(0), storage(1)]),
             textures: layout("textures", &[texture(true, NonZeroU32::new(TEXTURE_SLOTS)), sampler]),
-            shadows: layout("shadows", &[fragment_uniform, shadow_map, shadow_sampler]),
+            shadows: layout(
+                "shadows",
+                &[fragment_uniform, shadow_map, shadow_sampler, contact_shadow_map],
+            ),
             shadow_cascade: layout("shadow cascade", &[vertex_uniform]),
             shadow_cull: layout(
                 "shadow cull",
@@ -165,6 +180,14 @@ impl Layouts {
                     compute_storage(2, true),
                     compute_storage(3, false),
                     compute_storage(4, false),
+                ],
+            ),
+            contact_shadows: layout(
+                "contact shadows",
+                &[
+                    compute_uniform,
+                    compute_texture(1, wgpu::TextureSampleType::Depth),
+                    compute_storage_texture(2),
                 ],
             ),
             tone_map: layout("tone map", &[texture(false, None)]),
@@ -234,6 +257,7 @@ pub(crate) struct Pipelines {
     pub(crate) cull_phase1: wgpu::ComputePipeline,
     pub(crate) cull_phase2: wgpu::ComputePipeline,
     pub(crate) shadow_cull: wgpu::ComputePipeline,
+    pub(crate) contact_shadows: wgpu::ComputePipeline,
     pub(crate) hiz_copy: wgpu::ComputePipeline,
     pub(crate) hiz_downsample: wgpu::ComputePipeline,
 }
@@ -251,6 +275,7 @@ impl Pipelines {
             "cull_phase1",
             "cull_phase2",
             "shadow_cull",
+            "contact_shadows",
             "hiz_copy",
             "hiz_downsample",
             "depth_prepass",
@@ -286,6 +311,7 @@ pub(crate) fn build(
     let hiz = compile(device, sources, &shader::HIZ)?;
     let shadow_cull_module = compile(device, sources, &shader::SHADOW_CULL)?;
     let shadow_depth_module = compile(device, sources, &shader::SHADOW_DEPTH)?;
+    let contact_shadows_module = compile(device, sources, &shader::CONTACT_SHADOWS)?;
     let scope = ErrorScope::push(device);
     let depth_layout =
         pipeline_layout(device, "depth", &[Some(&layouts.frame), Some(&layouts.scene)]);
@@ -311,6 +337,8 @@ pub(crate) fn build(
     let cull_p2_layout =
         pipeline_layout(device, "cull phase2", &[Some(&layouts.cull), Some(&layouts.cull_hiz)]);
     let shadow_cull_layout = pipeline_layout(device, "shadow cull", &[Some(&layouts.shadow_cull)]);
+    let contact_shadows_layout =
+        pipeline_layout(device, "contact shadows", &[Some(&layouts.contact_shadows)]);
     let hiz_copy_layout = pipeline_layout(device, "hiz copy", &[Some(&layouts.hiz_copy)]);
     let hiz_downsample_layout =
         pipeline_layout(device, "hiz downsample", &[Some(&layouts.hiz_downsample)]);
@@ -530,6 +558,12 @@ pub(crate) fn build(
             &shadow_cull_layout,
             &shadow_cull_module,
             "cs_cull_shadows",
+        ),
+        contact_shadows: compute(
+            "contact shadows",
+            &contact_shadows_layout,
+            &contact_shadows_module,
+            "cs_contact_shadows",
         ),
         hiz_copy: compute("hiz copy", &hiz_copy_layout, &hiz, "cs_copy_depth"),
         hiz_downsample: compute("hiz downsample", &hiz_downsample_layout, &hiz, "cs_downsample"),

@@ -15,7 +15,7 @@ use thiserror::Error;
 use crate::device::ErrorScope;
 
 #[cfg(debug_assertions)]
-const FILES: [&str; 12] = [
+const FILES: [&str; 13] = [
     "lib/common.wgsl",
     "lib/brdf.wgsl",
     "lib/fullscreen.wgsl",
@@ -25,12 +25,13 @@ const FILES: [&str; 12] = [
     "passes/hiz.wgsl",
     "passes/shadow_cull.wgsl",
     "passes/shadow_depth.wgsl",
+    "passes/contact_shadows.wgsl",
     "passes/opaque.wgsl",
     "passes/tone_map.wgsl",
     "passes/copy.wgsl",
 ];
 #[cfg(not(debug_assertions))]
-const BUILT_IN: [(&str, &str); 12] = [
+const BUILT_IN: [(&str, &str); 13] = [
     ("lib/common.wgsl", include_str!("../../shaders/lib/common.wgsl")),
     ("lib/brdf.wgsl", include_str!("../../shaders/lib/brdf.wgsl")),
     ("lib/fullscreen.wgsl", include_str!("../../shaders/lib/fullscreen.wgsl")),
@@ -40,6 +41,7 @@ const BUILT_IN: [(&str, &str); 12] = [
     ("passes/hiz.wgsl", include_str!("../../shaders/passes/hiz.wgsl")),
     ("passes/shadow_cull.wgsl", include_str!("../../shaders/passes/shadow_cull.wgsl")),
     ("passes/shadow_depth.wgsl", include_str!("../../shaders/passes/shadow_depth.wgsl")),
+    ("passes/contact_shadows.wgsl", include_str!("../../shaders/passes/contact_shadows.wgsl")),
     ("passes/opaque.wgsl", include_str!("../../shaders/passes/opaque.wgsl")),
     ("passes/tone_map.wgsl", include_str!("../../shaders/passes/tone_map.wgsl")),
     ("passes/copy.wgsl", include_str!("../../shaders/passes/copy.wgsl")),
@@ -61,6 +63,8 @@ pub(crate) const SHADOW_CULL: Program =
     Program { name: "shadow cull", files: &["lib/cull_common.wgsl", "passes/shadow_cull.wgsl"] };
 pub(crate) const SHADOW_DEPTH: Program =
     Program { name: "shadow depth", files: &["passes/shadow_depth.wgsl"] };
+pub(crate) const CONTACT_SHADOWS: Program =
+    Program { name: "contact shadows", files: &["passes/contact_shadows.wgsl"] };
 const MAX_ERROR_BYTES: usize = 256;
 const ELLIPSIS: &str = "...";
 

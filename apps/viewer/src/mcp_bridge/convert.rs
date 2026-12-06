@@ -69,6 +69,8 @@ pub fn settings_state(settings: &Settings) -> SettingsState {
             DebugView::ShadowCascades => mcp::DebugView::ShadowCascades,
         },
         show_ground: render.show_ground,
+        shadows: render.shadows,
+        contact_shadows: render.contact_shadows,
         panels: settings.panels,
         profiler_window: settings.profiler_window,
     }
@@ -108,6 +110,8 @@ pub fn settings_patch(
         }),
         debug_view: change.debug_view.map(debug_view),
         show_ground: change.show_ground,
+        shadows: change.shadows,
+        contact_shadows: change.contact_shadows,
         panels: change.panels,
         profiler_window: change.profiler_window,
     })

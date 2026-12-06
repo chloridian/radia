@@ -92,6 +92,10 @@ impl TextureDefaults {
         }
     }
 
+    pub(crate) fn white_view(&self) -> &wgpu::TextureView {
+        &self.white_view
+    }
+
     pub(crate) fn shadow_dummy_view(&self) -> &wgpu::TextureView {
         &self.shadow_dummy_view
     }

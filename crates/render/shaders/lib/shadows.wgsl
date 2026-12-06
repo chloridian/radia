@@ -8,7 +8,7 @@ struct ShadowUniforms {
     resolution: u32,
     sun_angular_radius: f32,
     blend_fraction: f32,
-    _pad: u32,
+    contact_enabled: u32,
 }
 
 const SHADOW_GOLDEN_ANGLE: f32 = 2.399963229728653;
@@ -31,6 +31,7 @@ const CASCADE_OUTSIDE_COLOR: vec3f = vec3f(0.5, 0.5, 0.5);
 @group(3) @binding(0) var<uniform> shadows: ShadowUniforms;
 @group(3) @binding(1) var shadow_map: texture_depth_2d_array;
 @group(3) @binding(2) var shadow_sampler: sampler_comparison;
+@group(3) @binding(3) var contact_shadow_map: texture_2d<f32>;
 
 fn interleaved_gradient_noise(pixel_pos: vec2f) -> f32 {
     return fract(52.9829189 * fract(dot(pixel_pos, vec2f(0.06711056, 0.00583715))));
@@ -147,11 +148,16 @@ fn sample_sun_shadow(
     let cascade = select_cascade(view_depth);
     let primary = sample_cascade_pcss(world_pos, geometric_normal, cascade, pixel_pos);
     let blend = cascade_blend_weight(view_depth, cascade);
+    var csm_shadow = primary;
     if blend > 0.0 {
         let secondary = sample_cascade_pcss(world_pos, geometric_normal, cascade + 1u, pixel_pos);
-        return mix(primary, secondary, blend);
+        csm_shadow = mix(primary, secondary, blend);
     }
-    return primary;
+    if shadows.contact_enabled != 0u {
+        let contact = textureLoad(contact_shadow_map, vec2i(pixel_pos), 0).r;
+        return min(csm_shadow, contact);
+    }
+    return csm_shadow;
 }
 
 fn cascade_debug_color(

@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 
-use egui::{CollapsingHeader, ComboBox, DragValue, Grid, RichText, ScrollArea, Slider};
+use egui::{Checkbox, CollapsingHeader, ComboBox, DragValue, Grid, RichText, ScrollArea, Slider};
 use glam::Vec3;
 use profiler::Profiler;
 use render::{DebugView, Radiance, RenderSize, SurfaceSize, ToneMapper};
@@ -141,6 +141,15 @@ fn settings_editor(ui: &mut egui::Ui, edited: &mut Settings) {
 
         ui.label("Ground");
         ui.checkbox(&mut render.show_ground, "");
+        ui.end_row();
+
+        ui.label("Shadows");
+        ui.checkbox(&mut render.shadows, "");
+        ui.end_row();
+
+        ui.label("Contact shadows");
+        ui.add_enabled(render.shadows, Checkbox::new(&mut render.contact_shadows, ""))
+            .on_disabled_hover_text("Enable shadows to use contact shadows");
         ui.end_row();
 
         ui.label("Vsync");
