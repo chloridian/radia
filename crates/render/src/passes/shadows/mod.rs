@@ -1,3 +1,5 @@
+pub(crate) mod taa;
+
 use bytemuck::{Pod, Zeroable};
 use glam::{
     Mat4, Vec3, Vec4,
@@ -6,7 +8,7 @@ use glam::{
 
 use crate::{
     camera::Camera,
-    culling::{INDIRECT_ARGS_SIZE, MAX_OBJECTS, extract_frustum_planes},
+    passes::culling::{INDIRECT_ARGS_SIZE, MAX_OBJECTS, extract_frustum_planes},
 };
 
 pub(crate) const SHADOW_CASCADES: usize = 4;

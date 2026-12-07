@@ -1,14 +1,16 @@
 use std::num::{NonZeroU32, NonZeroU64};
 
 use crate::{
-    atmosphere::ATMOSPHERE_LUT_FORMAT,
     device::{ErrorScope, TEXTURE_SLOTS},
-    gtao::{GTAO_AO_FORMAT, GTAO_DEPTH_FORMAT, GTAO_EDGES_FORMAT},
-    ibl::IBL_LUT_FORMAT,
     pass::Pipeline,
+    passes::{
+        gtao::{GTAO_AO_FORMAT, GTAO_DEPTH_FORMAT, GTAO_EDGES_FORMAT},
+        ibl::IBL_LUT_FORMAT,
+        shadows::ContactShadowParams,
+        sky::ATMOSPHERE_LUT_FORMAT,
+    },
     scene::VertexAttributes,
     shader::{self, Program, ShaderError, Sources},
-    shadows::ContactShadowParams,
 };
 
 pub(crate) const SCENE_COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;

@@ -21,16 +21,9 @@ use crate::shader::{Reload, Reloader};
 #[cfg(debug_assertions)]
 use crate::thread::WakeMain;
 use crate::{
-    atmosphere::{
-        AERIAL_SIZE, AERIAL_WORKGROUP_SIZE, AtmosphereDirty, AtmosphereError, AtmosphereResources,
-        AtmosphereUniforms, MULTISCATTER_SIZE, SKY_MODE_EQUIRECTANGULAR, SKY_MODE_PROCEDURAL,
-        SKY_VIEW_SIZE, SKY_WORKGROUP_SIZE, SOLAR_EXPOSURE_SCALE, SkyParams, TRANSMITTANCE_SIZE,
-        camera_altitude_km, sun_transmittance,
-    },
     budget,
     camera::Camera,
     capture::{CaptureError, CaptureRequest, CaptureResult, CaptureSlot},
-    culling::{HIZ_WORKGROUP_SIZE, IndirectList, hiz_mip_count, hiz_mip_size},
     device::{ErrorScope, Gpu},
     frame::{FrameId, SurfaceSize, UploadProgress},
     graph::{
@@ -38,16 +31,36 @@ use crate::{
         GraphLimits, PoolError, PooledTextureId, PooledView, RenderPassDesc, TextureDesc,
         TexturePool,
     },
-    gtao::{
-        GTAO_DENOISE_TILE_WIDTH, GTAO_PREFILTER_TILE_SIZE, GTAO_WORKGROUP_SIZE, GtaoError,
-        GtaoResources, GtaoUniforms,
-    },
-    ibl::{
-        BRDF_LUT_SIZE, ENV_CUBE_FACES, ENV_CUBE_SIZE, EnvironmentMap, IBL_WORKGROUP_SIZE, IblDirty,
-        IblEnsureOutcome, IblError, IblOpaqueBindings, SkyIblResources, env_cube_mip_size,
-    },
     memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, MemoryError, Reservation, Submissions},
     pass::PassEncoder,
+    passes::{
+        culling::{HIZ_WORKGROUP_SIZE, IndirectList, hiz_mip_count, hiz_mip_size},
+        gtao::{
+            GTAO_DENOISE_TILE_WIDTH, GTAO_PREFILTER_TILE_SIZE, GTAO_WORKGROUP_SIZE, GtaoError,
+            GtaoResources, GtaoUniforms,
+        },
+        ibl::{
+            BRDF_LUT_SIZE, ENV_CUBE_FACES, ENV_CUBE_SIZE, EnvironmentMap, IBL_WORKGROUP_SIZE,
+            IblDirty, IblEnsureOutcome, IblError, IblOpaqueBindings, SkyIblResources,
+            env_cube_mip_size,
+        },
+        shadows::{
+            CACHED_CASCADE_COUNT, CACHED_CASCADE_START, CascadeCullMode, ContactShadowParams,
+            MAX_BEND_DISPATCHES, SHADOW_CASCADES, SHADOW_RESOLUTION, ShadowCache,
+            ShadowCascadeUniform, ShadowFrame, ShadowFrameInput, ShadowUniforms,
+            build_bend_dispatches,
+            taa::{
+                SHADOW_TAA_WORKGROUP_SIZE, ShadowMaskParams, ShadowTaaHistory,
+                ShadowTaaHistoryError, ShadowTaaParams, camera_jumped, subtexel_jitter,
+            },
+        },
+        sky::{
+            AERIAL_SIZE, AERIAL_WORKGROUP_SIZE, AtmosphereDirty, AtmosphereError,
+            AtmosphereResources, AtmosphereUniforms, MULTISCATTER_SIZE, SKY_MODE_EQUIRECTANGULAR,
+            SKY_MODE_PROCEDURAL, SKY_VIEW_SIZE, SKY_WORKGROUP_SIZE, SOLAR_EXPOSURE_SCALE,
+            SkyParams, TRANSMITTANCE_SIZE, camera_altitude_km, sun_transmittance,
+        },
+    },
     pipeline_cache::PipelineCache,
     pipelines::{
         self, BRIGHTNESS, CONTACT_SHADOWS, DEPTH, DISPLAY, DrawPipelines, HIZ, Layouts, Pipelines,
@@ -57,15 +70,6 @@ use crate::{
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
     settings::{DebugView, RENDER_SIDE, RenderSettings, RenderSize},
     shader::{ShaderError, Sources},
-    shadow_taa::{
-        SHADOW_TAA_WORKGROUP_SIZE, ShadowMaskParams, ShadowTaaHistory, ShadowTaaHistoryError,
-        ShadowTaaParams, camera_jumped, subtexel_jitter,
-    },
-    shadows::{
-        CACHED_CASCADE_COUNT, CACHED_CASCADE_START, CascadeCullMode, ContactShadowParams,
-        MAX_BEND_DISPATCHES, SHADOW_CASCADES, SHADOW_RESOLUTION, ShadowCache, ShadowCascadeUniform,
-        ShadowFrame, ShadowFrameInput, ShadowUniforms, build_bend_dispatches,
-    },
     timing::FrameQueries,
 };
 

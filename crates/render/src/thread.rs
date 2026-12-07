@@ -21,10 +21,10 @@ use crate::{
         Begin, Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output, Ready,
         SurfaceReply, SurfaceRequestId, SurfaceSize, ToRender, UploadProgress,
     },
-    ibl::EnvironmentMap,
     in_flight::{InFlight, SlotError},
     off_screen::OffScreen,
     overlay::{Overlay, OverlayError, OverlayHost, OverlayPass},
+    passes::ibl::EnvironmentMap,
     profiler_window::{
         ProfilerWindow, ProfilerWindowError, ProfilerWindowFrame, ProfilerWindowOutcome,
         ProfilerWindowUpdate,
