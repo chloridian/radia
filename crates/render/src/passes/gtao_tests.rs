@@ -1,18 +1,12 @@
 use std::{array, mem, sync::mpsc};
 
 use futures_executor::block_on;
-use glam::{Mat4, Quat, Vec3};
+use glam::{Quat, Vec3};
 
-use super::{
-    taa::{
-        DEFAULT_DISOCCLUSION_THRESHOLD, DEFAULT_GTAO_BLEND_ALPHA, GTAO_TAA_WORKGROUP_SIZE,
-        GtaoTaaHistory, GtaoTaaParams, GtaoTaaResetState, gtao_taa_history_bytes,
-        should_reset_gtao_taa,
-    },
-    *,
-};
+use super::*;
 use crate::{
     device::TEXTURE_SLOTS,
+    passes::taa::{ScalarTaaParams, TAA_WORKGROUP_SIZE},
     pipelines::{self, DEPTH},
     shader::Sources,
 };
@@ -153,23 +147,6 @@ fn gtao_uniforms_cycles_noise_index_modulo_64() {
 }
 
 #[test]
-fn gtao_taa_params_is_16_byte_aligned_with_expected_defaults() {
-    assert_eq!(size_of::<GtaoTaaParams>() % 16, 0);
-    assert_eq!(size_of::<GtaoTaaParams>(), 160);
-
-    let reset_params = GtaoTaaParams::new(Mat4::IDENTITY, Mat4::IDENTITY, 1920, 1080, true);
-    assert_eq!(reset_params.width, 1920);
-    assert_eq!(reset_params.height, 1080);
-    assert_eq!(reset_params.reset, 1);
-    assert_eq!(reset_params.blend_alpha, DEFAULT_GTAO_BLEND_ALPHA);
-    assert_eq!(reset_params.near, Camera::NEAR);
-    assert_eq!(reset_params.disocclusion_threshold, DEFAULT_DISOCCLUSION_THRESHOLD);
-
-    let steady_params = GtaoTaaParams::new(Mat4::IDENTITY, Mat4::IDENTITY, 1920, 1080, false);
-    assert_eq!(steady_params.reset, 0);
-}
-
-#[test]
 fn gtao_taa_resets_on_camera_jump_resize_and_reenable() {
     let base = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: 1.0 };
     let small_move = Camera { position: Vec3::new(0.25, 0.0, 0.0), ..base };
@@ -196,23 +173,6 @@ fn gtao_taa_resets_on_camera_jump_resize_and_reenable() {
     assert!(should_reset_gtao_taa(&GtaoTaaResetState { prev_camera: None, ..steady }));
     assert!(should_reset_gtao_taa(&GtaoTaaResetState { camera: &big_move, ..steady }));
     assert!(should_reset_gtao_taa(&GtaoTaaResetState { camera: &big_turn, ..steady }));
-}
-
-#[test]
-fn gtao_taa_history_ping_pongs_and_tracks_reset_flag() {
-    let mut history = GtaoTaaHistory::default();
-    assert_eq!(history.write_index(), 0);
-    assert!(history.take_reset());
-    assert!(!history.take_reset());
-    history.advance();
-    assert_eq!(history.write_index(), 1);
-    history.advance();
-    assert_eq!(history.write_index(), 0);
-    history.mark_reset();
-    assert!(history.take_reset());
-
-    // 4 full-res R32Float textures (2 AO + 2 linear depth) = 16 bytes/pixel.
-    assert_eq!(gtao_taa_history_bytes(1920, 1080), 1920 * 1080 * 16);
 }
 
 #[test]
@@ -265,7 +225,7 @@ fn gtao_compute_pipeline_occludes_corner_and_preserves_flat_plane_and_sky() {
     });
     let taa_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("gtao test taa uniforms"),
-        size: size_of::<GtaoTaaParams>() as u64,
+        size: size_of::<ScalarTaaParams>() as u64,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -559,8 +519,14 @@ return 0.05 / d;
     for frame in 0..FRAMES {
         let write_index = (frame as usize) % 2;
         let uniforms = GtaoUniforms::new(&camera, WIDTH, HEIGHT, frame);
-        let taa_params =
-            GtaoTaaParams::new(inv_view_projection, view_projection, WIDTH, HEIGHT, frame == 0);
+        let taa_params = ScalarTaaParams::new(
+            inv_view_projection,
+            view_projection,
+            WIDTH,
+            HEIGHT,
+            frame == 0,
+            DEFAULT_GTAO_BLEND_ALPHA,
+        );
         queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         queue.write_buffer(&taa_uniform_buffer, 0, bytemuck::bytes_of(&taa_params));
 
@@ -627,8 +593,8 @@ return 0.05 / d;
             pass.set_pipeline(&pipelines.gtao_taa);
             pass.set_bind_group(0, &taa_groups[write_index], &[]);
             pass.dispatch_workgroups(
-                WIDTH.div_ceil(GTAO_TAA_WORKGROUP_SIZE),
-                HEIGHT.div_ceil(GTAO_TAA_WORKGROUP_SIZE),
+                WIDTH.div_ceil(TAA_WORKGROUP_SIZE),
+                HEIGHT.div_ceil(TAA_WORKGROUP_SIZE),
                 1,
             );
         }

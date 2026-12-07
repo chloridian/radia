@@ -1,5 +1,3 @@
-pub(crate) mod taa;
-
 use std::array;
 
 use bytemuck::{Pod, Zeroable};
@@ -11,6 +9,7 @@ use crate::{
     device::{ErrorScope, Gpu},
     frame::SurfaceSize,
     memory::{GpuMemory, GpuSerial, MemoryCategory, MemoryError, Reservation},
+    passes::taa::camera_jumped,
     pipelines::Layouts,
 };
 
@@ -20,6 +19,7 @@ pub(crate) const GTAO_DENOISE_TILE_WIDTH: u32 = GTAO_WORKGROUP_SIZE * 2;
 pub(crate) const GTAO_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const GTAO_AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const GTAO_EDGES_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+pub(crate) const DEFAULT_GTAO_BLEND_ALPHA: f32 = 0.1;
 
 const GTAO_NAME: &str = "gtao targets";
 const GTAO_FALLBACK_NAME: &str = "gtao fallback";
@@ -99,6 +99,16 @@ impl GtaoUniforms {
             noise_index: frame_index % NOISE_INDEX_PERIOD,
         }
     }
+}
+
+pub(crate) struct GtaoTaaResetState<'a> {
+    pub(crate) history_recreated: bool,
+    pub(crate) history_needs_reset: bool,
+    pub(crate) prev_active: bool,
+    pub(crate) prev_show_ground: bool,
+    pub(crate) show_ground: bool,
+    pub(crate) prev_camera: Option<&'a Camera>,
+    pub(crate) camera: &'a Camera,
 }
 
 #[derive(Debug, Error)]
@@ -421,6 +431,15 @@ impl GtaoResources {
 }
 
 #[must_use]
+pub(crate) fn should_reset_gtao_taa(state: &GtaoTaaResetState<'_>) -> bool {
+    state.history_recreated
+        || state.history_needs_reset
+        || !state.prev_active
+        || state.prev_show_ground != state.show_ground
+        || state.prev_camera.is_none_or(|prev| camera_jumped(prev, state.camera))
+}
+
+#[must_use]
 pub(crate) fn create_point_clamp_sampler(device: &wgpu::Device) -> wgpu::Sampler {
     device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("gtao point clamp"),
@@ -465,4 +484,5 @@ pub(crate) fn gtao_targets_bytes(width: u32, height: u32) -> u64 {
 }
 
 #[cfg(test)]
+#[path = "gtao_tests.rs"]
 mod tests;

@@ -1,5 +1,3 @@
-pub(crate) mod taa;
-
 use bytemuck::{Pod, Zeroable};
 use glam::{
     Mat4, Vec3, Vec4,
@@ -26,6 +24,7 @@ pub(crate) const SHADOW_DRAW_COUNTS_BYTES: u64 =
     (SHADOW_INDIRECT_LIST_COUNT * size_of::<u32>()) as u64;
 pub(crate) const CONTACT_SHADOW_WORKGROUP_SIZE: u32 = 64;
 pub(crate) const MAX_BEND_DISPATCHES: usize = 8;
+pub(crate) const DEFAULT_SHADOW_BLEND_ALPHA: f32 = 0.12;
 
 const VERTICAL_SUN_THRESHOLD: f32 = 0.99;
 const SUN_DIR_EPSILON_SQ: f32 = 1e-8;
@@ -35,6 +34,57 @@ const CONTACT_BILINEAR_THRESHOLD: f32 = 0.02;
 const CONTACT_SHADOW_CONTRAST: f32 = 2.5;
 const CONTACT_NEAR_DEPTH: f32 = 1.0;
 const CONTACT_FAR_DEPTH: f32 = 0.0;
+const HALTON_COUNT: usize = 16;
+const SUBTEXEL_JITTER_SCALE: f32 = 0.7;
+const HALTON_CENTERED: [[f32; 2]; HALTON_COUNT] = [
+    [0.0, 1.0 / 3.0 - 0.5],
+    [1.0 / 4.0 - 0.5, 2.0 / 3.0 - 0.5],
+    [3.0 / 4.0 - 0.5, 1.0 / 9.0 - 0.5],
+    [1.0 / 8.0 - 0.5, 4.0 / 9.0 - 0.5],
+    [5.0 / 8.0 - 0.5, 7.0 / 9.0 - 0.5],
+    [3.0 / 8.0 - 0.5, 2.0 / 9.0 - 0.5],
+    [7.0 / 8.0 - 0.5, 5.0 / 9.0 - 0.5],
+    [1.0 / 16.0 - 0.5, 8.0 / 9.0 - 0.5],
+    [9.0 / 16.0 - 0.5, 1.0 / 27.0 - 0.5],
+    [5.0 / 16.0 - 0.5, 10.0 / 27.0 - 0.5],
+    [13.0 / 16.0 - 0.5, 19.0 / 27.0 - 0.5],
+    [3.0 / 16.0 - 0.5, 4.0 / 27.0 - 0.5],
+    [11.0 / 16.0 - 0.5, 13.0 / 27.0 - 0.5],
+    [7.0 / 16.0 - 0.5, 22.0 / 27.0 - 0.5],
+    [15.0 / 16.0 - 0.5, 7.0 / 27.0 - 0.5],
+    [1.0 / 32.0 - 0.5, 16.0 / 27.0 - 0.5],
+];
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct ShadowMaskParams {
+    pub(crate) inv_view_projection: [[f32; 4]; 4],
+    pub(crate) camera_position: [f32; 3],
+    pub(crate) width: u32,
+    pub(crate) jitter_texels: [f32; 2],
+    pub(crate) height: u32,
+    pub(crate) _pad: u32,
+}
+
+impl ShadowMaskParams {
+    #[must_use]
+    pub(crate) fn new(
+        inv_view_projection: Mat4,
+        camera_position: Vec3,
+        width: u32,
+        height: u32,
+        jitter_texels: [f32; 2],
+    ) -> Self {
+        Self {
+            inv_view_projection: inv_view_projection.to_cols_array_2d(),
+            camera_position: camera_position.to_array(),
+            width,
+            jitter_texels,
+            height,
+            _pad: 0,
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -556,6 +606,12 @@ pub(crate) fn build_bend_dispatches(
 }
 
 #[must_use]
+pub(crate) fn subtexel_jitter(frame_index: u32) -> [f32; 2] {
+    let [x, y] = HALTON_CENTERED[(frame_index as usize) % HALTON_COUNT];
+    [x * SUBTEXEL_JITTER_SCALE, y * SUBTEXEL_JITTER_SCALE]
+}
+
+#[must_use]
 pub(crate) fn shadow_indirect_buffer_bytes(object_capacity: usize) -> Option<u64> {
     if object_capacity > MAX_OBJECTS {
         return None;
@@ -692,6 +748,22 @@ mod tests {
         assert_eq!(size_of::<ShadowCullParams>() % 16, 0);
         assert_eq!(size_of::<ContactShadowParams>() % 16, 0);
         assert_eq!(size_of::<ContactShadowParams>(), 64);
+        assert_eq!(size_of::<ShadowMaskParams>() % 16, 0);
+        assert_eq!(size_of::<ShadowMaskParams>(), 96);
+    }
+
+    #[test]
+    fn subtexel_jitter_produces_sixteen_distinct_bounded_samples() {
+        let samples: Vec<[f32; 2]> = (0..16).map(subtexel_jitter).collect();
+        for (index, &[x, y]) in samples.iter().enumerate() {
+            assert!(x.is_finite() && y.is_finite(), "sample {index} not finite");
+            assert!((-0.35..=0.35).contains(&x), "sample {index} x out of bounds: {x}");
+            assert!((-0.35..=0.35).contains(&y), "sample {index} y out of bounds: {y}");
+            for (other_index, &other) in samples.iter().enumerate().skip(index + 1) {
+                assert_ne!([x, y], other, "samples {index} and {other_index} match");
+            }
+        }
+        assert_eq!(subtexel_jitter(16), samples[0]);
     }
 
     #[test]
