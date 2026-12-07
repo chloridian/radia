@@ -34,6 +34,7 @@ pub enum DebugView {
     Wireframe,
     ShadowCascades,
     ContactShadows,
+    AmbientOcclusion,
 }
 
 impl DebugView {
@@ -49,6 +50,7 @@ impl DebugView {
             Self::Wireframe => 7,
             Self::ShadowCascades => 8,
             Self::ContactShadows => 9,
+            Self::AmbientOcclusion => 10,
         }
     }
 }
@@ -75,6 +77,7 @@ pub struct RenderSettings {
     pub show_ground: bool,
     pub shadows: bool,
     pub contact_shadows: bool,
+    pub ambient_occlusion: bool,
     pub render_size: RenderSize,
     pub sky_intensity: f32,
     pub sky_rotation_degrees: f32,
@@ -100,9 +103,21 @@ impl Default for RenderSettings {
             show_ground: true,
             shadows: true,
             contact_shadows: true,
+            ambient_occlusion: true,
             render_size: RenderSize::Window,
             sky_intensity: 1.0,
             sky_rotation_degrees: 0.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_enables_ambient_occlusion_and_maps_debug_view() {
+        assert!(RenderSettings::default().ambient_occlusion);
+        assert_eq!(DebugView::AmbientOcclusion.shader_value(), 10);
     }
 }

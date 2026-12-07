@@ -22,7 +22,7 @@ use crate::{
 
 const TONE_MAPPERS: [(ToneMapper, &str); 2] =
     [(ToneMapper::AgX, "AgX"), (ToneMapper::PbrNeutral, "PBR Neutral")];
-const DEBUG_VIEWS: [(DebugView, &str); 10] = [
+const DEBUG_VIEWS: [(DebugView, &str); 11] = [
     (DebugView::Lit, "Lit"),
     (DebugView::BaseColor, "Base color"),
     (DebugView::Normal, "Normal"),
@@ -33,6 +33,7 @@ const DEBUG_VIEWS: [(DebugView, &str); 10] = [
     (DebugView::Wireframe, "Wireframe"),
     (DebugView::ShadowCascades, "Shadow cascades"),
     (DebugView::ContactShadows, "Contact shadows"),
+    (DebugView::AmbientOcclusion, "Ambient occlusion"),
 ];
 const DEFAULT_FRAME_LIMIT: u32 = 60;
 
@@ -171,6 +172,10 @@ fn settings_editor(
         ui.label("Contact shadows");
         ui.add_enabled(render.shadows, Checkbox::new(&mut render.contact_shadows, ""))
             .on_disabled_hover_text("Enable shadows to use contact shadows");
+        ui.end_row();
+
+        ui.label("Ambient occlusion");
+        ui.checkbox(&mut render.ambient_occlusion, "");
         ui.end_row();
 
         ui.label("Vsync");

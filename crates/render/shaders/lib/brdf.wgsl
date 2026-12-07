@@ -46,6 +46,17 @@ fn schlick_fresnel(f0: vec3f, v_dot_h: f32) -> vec3f {
     return f0 + (vec3f(1.0) - f0) * weight;
 }
 
+fn gtao_multi_bounce(ao: f32, albedo: vec3f) -> vec3f {
+    let a = 2.0404 * albedo - 0.3324;
+    let b = -4.7951 * albedo + 0.6417;
+    let c = 2.7552 * albedo + 0.6903;
+    return max(vec3f(ao), ((vec3f(ao) * a + b) * ao + c) * ao);
+}
+
+fn specular_occlusion(n_dot_v: f32, ao: f32, roughness: f32) -> f32 {
+    return saturate(pow(n_dot_v + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
+}
+
 fn shade(
     surface: Surface,
     to_view: vec3f,
@@ -74,6 +85,9 @@ fn shade(
     let f_avg = f0 + (vec3f(1.0) - f0) / 21.0;
     let fms_ems = fss_ess * f_avg * ems / max(vec3f(1.0) - f_avg * ems, vec3f(1e-4));
     let kd = diffuse_color * max(vec3f(1.0) - fss_ess - fms_ems, vec3f(0.0));
-    let ibl = ((kd / PI) * diffuse_irradiance + (fss_ess + fms_ems) * prefiltered) * surface.ao;
+    let ao_diffuse = gtao_multi_bounce(surface.ao, diffuse_color);
+    let ao_specular = specular_occlusion(n_dot_v, surface.ao, surface.roughness);
+    let ibl = (kd / PI) * diffuse_irradiance * ao_diffuse
+        + (fss_ess + fms_ems) * prefiltered * ao_specular;
     return direct + ibl;
 }

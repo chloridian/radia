@@ -35,6 +35,7 @@ pub struct SettingsPatch {
     pub show_ground: Option<bool>,
     pub shadows: Option<bool>,
     pub contact_shadows: Option<bool>,
+    pub ambient_occlusion: Option<bool>,
     pub sky_intensity: Option<f32>,
     pub sky_rotation_degrees: Option<f32>,
     pub panels: Option<bool>,
@@ -100,6 +101,9 @@ impl Settings {
         if let Some(contact_shadows) = patch.contact_shadows {
             render.contact_shadows = contact_shadows;
         }
+        if let Some(ambient_occlusion) = patch.ambient_occlusion {
+            render.ambient_occlusion = ambient_occlusion;
+        }
         if let Some(sky_intensity) = patch.sky_intensity {
             render.sky_intensity = within("the sky intensity", sky_intensity, SKY_INTENSITY)?;
         }
@@ -141,6 +145,7 @@ impl Settings {
             show_ground: changed(from.show_ground, to.show_ground),
             shadows: changed(from.shadows, to.shadows),
             contact_shadows: changed(from.contact_shadows, to.contact_shadows),
+            ambient_occlusion: changed(from.ambient_occlusion, to.ambient_occlusion),
             sky_intensity: changed(from.sky_intensity, to.sky_intensity),
             sky_rotation_degrees: changed(from.sky_rotation_degrees, to.sky_rotation_degrees),
             panels: changed(self.panels, other.panels),
@@ -248,5 +253,21 @@ mod tests {
             assert_eq!(applied.render.shadows, shadows);
             assert_eq!(applied.render.contact_shadows, contact_shadows);
         }
+    }
+
+    #[test]
+    fn ambient_occlusion_and_debug_view_round_trip_through_patch_to() {
+        let from = Settings::default();
+        assert!(from.render.ambient_occlusion);
+        let mut to = from;
+        to.render.ambient_occlusion = false;
+        to.render.debug_view = DebugView::AmbientOcclusion;
+        let patch = from.patch_to(&to);
+        assert_eq!(patch.ambient_occlusion, Some(false));
+        assert_eq!(patch.debug_view, Some(DebugView::AmbientOcclusion));
+        let mut applied = from;
+        applied.apply(&patch).unwrap();
+        assert!(!applied.render.ambient_occlusion);
+        assert_eq!(applied.render.debug_view, DebugView::AmbientOcclusion);
     }
 }

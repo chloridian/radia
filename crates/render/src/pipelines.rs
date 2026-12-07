@@ -3,6 +3,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use crate::{
     atmosphere::ATMOSPHERE_LUT_FORMAT,
     device::{ErrorScope, TEXTURE_SLOTS},
+    gtao::{GTAO_AO_FORMAT, GTAO_DEPTH_FORMAT, GTAO_EDGES_FORMAT},
     ibl::IBL_LUT_FORMAT,
     pass::Pipeline,
     scene::VertexAttributes,
@@ -37,6 +38,10 @@ pub(crate) struct Layouts {
     pub(crate) cull_hiz: wgpu::BindGroupLayout,
     pub(crate) hiz_copy: wgpu::BindGroupLayout,
     pub(crate) hiz_downsample: wgpu::BindGroupLayout,
+    pub(crate) gtao_prefilter_0_to_3: wgpu::BindGroupLayout,
+    pub(crate) gtao_prefilter_mip4: wgpu::BindGroupLayout,
+    pub(crate) gtao_main: wgpu::BindGroupLayout,
+    pub(crate) gtao_denoise: wgpu::BindGroupLayout,
     pub(crate) sky_transmittance: wgpu::BindGroupLayout,
     pub(crate) sky_multiscatter: wgpu::BindGroupLayout,
     pub(crate) sky_view: wgpu::BindGroupLayout,
@@ -198,6 +203,12 @@ impl Layouts {
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         };
+        let compute_non_filtering_sampler = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+            count: None,
+        };
         let fragment_filterable_texture = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -286,6 +297,7 @@ impl Layouts {
                     fragment_filterable_texture_3d(6),
                     fragment_filtering_sampler(7),
                     fragment_uniform(8),
+                    fragment_unfilterable_texture(9),
                 ],
             ),
             shadow_cascade: layout("shadow cascade", &[vertex_uniform]),
@@ -362,6 +374,46 @@ impl Layouts {
                 &[
                     compute_storage_texture(1, HIZ),
                     compute_texture(2, wgpu::TextureSampleType::Float { filterable: false }),
+                ],
+            ),
+            gtao_prefilter_0_to_3: layout(
+                "gtao prefilter 0..3",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Depth),
+                    compute_non_filtering_sampler(2),
+                    compute_storage_texture(3, GTAO_DEPTH_FORMAT),
+                    compute_storage_texture(4, GTAO_DEPTH_FORMAT),
+                    compute_storage_texture(5, GTAO_DEPTH_FORMAT),
+                    compute_storage_texture(6, GTAO_DEPTH_FORMAT),
+                ],
+            ),
+            gtao_prefilter_mip4: layout(
+                "gtao prefilter mip4",
+                &[
+                    compute_uniform(0),
+                    compute_texture(7, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_storage_texture(8, GTAO_DEPTH_FORMAT),
+                ],
+            ),
+            gtao_main: layout(
+                "gtao main",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_non_filtering_sampler(2),
+                    compute_storage_texture(3, GTAO_AO_FORMAT),
+                    compute_storage_texture(4, GTAO_EDGES_FORMAT),
+                ],
+            ),
+            gtao_denoise: layout(
+                "gtao denoise",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_texture(2, wgpu::TextureSampleType::Uint),
+                    compute_non_filtering_sampler(3),
+                    compute_storage_texture(4, GTAO_AO_FORMAT),
                 ],
             ),
             sky_transmittance: layout(
@@ -473,6 +525,11 @@ pub(crate) struct Pipelines {
     pub(crate) shadow_taa: wgpu::ComputePipeline,
     pub(crate) hiz_copy: wgpu::ComputePipeline,
     pub(crate) hiz_downsample: wgpu::ComputePipeline,
+    pub(crate) gtao_prefilter_0_to_3: wgpu::ComputePipeline,
+    pub(crate) gtao_prefilter_mip4: wgpu::ComputePipeline,
+    pub(crate) gtao_main: wgpu::ComputePipeline,
+    pub(crate) gtao_denoise_pass: wgpu::ComputePipeline,
+    pub(crate) gtao_denoise_final: wgpu::ComputePipeline,
     pub(crate) sky_transmittance: wgpu::ComputePipeline,
     pub(crate) sky_multiscatter: wgpu::ComputePipeline,
     pub(crate) sky_view: wgpu::ComputePipeline,
@@ -503,6 +560,11 @@ impl Pipelines {
             "shadow_taa",
             "hiz_copy",
             "hiz_downsample",
+            "gtao_prefilter_0_to_3",
+            "gtao_prefilter_mip4",
+            "gtao_main",
+            "gtao_denoise_pass",
+            "gtao_denoise_final",
             "sky_transmittance",
             "sky_multiscatter",
             "sky_view",
@@ -544,6 +606,9 @@ pub(crate) fn build(
     let copy = compile(device, sources, &shader::COPY)?;
     let cull = compile(device, sources, &shader::CULL)?;
     let hiz = compile(device, sources, &shader::HIZ)?;
+    let gtao_prefilter_module = compile(device, sources, &shader::GTAO_PREFILTER_DEPTH)?;
+    let gtao_main_module = compile(device, sources, &shader::GTAO_MAIN)?;
+    let gtao_denoise_module = compile(device, sources, &shader::GTAO_DENOISE)?;
     let shadow_cull_module = compile(device, sources, &shader::SHADOW_CULL)?;
     let shadow_depth_module = compile(device, sources, &shader::SHADOW_DEPTH)?;
     let contact_shadows_module = compile(device, sources, &shader::CONTACT_SHADOWS)?;
@@ -592,6 +657,13 @@ pub(crate) fn build(
     let hiz_copy_layout = pipeline_layout(device, "hiz copy", &[Some(&layouts.hiz_copy)]);
     let hiz_downsample_layout =
         pipeline_layout(device, "hiz downsample", &[Some(&layouts.hiz_downsample)]);
+    let gtao_prefilter_0_to_3_layout =
+        pipeline_layout(device, "gtao prefilter 0..3", &[Some(&layouts.gtao_prefilter_0_to_3)]);
+    let gtao_prefilter_mip4_layout =
+        pipeline_layout(device, "gtao prefilter mip4", &[Some(&layouts.gtao_prefilter_mip4)]);
+    let gtao_main_layout = pipeline_layout(device, "gtao main", &[Some(&layouts.gtao_main)]);
+    let gtao_denoise_layout =
+        pipeline_layout(device, "gtao denoise", &[Some(&layouts.gtao_denoise)]);
     let sky_transmittance_layout =
         pipeline_layout(device, "sky transmittance", &[Some(&layouts.sky_transmittance)]);
     let sky_multiscatter_layout =
@@ -842,6 +914,31 @@ pub(crate) fn build(
         shadow_taa: compute("shadow taa", &shadow_taa_layout, &shadow_taa_module, "cs_shadow_taa"),
         hiz_copy: compute("hiz copy", &hiz_copy_layout, &hiz, "cs_copy_depth"),
         hiz_downsample: compute("hiz downsample", &hiz_downsample_layout, &hiz, "cs_downsample"),
+        gtao_prefilter_0_to_3: compute(
+            "gtao prefilter 0..3",
+            &gtao_prefilter_0_to_3_layout,
+            &gtao_prefilter_module,
+            "cs_prefilter_0_to_3",
+        ),
+        gtao_prefilter_mip4: compute(
+            "gtao prefilter mip4",
+            &gtao_prefilter_mip4_layout,
+            &gtao_prefilter_module,
+            "cs_prefilter_mip4",
+        ),
+        gtao_main: compute("gtao main", &gtao_main_layout, &gtao_main_module, "cs_gtao_main"),
+        gtao_denoise_pass: compute(
+            "gtao denoise pass",
+            &gtao_denoise_layout,
+            &gtao_denoise_module,
+            "cs_gtao_denoise_pass",
+        ),
+        gtao_denoise_final: compute(
+            "gtao denoise final",
+            &gtao_denoise_layout,
+            &gtao_denoise_module,
+            "cs_gtao_denoise_final",
+        ),
         sky_transmittance: compute(
             "sky transmittance",
             &sky_transmittance_layout,

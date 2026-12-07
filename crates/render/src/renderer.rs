@@ -38,6 +38,10 @@ use crate::{
         GraphLimits, PoolError, PooledTextureId, PooledView, RenderPassDesc, TextureDesc,
         TexturePool,
     },
+    gtao::{
+        GTAO_DENOISE_TILE_WIDTH, GTAO_PREFILTER_TILE_SIZE, GTAO_WORKGROUP_SIZE, GtaoError,
+        GtaoResources, GtaoUniforms,
+    },
     ibl::{
         BRDF_LUT_SIZE, ENV_CUBE_FACES, ENV_CUBE_SIZE, EnvironmentMap, IBL_WORKGROUP_SIZE, IblDirty,
         IblEnsureOutcome, IblError, IblOpaqueBindings, SkyIblResources, env_cube_mip_size,
@@ -120,6 +124,8 @@ enum DrawError {
     Atmosphere(#[from] AtmosphereError),
     #[error(transparent)]
     Ibl(#[from] IblError),
+    #[error(transparent)]
+    Gtao(#[from] GtaoError),
 }
 
 struct ShadowMapTargets {
@@ -263,6 +269,7 @@ struct GraphKey {
     wireframe: bool,
     shadows_enabled: bool,
     contact_shadows_enabled: bool,
+    gtao_enabled: bool,
 }
 
 #[derive(Clone)]
@@ -304,6 +311,8 @@ struct ShadowGroupBindings<'a> {
     ibl: IblOpaqueBindings<'a>,
     aerial_view: &'a wgpu::TextureView,
     atmosphere_uniforms: &'a wgpu::Buffer,
+    gtao_active: bool,
+    gtao_view: &'a wgpu::TextureView,
 }
 
 #[derive(Clone, Copy)]
@@ -329,6 +338,8 @@ pub(crate) struct Renderer {
     atmosphere_uniforms: wgpu::Buffer,
     atmosphere: AtmosphereResources,
     ibl: SkyIblResources,
+    gtao_uniforms: wgpu::Buffer,
+    gtao: GtaoResources,
     shadow_sampler: wgpu::Sampler,
     sampler: wgpu::Sampler,
     texture_defaults: TextureDefaults,
@@ -337,11 +348,12 @@ pub(crate) struct Renderer {
     copy_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     hiz_build_groups: HashMap<(PooledTextureId, PooledTextureId), HiZBuildGroups>,
     hiz_read_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    gtao_prefilter_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     contact_shadow_build_groups: HashMap<(PooledTextureId, PooledTextureId), wgpu::BindGroup>,
     shadow_mask_groups:
         HashMap<(PooledTextureId, Option<PooledTextureId>, PooledTextureId), wgpu::BindGroup>,
     shadow_taa_groups: HashMap<(PooledTextureId, PooledTextureId, usize), wgpu::BindGroup>,
-    shadow_groups: HashMap<(Option<usize>, Option<PooledTextureId>), wgpu::BindGroup>,
+    shadow_groups: HashMap<(Option<usize>, Option<PooledTextureId>, bool), wgpu::BindGroup>,
     cached_shadow_map: CachedShadowMap,
     shadow_cache: ShadowCache,
     shadow_taa_history: ShadowTaaHistory,
@@ -467,6 +479,12 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let gtao_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gtao uniforms"),
+            size: size_of::<GtaoUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let shadow_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow comparison"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -485,6 +503,7 @@ impl Renderer {
         });
         let mut memory = GpuMemory::default();
         let texture_defaults = TextureDefaults::new(gpu, &mut memory);
+        let gtao = GtaoResources::new(gpu, &mut memory);
         let mut renderer = Self {
             layouts,
             pipeline_cache,
@@ -501,6 +520,8 @@ impl Renderer {
             atmosphere_uniforms,
             atmosphere: AtmosphereResources::default(),
             ibl: SkyIblResources::default(),
+            gtao_uniforms,
+            gtao,
             shadow_sampler,
             sampler,
             texture_defaults,
@@ -509,6 +530,7 @@ impl Renderer {
             copy_groups: HashMap::new(),
             hiz_build_groups: HashMap::new(),
             hiz_read_groups: HashMap::new(),
+            gtao_prefilter_groups: HashMap::new(),
             contact_shadow_build_groups: HashMap::new(),
             shadow_mask_groups: HashMap::new(),
             shadow_taa_groups: HashMap::new(),
@@ -683,7 +705,9 @@ impl Renderer {
         self.shadow_taa_history.release(&mut self.memory, last_submitted);
         self.atmosphere.release(&mut self.memory, last_submitted);
         self.ibl.release(&mut self.memory, last_submitted);
+        self.gtao.release(&mut self.memory, last_submitted);
         self.shadow_cache.invalidate();
+        self.gtao_prefilter_groups.clear();
         self.shadow_mask_groups.clear();
         self.shadow_taa_groups.clear();
         self.shadow_groups.clear();
@@ -768,7 +792,10 @@ impl Renderer {
                         | DrawError::ShadowTaaHistory(ShadowTaaHistoryError::Memory(memory))
                         | DrawError::ShadowMap(ShadowMapError::Memory(memory))
                         | DrawError::Atmosphere(AtmosphereError::Memory(memory))
-                        | DrawError::Ibl(IblError::Memory(memory)) => CaptureError::Memory(memory),
+                        | DrawError::Ibl(IblError::Memory(memory))
+                        | DrawError::Gtao(GtaoError::Memory(memory)) => {
+                            CaptureError::Memory(memory)
+                        }
                         other => CaptureError::BufferCreate(other.to_string()),
                     };
                     immediate_capture =
@@ -830,6 +857,9 @@ impl Renderer {
         let prepass = debug_view != DebugView::Wireframe;
         let shadows_active = prepass && settings.shadows && settings.light.illuminance > 0.0;
         let contact_active = shadows_active && settings.contact_shadows;
+        let gtao_active = prepass
+            && settings.ambient_occlusion
+            && matches!(debug_view, DebugView::Lit | DebugView::AmbientOcclusion);
         let view_projection = target.camera.view_projection(aspect);
         let inv_view_projection = view_projection.inverse();
         let sun_dir = settings.light.to_light.normalize_or(Vec3::Y);
@@ -995,10 +1025,28 @@ impl Renderer {
             }
         }
 
+        if gtao_active {
+            let gtao_recreated = self.gtao.ensure(
+                gpu,
+                &mut self.memory,
+                self.submissions.last_submitted(),
+                &self.layouts,
+                &self.gtao_uniforms,
+                size,
+            )?;
+            if gtao_recreated {
+                self.gtao_prefilter_groups.clear();
+                self.shadow_groups.clear();
+            }
+            let gtao_params = GtaoUniforms::new(target.camera, width, height);
+            gpu.queue.write_buffer(&self.gtao_uniforms, 0, bytemuck::bytes_of(&gtao_params));
+        }
+
         let tone_map_group = OnceCell::new();
         let copy_group = OnceCell::new();
         let hiz_build_group: OnceCell<HiZBuildGroups> = OnceCell::new();
         let hiz_read_group = OnceCell::new();
+        let gtao_prefilter_group = OnceCell::new();
         let contact_shadow_build_group = OnceCell::new();
         let shadow_mask_group = OnceCell::new();
         let shadow_taa_group = OnceCell::new();
@@ -1043,6 +1091,7 @@ impl Renderer {
         let scene = self.scene.as_ref();
         let frame_group = &self.frame_group;
         let sky_pass_group = self.atmosphere.sky_pass_group();
+        let gtao_targets = gtao_active.then(|| self.gtao.targets()).flatten();
         let scene_pipelines = match (debug_view, &pipelines.wireframe) {
             (DebugView::Brightness, _) => pipelines.brightness.as_draw(),
             (DebugView::Wireframe, Some(wireframe)) => DrawPipelines::uniform(wireframe),
@@ -1055,6 +1104,7 @@ impl Renderer {
         let copy_cell = &copy_group;
         let hiz_build_cell = &hiz_build_group;
         let hiz_read_cell = &hiz_read_group;
+        let gtao_prefilter_cell = &gtao_prefilter_group;
         let contact_shadow_build_cell = &contact_shadow_build_group;
         let shadow_mask_cell = &shadow_mask_group;
         let shadow_taa_cell = &shadow_taa_group;
@@ -1167,6 +1217,69 @@ impl Renderer {
                                 multi_draw_count,
                             );
                         }
+                    },
+                );
+            }
+            if let Some(targets) = gtao_targets {
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("GtaoPrefilterDepth", global_illumination),
+                        reads: &[depth],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        let Some(prefilter_group) = gtao_prefilter_cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.gtao_prefilter_0_to_3);
+                        pass.set_bind_group(0, prefilter_group, &[]);
+                        pass.dispatch_workgroups(
+                            width.div_ceil(GTAO_PREFILTER_TILE_SIZE),
+                            height.div_ceil(GTAO_PREFILTER_TILE_SIZE),
+                            1,
+                        );
+                        if let Some((mip4_group, mip4_w, mip4_h)) = targets.mip4_group() {
+                            pass.set_pipeline(&pipelines.gtao_prefilter_mip4);
+                            pass.set_bind_group(0, mip4_group, &[]);
+                            pass.dispatch_workgroups(
+                                mip4_w.div_ceil(GTAO_WORKGROUP_SIZE),
+                                mip4_h.div_ceil(GTAO_WORKGROUP_SIZE),
+                                1,
+                            );
+                        }
+                    },
+                );
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("GtaoMain", global_illumination),
+                        reads: &[],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        pass.set_pipeline(&pipelines.gtao_main);
+                        pass.set_bind_group(0, targets.main_group(), &[]);
+                        pass.dispatch_workgroups(
+                            width.div_ceil(GTAO_WORKGROUP_SIZE),
+                            height.div_ceil(GTAO_WORKGROUP_SIZE),
+                            1,
+                        );
+                    },
+                );
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("GtaoDenoise", global_illumination),
+                        reads: &[],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        let groups_x = width.div_ceil(GTAO_DENOISE_TILE_WIDTH);
+                        let groups_y = height.div_ceil(GTAO_WORKGROUP_SIZE);
+                        pass.set_pipeline(&pipelines.gtao_denoise_pass);
+                        pass.set_bind_group(0, targets.denoise_pass1_group(), &[]);
+                        pass.dispatch_workgroups(groups_x, groups_y, 1);
+                        pass.set_pipeline(&pipelines.gtao_denoise_final);
+                        pass.set_bind_group(0, targets.denoise_pass2_group(), &[]);
+                        pass.dispatch_workgroups(groups_x, groups_y, 1);
                     },
                 );
             }
@@ -1334,6 +1447,7 @@ impl Renderer {
             self.copy_groups.remove(&id);
             self.hiz_build_groups.retain(|&(depth_id, hiz_id), _| depth_id != id && hiz_id != id);
             self.hiz_read_groups.remove(&id);
+            self.gtao_prefilter_groups.remove(&id);
             self.contact_shadow_build_groups
                 .retain(|&(depth_id, contact_id), _| depth_id != id && contact_id != id);
             self.shadow_mask_groups.retain(|&(depth_id, contact_id, raw_id), _| {
@@ -1341,10 +1455,24 @@ impl Renderer {
             });
             self.shadow_taa_groups
                 .retain(|&(raw_id, depth_id, _), _| raw_id != id && depth_id != id);
-            self.shadow_groups.retain(|&(_, contact_id), _| contact_id != Some(id));
+            self.shadow_groups.retain(|&(_, contact_id, _), _| contact_id != Some(id));
         }
         let views = acquired?;
         let depth_pooled = plan.slot(depth).and_then(|slot| views.get(slot));
+        if let Some(depth_pooled) = depth_pooled
+            && let Some(targets) = gtao_targets
+        {
+            let group = cached_gtao_prefilter_group(
+                &mut self.gtao_prefilter_groups,
+                &gpu.device,
+                &self.layouts.gtao_prefilter_0_to_3,
+                &self.gtao_uniforms,
+                self.gtao.point_sampler(),
+                depth_pooled,
+                targets.prefilter_mip_views(),
+            );
+            gtao_prefilter_group.get_or_init(|| group);
+        }
         let contact_pooled =
             contact_shadows.and_then(|texture| plan.slot(texture)).and_then(|slot| views.get(slot));
         if let Some(depth_pooled) = depth_pooled
@@ -1424,6 +1552,7 @@ impl Renderer {
         if let Some(ibl) = self.ibl.opaque_bindings()
             && let Some(aerial_view) = self.atmosphere.aerial_view()
         {
+            let gtao_bound = gtao_targets.is_some();
             let group = cached_shadow_group(
                 &mut self.shadow_groups,
                 &gpu.device,
@@ -1437,6 +1566,8 @@ impl Renderer {
                     ibl,
                     aerial_view,
                     atmosphere_uniforms: &self.atmosphere_uniforms,
+                    gtao_active: gtao_bound,
+                    gtao_view: self.gtao.ao_view(gtao_bound),
                 },
             );
             shadow_group.get_or_init(|| group);
@@ -1503,6 +1634,7 @@ impl Renderer {
             wireframe: pipelines.wireframe.is_some(),
             shadows_enabled: shadows_active,
             contact_shadows_enabled: contact_active,
+            gtao_enabled: gtao_targets.is_some(),
         };
         if self.graph_cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
             let (textures, passes) = graph.describe(&plan);
@@ -1646,6 +1778,7 @@ impl Drop for Renderer {
         let last_submitted = self.submissions.last_submitted();
         self.atmosphere.release(&mut self.memory, last_submitted);
         self.ibl.release(&mut self.memory, last_submitted);
+        self.gtao.release(&mut self.memory, last_submitted);
     }
 }
 
@@ -2045,6 +2178,10 @@ fn create_shadow_bind_group(
                 binding: 8,
                 resource: bindings.atmosphere_uniforms.as_entire_binding(),
             },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(bindings.gtao_view),
+            },
         ],
     })
 }
@@ -2087,14 +2224,61 @@ fn cached_contact_shadow_build_group(
 }
 
 fn cached_shadow_group(
-    groups: &mut HashMap<(Option<usize>, Option<PooledTextureId>), wgpu::BindGroup>,
+    groups: &mut HashMap<(Option<usize>, Option<PooledTextureId>, bool), wgpu::BindGroup>,
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     bindings: ShadowGroupBindings<'_>,
 ) -> wgpu::BindGroup {
     groups
-        .entry((bindings.shadow_mask_key, bindings.contact_id))
+        .entry((bindings.shadow_mask_key, bindings.contact_id, bindings.gtao_active))
         .or_insert_with(|| create_shadow_bind_group(device, layout, &bindings))
+        .clone()
+}
+
+fn cached_gtao_prefilter_group(
+    groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+    point_sampler: &wgpu::Sampler,
+    depth: &PooledView,
+    mip_views: &[wgpu::TextureView; 4],
+) -> wgpu::BindGroup {
+    groups
+        .entry(depth.id)
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("gtao prefilter 0..3"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&depth.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(point_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&mip_views[0]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&mip_views[1]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&mip_views[2]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&mip_views[3]),
+                    },
+                ],
+            })
+        })
         .clone()
 }
 

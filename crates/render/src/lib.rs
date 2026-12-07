@@ -6,6 +6,7 @@ mod culling;
 mod device;
 mod frame;
 mod graph;
+mod gtao;
 mod ibl;
 mod in_flight;
 mod memory;

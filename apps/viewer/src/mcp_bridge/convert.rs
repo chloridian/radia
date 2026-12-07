@@ -65,10 +65,12 @@ pub fn settings_state(settings: &Settings) -> SettingsState {
             DebugView::Wireframe => mcp::DebugView::Wireframe,
             DebugView::ShadowCascades => mcp::DebugView::ShadowCascades,
             DebugView::ContactShadows => mcp::DebugView::ContactShadows,
+            DebugView::AmbientOcclusion => mcp::DebugView::AmbientOcclusion,
         },
         show_ground: render.show_ground,
         shadows: render.shadows,
         contact_shadows: render.contact_shadows,
+        ambient_occlusion: render.ambient_occlusion,
         sky_intensity: render.sky_intensity,
         sky_rotation_degrees: render.sky_rotation_degrees,
         panels: settings.panels,
@@ -110,6 +112,7 @@ pub fn settings_patch(
         show_ground: change.show_ground,
         shadows: change.shadows,
         contact_shadows: change.contact_shadows,
+        ambient_occlusion: change.ambient_occlusion,
         sky_intensity: change.sky_intensity,
         sky_rotation_degrees: change.sky_rotation_degrees,
         panels: change.panels,
@@ -129,6 +132,7 @@ pub fn debug_view(view: mcp::DebugView) -> DebugView {
         mcp::DebugView::Wireframe => DebugView::Wireframe,
         mcp::DebugView::ShadowCascades => DebugView::ShadowCascades,
         mcp::DebugView::ContactShadows => DebugView::ContactShadows,
+        mcp::DebugView::AmbientOcclusion => DebugView::AmbientOcclusion,
     }
 }
 
@@ -348,4 +352,28 @@ fn memory_category_name(category: MemoryCategory) -> &'static str {
 
 fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ambient_occlusion_and_debug_view_round_trip_between_mcp_and_viewer() {
+        let mut settings = Settings::default();
+        assert!(settings_state(&settings).ambient_occlusion);
+
+        let change = SettingsChange {
+            ambient_occlusion: Some(false),
+            debug_view: Some(mcp::DebugView::AmbientOcclusion),
+            ..SettingsChange::default()
+        };
+        let patch = settings_patch(&settings, &change).expect("settings patch failed");
+        settings.apply(&patch).expect("apply patch failed");
+
+        let state = settings_state(&settings);
+        assert!(!state.ambient_occlusion);
+        assert_eq!(state.debug_view, mcp::DebugView::AmbientOcclusion);
+        assert_eq!(debug_view(state.debug_view), DebugView::AmbientOcclusion);
+    }
 }

@@ -55,6 +55,7 @@ const SPECULAR_AA_THRESHOLD: f32 = 0.2;
 @group(3) @binding(6) var aerial_perspective_lut: texture_3d<f32>;
 @group(3) @binding(7) var env_sampler: sampler;
 @group(3) @binding(8) var<uniform> atmosphere: AtmosphereUniforms;
+@group(3) @binding(9) var gtao_map: texture_2d<f32>;
 
 @vertex
 fn vs_depth(@location(0) position: vec3f, @builtin(instance_index) index: u32) -> @invariant @builtin(position) vec4f {
@@ -112,7 +113,11 @@ fn surface_at(in: VertexOut, geometric: vec3f) -> Surface {
     surface.metallic = material.metallic * packed.g;
     surface.roughness = specular_antialiased_roughness(roughness, geometric);
     surface.normal = select(geometric, mapped, material.normal_texture != 0u);
-    surface.ao = mix(1.0, occlusion, material.occlusion_strength);
+    let ao_material = mix(1.0, occlusion, material.occlusion_strength);
+    let gtao_size = vec2i(textureDimensions(gtao_map));
+    let gtao_coord = clamp(vec2i(in.clip.xy), vec2i(0), gtao_size - vec2i(1));
+    let ao_gtao = textureLoad(gtao_map, gtao_coord, 0).r;
+    surface.ao = min(ao_material, ao_gtao);
     return surface;
 }
 
@@ -181,6 +186,9 @@ fn fs_lit(in: VertexOut) -> @location(0) vec4f {
                 shadows.contact_enabled != 0u,
             );
             return vec4f(vec3f(contact), 1.0);
+        }
+        case VIEW_AMBIENT_OCCLUSION: {
+            return vec4f(vec3f(surface.ao), 1.0);
         }
         default: {
             let to_light = safe_normalize(frame.to_light, vec3f(0.0, 1.0, 0.0));

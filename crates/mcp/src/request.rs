@@ -153,6 +153,7 @@ pub enum DebugView {
     Wireframe,
     ShadowCascades,
     ContactShadows,
+    AmbientOcclusion,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -260,6 +261,7 @@ pub struct SettingsChange {
     pub show_ground: Option<bool>,
     pub shadows: Option<bool>,
     pub contact_shadows: Option<bool>,
+    pub ambient_occlusion: Option<bool>,
     #[schemars(description = "HDR environment intensity multiplier, from 0 to 100,000.")]
     pub sky_intensity: Option<f32>,
     #[schemars(description = "HDR environment azimuth rotation in degrees, from 0 to 360.")]
@@ -395,6 +397,7 @@ pub struct SettingsState {
     pub show_ground: bool,
     pub shadows: bool,
     pub contact_shadows: bool,
+    pub ambient_occlusion: bool,
     pub sky_intensity: f32,
     pub sky_rotation_degrees: f32,
     pub panels: bool,
@@ -746,6 +749,7 @@ mod tests {
                 show_ground: true,
                 shadows: true,
                 contact_shadows: true,
+                ambient_occlusion: true,
                 sky_intensity: 1.0,
                 sky_rotation_degrees: 0.0,
                 panels: false,
@@ -809,5 +813,21 @@ mod tests {
             json.contains(r#""recent":[{"name":"bistro","path":"other/bistro.map"}]"#),
             "{json}"
         );
+    }
+
+    #[test]
+    fn ambient_occlusion_setting_and_debug_view_round_trip_json() {
+        let view_json = serde_json::to_string(&DebugView::AmbientOcclusion)
+            .expect("serialize ambient occlusion debug view failed");
+        assert_eq!(view_json, r#""ambient_occlusion""#);
+        let parsed_view: DebugView =
+            serde_json::from_str(&view_json).expect("deserialize debug view failed");
+        assert_eq!(parsed_view, DebugView::AmbientOcclusion);
+
+        let change: SettingsChange =
+            serde_json::from_str(r#"{"ambient_occlusion":false,"debug_view":"ambient_occlusion"}"#)
+                .expect("deserialize settings change failed");
+        assert_eq!(change.ambient_occlusion, Some(false));
+        assert_eq!(change.debug_view, Some(DebugView::AmbientOcclusion));
     }
 }
