@@ -18,8 +18,6 @@ pub(crate) const DEFAULT_DISOCCLUSION_THRESHOLD: f32 = 0.02;
 const HALTON_COUNT: usize = 16;
 const SUBTEXEL_JITTER_SCALE: f32 = 0.7;
 const HISTORY_NAME: &str = "shadow taa history";
-const CAMERA_JUMP_DISTANCE_SQ: f32 = 4.0;
-const CAMERA_JUMP_ROTATION_DOT: f32 = 0.95;
 const HALTON_CENTERED: [[f32; 2]; HALTON_COUNT] = [
     [0.0, 1.0 / 3.0 - 0.5],
     [1.0 / 4.0 - 0.5, 2.0 / 3.0 - 0.5],
@@ -252,17 +250,8 @@ pub(crate) fn subtexel_jitter(frame_index: u32) -> [f32; 2] {
     [x * SUBTEXEL_JITTER_SCALE, y * SUBTEXEL_JITTER_SCALE]
 }
 
-#[must_use]
-pub(crate) fn camera_jumped(prev: &Camera, curr: &Camera) -> bool {
-    let moved_sq = (curr.position - prev.position).length_squared();
-    let rotation_dot = curr.rotation.dot(prev.rotation).abs();
-    moved_sq > CAMERA_JUMP_DISTANCE_SQ || rotation_dot < CAMERA_JUMP_ROTATION_DOT
-}
-
 #[cfg(test)]
 mod tests {
-    use glam::Quat;
-
     use super::*;
 
     #[test]
@@ -285,18 +274,5 @@ mod tests {
             }
         }
         assert_eq!(subtexel_jitter(16), samples[0]);
-    }
-
-    #[test]
-    fn camera_jumped_detects_large_translation_and_rotation() {
-        let base = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: 1.0 };
-        let small_move = Camera { position: Vec3::new(0.5, 0.0, 0.0), ..base };
-        let big_move = Camera { position: Vec3::new(2.5, 0.0, 0.0), ..base };
-        let big_turn = Camera { rotation: Quat::from_rotation_y(1.0), ..base };
-        let flipped_sign = Camera { rotation: -base.rotation, ..base };
-        assert!(!camera_jumped(&base, &small_move));
-        assert!(!camera_jumped(&base, &flipped_sign));
-        assert!(camera_jumped(&base, &big_move));
-        assert!(camera_jumped(&base, &big_turn));
     }
 }

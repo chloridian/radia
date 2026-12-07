@@ -44,6 +44,7 @@ pub(crate) struct Layouts {
     pub(crate) gtao_prefilter_mip4: wgpu::BindGroupLayout,
     pub(crate) gtao_main: wgpu::BindGroupLayout,
     pub(crate) gtao_denoise: wgpu::BindGroupLayout,
+    pub(crate) gtao_taa: wgpu::BindGroupLayout,
     pub(crate) sky_transmittance: wgpu::BindGroupLayout,
     pub(crate) sky_multiscatter: wgpu::BindGroupLayout,
     pub(crate) sky_view: wgpu::BindGroupLayout,
@@ -418,6 +419,18 @@ impl Layouts {
                     compute_storage_texture(4, GTAO_AO_FORMAT),
                 ],
             ),
+            gtao_taa: layout(
+                "gtao taa",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_texture(2, wgpu::TextureSampleType::Depth),
+                    compute_texture(3, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_texture(4, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_storage_texture(5, GTAO_AO_FORMAT),
+                    compute_storage_texture(6, GTAO_DEPTH_FORMAT),
+                ],
+            ),
             sky_transmittance: layout(
                 "sky transmittance",
                 &[compute_storage_texture(0, ATMOSPHERE_LUT_FORMAT)],
@@ -530,8 +543,8 @@ pub(crate) struct Pipelines {
     pub(crate) gtao_prefilter_0_to_3: wgpu::ComputePipeline,
     pub(crate) gtao_prefilter_mip4: wgpu::ComputePipeline,
     pub(crate) gtao_main: wgpu::ComputePipeline,
-    pub(crate) gtao_denoise_pass: wgpu::ComputePipeline,
     pub(crate) gtao_denoise_final: wgpu::ComputePipeline,
+    pub(crate) gtao_taa: wgpu::ComputePipeline,
     pub(crate) sky_transmittance: wgpu::ComputePipeline,
     pub(crate) sky_multiscatter: wgpu::ComputePipeline,
     pub(crate) sky_view: wgpu::ComputePipeline,
@@ -565,8 +578,8 @@ impl Pipelines {
             "gtao_prefilter_0_to_3",
             "gtao_prefilter_mip4",
             "gtao_main",
-            "gtao_denoise_pass",
             "gtao_denoise_final",
+            "gtao_taa",
             "sky_transmittance",
             "sky_multiscatter",
             "sky_view",
@@ -611,6 +624,7 @@ pub(crate) fn build(
     let gtao_prefilter_module = compile(device, sources, &shader::GTAO_PREFILTER_DEPTH)?;
     let gtao_main_module = compile(device, sources, &shader::GTAO_MAIN)?;
     let gtao_denoise_module = compile(device, sources, &shader::GTAO_DENOISE)?;
+    let gtao_taa_module = compile(device, sources, &shader::GTAO_TAA)?;
     let shadow_cull_module = compile(device, sources, &shader::SHADOW_CULL)?;
     let shadow_depth_module = compile(device, sources, &shader::SHADOW_DEPTH)?;
     let contact_shadows_module = compile(device, sources, &shader::CONTACT_SHADOWS)?;
@@ -666,6 +680,7 @@ pub(crate) fn build(
     let gtao_main_layout = pipeline_layout(device, "gtao main", &[Some(&layouts.gtao_main)]);
     let gtao_denoise_layout =
         pipeline_layout(device, "gtao denoise", &[Some(&layouts.gtao_denoise)]);
+    let gtao_taa_layout = pipeline_layout(device, "gtao taa", &[Some(&layouts.gtao_taa)]);
     let sky_transmittance_layout =
         pipeline_layout(device, "sky transmittance", &[Some(&layouts.sky_transmittance)]);
     let sky_multiscatter_layout =
@@ -929,18 +944,13 @@ pub(crate) fn build(
             "cs_prefilter_mip4",
         ),
         gtao_main: compute("gtao main", &gtao_main_layout, &gtao_main_module, "cs_gtao_main"),
-        gtao_denoise_pass: compute(
-            "gtao denoise pass",
-            &gtao_denoise_layout,
-            &gtao_denoise_module,
-            "cs_gtao_denoise_pass",
-        ),
         gtao_denoise_final: compute(
             "gtao denoise final",
             &gtao_denoise_layout,
             &gtao_denoise_module,
             "cs_gtao_denoise_final",
         ),
+        gtao_taa: compute("gtao taa", &gtao_taa_layout, &gtao_taa_module, "cs_gtao_taa"),
         sky_transmittance: compute(
             "sky transmittance",
             &sky_transmittance_layout,

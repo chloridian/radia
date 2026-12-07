@@ -1,3 +1,5 @@
+pub(crate) mod taa;
+
 use std::array;
 
 use bytemuck::{Pod, Zeroable};
@@ -31,6 +33,7 @@ const DENOISE_BLUR_BETA: f32 = 1.2;
 const SAMPLE_DISTRIBUTION_POWER: f32 = 2.0;
 const THIN_OCCLUDER_COMPENSATION: f32 = 0.0;
 const DEPTH_MIP_SAMPLING_OFFSET: f32 = 3.30;
+const NOISE_INDEX_PERIOD: u32 = 64;
 const FALLBACK_BYTES: u64 = 4;
 
 #[repr(C)]
@@ -57,7 +60,7 @@ pub(crate) struct GtaoUniforms {
 
 impl GtaoUniforms {
     #[must_use]
-    pub(crate) fn new(camera: &Camera, width: u32, height: u32) -> Self {
+    pub(crate) fn new(camera: &Camera, width: u32, height: u32, frame_index: u32) -> Self {
         let width_f = width.max(1) as f32;
         let height_f = height.max(1) as f32;
         let viewport_pixel_size = [1.0 / width_f, 1.0 / height_f];
@@ -93,7 +96,7 @@ impl GtaoUniforms {
             sample_distribution_power: SAMPLE_DISTRIBUTION_POWER,
             thin_occluder_compensation: THIN_OCCLUDER_COMPENSATION,
             depth_mip_sampling_offset: DEPTH_MIP_SAMPLING_OFFSET,
-            noise_index: 0,
+            noise_index: frame_index % NOISE_INDEX_PERIOD,
         }
     }
 }
@@ -111,13 +114,12 @@ pub(crate) struct GtaoTargets {
     _dummy_mips: Vec<wgpu::Texture>,
     prefilter_mip_views: [wgpu::TextureView; PREFILTER_FIRST_PASS_MIPS],
     _ao_term: wgpu::Texture,
-    ao_term_view: wgpu::TextureView,
-    _ao_scratch: wgpu::Texture,
+    _ao_denoised: wgpu::Texture,
+    ao_denoised_view: wgpu::TextureView,
     _edges: wgpu::Texture,
     mip4_group: Option<(wgpu::BindGroup, u32, u32)>,
     main_group: wgpu::BindGroup,
-    denoise_pass1_group: wgpu::BindGroup,
-    denoise_pass2_group: wgpu::BindGroup,
+    denoise_group: wgpu::BindGroup,
     width: u32,
     height: u32,
     reservation: Reservation,
@@ -140,13 +142,13 @@ impl GtaoTargets {
     }
 
     #[must_use]
-    pub(crate) fn denoise_pass1_group(&self) -> &wgpu::BindGroup {
-        &self.denoise_pass1_group
+    pub(crate) fn denoise_group(&self) -> &wgpu::BindGroup {
+        &self.denoise_group
     }
 
     #[must_use]
-    pub(crate) fn denoise_pass2_group(&self) -> &wgpu::BindGroup {
-        &self.denoise_pass2_group
+    pub(crate) fn ao_denoised_view(&self) -> &wgpu::TextureView {
+        &self.ao_denoised_view
     }
 }
 
@@ -237,11 +239,11 @@ impl GtaoResources {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: GTAO_AO_FORMAT,
-            usage: usage | wgpu::TextureUsages::COPY_SRC,
+            usage,
             view_formats: &[],
         });
-        let ao_scratch = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("gtao scratch"),
+        let ao_denoised = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("gtao denoised"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
@@ -316,7 +318,7 @@ impl GtaoResources {
             (group, mip4_w, mip4_h)
         });
         let ao_term_view = ao_term.create_view(&wgpu::TextureViewDescriptor::default());
-        let ao_scratch_view = ao_scratch.create_view(&wgpu::TextureViewDescriptor::default());
+        let ao_denoised_view = ao_denoised.create_view(&wgpu::TextureViewDescriptor::default());
         let edges_view = edges.create_view(&wgpu::TextureViewDescriptor::default());
 
         let main_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -343,8 +345,8 @@ impl GtaoResources {
             ],
         });
 
-        let denoise_pass1_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("gtao denoise pass 1"),
+        let denoise_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("gtao denoise"),
             layout: &layouts.gtao_denoise,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
@@ -362,31 +364,7 @@ impl GtaoResources {
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&ao_scratch_view),
-                },
-            ],
-        });
-
-        let denoise_pass2_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("gtao denoise pass 2"),
-            layout: &layouts.gtao_denoise,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&ao_scratch_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&edges_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.point_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&ao_term_view),
+                    resource: wgpu::BindingResource::TextureView(&ao_denoised_view),
                 },
             ],
         });
@@ -401,13 +379,12 @@ impl GtaoResources {
             _dummy_mips: dummy_mips,
             prefilter_mip_views,
             _ao_term: ao_term,
-            ao_term_view,
-            _ao_scratch: ao_scratch,
+            _ao_denoised: ao_denoised,
+            ao_denoised_view,
             _edges: edges,
             mip4_group,
             main_group,
-            denoise_pass1_group,
-            denoise_pass2_group,
+            denoise_group,
             width,
             height,
             reservation,
@@ -438,10 +415,7 @@ impl GtaoResources {
     }
 
     #[must_use]
-    pub(crate) fn ao_view(&self, active: bool) -> &wgpu::TextureView {
-        if active && let Some(targets) = &self.targets {
-            return &targets.ao_term_view;
-        }
+    pub(crate) fn fallback_view(&self) -> &wgpu::TextureView {
         &self.fallback_view
     }
 }

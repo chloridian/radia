@@ -50,12 +50,12 @@ fn xe_gtao_add_sample(
     *sum_weight += edge_value;
 }
 
-fn xe_gtao_denoise(pix_coord_base: vec2u, final_apply: bool) {
+fn xe_gtao_denoise(pix_coord_base: vec2u) {
     if pix_coord_base.x >= params.viewport_size.x || pix_coord_base.y >= params.viewport_size.y {
         return;
     }
 
-    let blur_amount = select(params.denoise_blur_beta / 5.0, params.denoise_blur_beta, final_apply);
+    let blur_amount = params.denoise_blur_beta;
     let diag_weight = 0.85 * 0.5;
 
     let gather_center = vec2f(pix_coord_base) * params.viewport_pixel_size;
@@ -118,20 +118,12 @@ fn xe_gtao_denoise(pix_coord_base: vec2u, final_apply: bool) {
         xe_gtao_add_sample(ssao_value_bl, weight_bl, &sum, &sum_weight);
         xe_gtao_add_sample(ssao_value_br, weight_br, &sum, &sum_weight);
 
-        var ao_term = sum / sum_weight;
-        if final_apply {
-            ao_term = saturate(ao_term * XE_GTAO_OCCLUSION_TERM_SCALE);
-        }
+        let ao_term = saturate((sum / sum_weight) * XE_GTAO_OCCLUSION_TERM_SCALE);
         textureStore(dst_ao, vec2i(pix_coord), vec4f(ao_term, 0.0, 0.0, 0.0));
     }
 }
 
 @compute @workgroup_size(8, 8, 1)
-fn cs_gtao_denoise_pass(@builtin(global_invocation_id) gid: vec3u) {
-    xe_gtao_denoise(gid.xy * vec2u(2u, 1u), false);
-}
-
-@compute @workgroup_size(8, 8, 1)
 fn cs_gtao_denoise_final(@builtin(global_invocation_id) gid: vec3u) {
-    xe_gtao_denoise(gid.xy * vec2u(2u, 1u), true);
+    xe_gtao_denoise(gid.xy * vec2u(2u, 1u));
 }

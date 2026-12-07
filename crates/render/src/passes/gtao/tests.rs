@@ -1,9 +1,16 @@
-use std::{mem, sync::mpsc};
+use std::{array, mem, sync::mpsc};
 
 use futures_executor::block_on;
-use glam::{Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
-use super::*;
+use super::{
+    taa::{
+        DEFAULT_DISOCCLUSION_THRESHOLD, DEFAULT_GTAO_BLEND_ALPHA, GTAO_TAA_WORKGROUP_SIZE,
+        GtaoTaaHistory, GtaoTaaParams, GtaoTaaResetState, gtao_taa_history_bytes,
+        should_reset_gtao_taa,
+    },
+    *,
+};
 use crate::{
     device::TEXTURE_SLOTS,
     pipelines::{self, DEPTH},
@@ -43,7 +50,7 @@ fn gtao_uniforms_matches_intel_xegtao_constants_and_projection() {
 
     let camera =
         Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: 60.0_f32.to_radians() };
-    let uniforms = GtaoUniforms::new(&camera, 1920, 1080);
+    let uniforms = GtaoUniforms::new(&camera, 1920, 1080, 0);
     assert_eq!(uniforms.viewport_size, [1920, 1080]);
     assert!((uniforms.viewport_pixel_size[0] - 1.0 / 1920.0).abs() < 1e-8);
     assert!((uniforms.viewport_pixel_size[1] - 1.0 / 1080.0).abs() < 1e-8);
@@ -130,6 +137,85 @@ fn gtao_mip_count_and_budget_scale_with_resolution() {
 }
 
 #[test]
+fn gtao_uniforms_cycles_noise_index_modulo_64() {
+    let camera =
+        Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: 60.0_f32.to_radians() };
+    for frame in 0..130u32 {
+        let uniforms = GtaoUniforms::new(&camera, 1280, 720, frame);
+        assert_eq!(uniforms.noise_index, frame % 64, "frame {frame}");
+    }
+    assert_eq!(GtaoUniforms::new(&camera, 1280, 720, u32::MAX).noise_index, 63);
+    let sample0 = spatio_temporal_noise(17, 29, 0);
+    let sample1 = spatio_temporal_noise(17, 29, 1);
+    let sample64 = spatio_temporal_noise(17, 29, 64);
+    assert_ne!(sample0, sample1);
+    assert_eq!(sample0, sample64);
+}
+
+#[test]
+fn gtao_taa_params_is_16_byte_aligned_with_expected_defaults() {
+    assert_eq!(size_of::<GtaoTaaParams>() % 16, 0);
+    assert_eq!(size_of::<GtaoTaaParams>(), 160);
+
+    let reset_params = GtaoTaaParams::new(Mat4::IDENTITY, Mat4::IDENTITY, 1920, 1080, true);
+    assert_eq!(reset_params.width, 1920);
+    assert_eq!(reset_params.height, 1080);
+    assert_eq!(reset_params.reset, 1);
+    assert_eq!(reset_params.blend_alpha, DEFAULT_GTAO_BLEND_ALPHA);
+    assert_eq!(reset_params.near, Camera::NEAR);
+    assert_eq!(reset_params.disocclusion_threshold, DEFAULT_DISOCCLUSION_THRESHOLD);
+
+    let steady_params = GtaoTaaParams::new(Mat4::IDENTITY, Mat4::IDENTITY, 1920, 1080, false);
+    assert_eq!(steady_params.reset, 0);
+}
+
+#[test]
+fn gtao_taa_resets_on_camera_jump_resize_and_reenable() {
+    let base = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: 1.0 };
+    let small_move = Camera { position: Vec3::new(0.25, 0.0, 0.0), ..base };
+    let flipped_sign = Camera { rotation: -base.rotation, ..base };
+    let big_move = Camera { position: Vec3::new(2.5, 0.0, 0.0), ..base };
+    let big_turn = Camera { rotation: Quat::from_rotation_y(1.0), ..base };
+
+    let steady = GtaoTaaResetState {
+        history_recreated: false,
+        history_needs_reset: false,
+        prev_active: true,
+        prev_show_ground: true,
+        show_ground: true,
+        prev_camera: Some(&base),
+        camera: &small_move,
+    };
+    assert!(!should_reset_gtao_taa(&steady));
+    assert!(!should_reset_gtao_taa(&GtaoTaaResetState { camera: &flipped_sign, ..steady }));
+
+    assert!(should_reset_gtao_taa(&GtaoTaaResetState { history_recreated: true, ..steady }));
+    assert!(should_reset_gtao_taa(&GtaoTaaResetState { history_needs_reset: true, ..steady }));
+    assert!(should_reset_gtao_taa(&GtaoTaaResetState { prev_active: false, ..steady }));
+    assert!(should_reset_gtao_taa(&GtaoTaaResetState { show_ground: false, ..steady }));
+    assert!(should_reset_gtao_taa(&GtaoTaaResetState { prev_camera: None, ..steady }));
+    assert!(should_reset_gtao_taa(&GtaoTaaResetState { camera: &big_move, ..steady }));
+    assert!(should_reset_gtao_taa(&GtaoTaaResetState { camera: &big_turn, ..steady }));
+}
+
+#[test]
+fn gtao_taa_history_ping_pongs_and_tracks_reset_flag() {
+    let mut history = GtaoTaaHistory::default();
+    assert_eq!(history.write_index(), 0);
+    assert!(history.take_reset());
+    assert!(!history.take_reset());
+    history.advance();
+    assert_eq!(history.write_index(), 1);
+    history.advance();
+    assert_eq!(history.write_index(), 0);
+    history.mark_reset();
+    assert!(history.take_reset());
+
+    // 4 full-res R32Float textures (2 AO + 2 linear depth) = 16 bytes/pixel.
+    assert_eq!(gtao_taa_history_bytes(1920, 1080), 1920 * 1080 * 16);
+}
+
+#[test]
 #[ignore = "needs a GPU"]
 fn gtao_compute_pipeline_occludes_corner_and_preserves_flat_plane_and_sky() {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -166,16 +252,23 @@ fn gtao_compute_pipeline_occludes_corner_and_preserves_flat_plane_and_sky() {
 
     const WIDTH: u32 = 64;
     const HEIGHT: u32 = 64;
+    const FRAMES: u32 = 4;
     let camera =
         Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: 60.0_f32.to_radians() };
-    let uniforms = GtaoUniforms::new(&camera, WIDTH, HEIGHT);
+    let view_projection = camera.view_projection(WIDTH as f32 / HEIGHT as f32);
+    let inv_view_projection = view_projection.inverse();
     let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("gtao test uniforms"),
         size: size_of::<GtaoUniforms>() as u64,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+    let taa_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("gtao test taa uniforms"),
+        size: size_of::<GtaoTaaParams>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     let point_sampler = create_point_clamp_sampler(&device);
 
     let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -260,11 +353,11 @@ return 0.05 / d;
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: GTAO_AO_FORMAT,
-        usage: usage | wgpu::TextureUsages::COPY_SRC,
+        usage,
         view_formats: &[],
     });
-    let ao_scratch = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("gtao test scratch"),
+    let ao_denoised = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("gtao test denoised"),
         size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
@@ -282,6 +375,33 @@ return 0.05 / d;
         format: GTAO_EDGES_FORMAT,
         usage,
         view_formats: &[],
+    });
+    let history_usage = usage | wgpu::TextureUsages::COPY_SRC;
+    let make_history = |label, format| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: history_usage,
+            view_formats: &[],
+        })
+    };
+    let ao_history = [
+        make_history("gtao test history 0", GTAO_AO_FORMAT),
+        make_history("gtao test history 1", GTAO_AO_FORMAT),
+    ];
+    let depth_history = [
+        make_history("gtao test depth history 0", GTAO_DEPTH_FORMAT),
+        make_history("gtao test depth history 1", GTAO_DEPTH_FORMAT),
+    ];
+    let ao_history_views: [wgpu::TextureView; 2] = array::from_fn(|index| {
+        ao_history[index].create_view(&wgpu::TextureViewDescriptor::default())
+    });
+    let depth_history_views: [wgpu::TextureView; 2] = array::from_fn(|index| {
+        depth_history[index].create_view(&wgpu::TextureViewDescriptor::default())
     });
     let mip_views: Vec<wgpu::TextureView> = (0..mips)
         .map(|level| {
@@ -343,7 +463,7 @@ return 0.05 / d;
     let (mip4_w, mip4_h) = gtao_mip_size(WIDTH, HEIGHT, 4);
     let view_depth_full = view_depth.create_view(&wgpu::TextureViewDescriptor::default());
     let ao_term_view = ao_term.create_view(&wgpu::TextureViewDescriptor::default());
-    let ao_scratch_view = ao_scratch.create_view(&wgpu::TextureViewDescriptor::default());
+    let ao_denoised_view = ao_denoised.create_view(&wgpu::TextureViewDescriptor::default());
     let edges_view = edges.create_view(&wgpu::TextureViewDescriptor::default());
     let main_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("gtao test main"),
@@ -368,8 +488,8 @@ return 0.05 / d;
             },
         ],
     });
-    let denoise_pass1_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("gtao test denoise pass 1"),
+    let denoise_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("gtao test denoise"),
         layout: &layouts.gtao_denoise,
         entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() },
@@ -387,32 +507,46 @@ return 0.05 / d;
             },
             wgpu::BindGroupEntry {
                 binding: 4,
-                resource: wgpu::BindingResource::TextureView(&ao_scratch_view),
+                resource: wgpu::BindingResource::TextureView(&ao_denoised_view),
             },
         ],
     });
-    let denoise_pass2_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("gtao test denoise pass 2"),
-        layout: &layouts.gtao_denoise,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&ao_scratch_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::TextureView(&edges_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::Sampler(&point_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: wgpu::BindingResource::TextureView(&ao_term_view),
-            },
-        ],
+    let taa_groups: [wgpu::BindGroup; 2] = array::from_fn(|write_index| {
+        let prev_index = 1 - write_index;
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("gtao test taa"),
+            layout: &layouts.gtao_taa,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: taa_uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&ao_denoised_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&ao_history_views[prev_index]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&depth_history_views[prev_index]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&ao_history_views[write_index]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&depth_history_views[write_index]),
+                },
+            ],
+        })
     });
 
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
@@ -422,89 +556,103 @@ return 0.05 / d;
         mapped_at_creation: false,
     });
 
-    let mut encoder =
-        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gtao") });
-    {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("gtao test seed depth"),
-            color_attachments: &[],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &depth_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(0.0),
-                    store: wgpu::StoreOp::Store,
+    for frame in 0..FRAMES {
+        let write_index = (frame as usize) % 2;
+        let uniforms = GtaoUniforms::new(&camera, WIDTH, HEIGHT, frame);
+        let taa_params =
+            GtaoTaaParams::new(inv_view_projection, view_projection, WIDTH, HEIGHT, frame == 0);
+        queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+        queue.write_buffer(&taa_uniform_buffer, 0, bytemuck::bytes_of(&taa_params));
+
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gtao") });
+        if frame == 0 {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("gtao test seed depth"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
                 }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&seed_pipeline);
-        pass.draw(0..3, 0..1);
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&seed_pipeline);
+            pass.draw(0..3, 0..1);
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&pipelines.gtao_prefilter_0_to_3);
+            pass.set_bind_group(0, &prefilter_0_to_3_group, &[]);
+            pass.dispatch_workgroups(
+                WIDTH.div_ceil(GTAO_PREFILTER_TILE_SIZE),
+                HEIGHT.div_ceil(GTAO_PREFILTER_TILE_SIZE),
+                1,
+            );
+            pass.set_pipeline(&pipelines.gtao_prefilter_mip4);
+            pass.set_bind_group(0, &prefilter_mip4_group, &[]);
+            pass.dispatch_workgroups(
+                mip4_w.div_ceil(GTAO_WORKGROUP_SIZE),
+                mip4_h.div_ceil(GTAO_WORKGROUP_SIZE),
+                1,
+            );
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&pipelines.gtao_main);
+            pass.set_bind_group(0, &main_group, &[]);
+            pass.dispatch_workgroups(
+                WIDTH.div_ceil(GTAO_WORKGROUP_SIZE),
+                HEIGHT.div_ceil(GTAO_WORKGROUP_SIZE),
+                1,
+            );
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&pipelines.gtao_denoise_final);
+            pass.set_bind_group(0, &denoise_group, &[]);
+            pass.dispatch_workgroups(
+                WIDTH.div_ceil(GTAO_DENOISE_TILE_WIDTH),
+                HEIGHT.div_ceil(GTAO_WORKGROUP_SIZE),
+                1,
+            );
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&pipelines.gtao_taa);
+            pass.set_bind_group(0, &taa_groups[write_index], &[]);
+            pass.dispatch_workgroups(
+                WIDTH.div_ceil(GTAO_TAA_WORKGROUP_SIZE),
+                HEIGHT.div_ceil(GTAO_TAA_WORKGROUP_SIZE),
+                1,
+            );
+        }
+        if frame + 1 == FRAMES {
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &ao_history[write_index],
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(WIDTH * 4),
+                        rows_per_image: Some(HEIGHT),
+                    },
+                },
+                wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+            );
+        }
+        queue.submit([encoder.finish()]);
     }
-    {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        pass.set_pipeline(&pipelines.gtao_prefilter_0_to_3);
-        pass.set_bind_group(0, &prefilter_0_to_3_group, &[]);
-        pass.dispatch_workgroups(
-            WIDTH.div_ceil(GTAO_PREFILTER_TILE_SIZE),
-            HEIGHT.div_ceil(GTAO_PREFILTER_TILE_SIZE),
-            1,
-        );
-        pass.set_pipeline(&pipelines.gtao_prefilter_mip4);
-        pass.set_bind_group(0, &prefilter_mip4_group, &[]);
-        pass.dispatch_workgroups(
-            mip4_w.div_ceil(GTAO_WORKGROUP_SIZE),
-            mip4_h.div_ceil(GTAO_WORKGROUP_SIZE),
-            1,
-        );
-    }
-    {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        pass.set_pipeline(&pipelines.gtao_main);
-        pass.set_bind_group(0, &main_group, &[]);
-        pass.dispatch_workgroups(
-            WIDTH.div_ceil(GTAO_WORKGROUP_SIZE),
-            HEIGHT.div_ceil(GTAO_WORKGROUP_SIZE),
-            1,
-        );
-    }
-    {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        pass.set_pipeline(&pipelines.gtao_denoise_pass);
-        pass.set_bind_group(0, &denoise_pass1_group, &[]);
-        pass.dispatch_workgroups(
-            WIDTH.div_ceil(GTAO_DENOISE_TILE_WIDTH),
-            HEIGHT.div_ceil(GTAO_WORKGROUP_SIZE),
-            1,
-        );
-        pass.set_pipeline(&pipelines.gtao_denoise_final);
-        pass.set_bind_group(0, &denoise_pass2_group, &[]);
-        pass.dispatch_workgroups(
-            WIDTH.div_ceil(GTAO_DENOISE_TILE_WIDTH),
-            HEIGHT.div_ceil(GTAO_WORKGROUP_SIZE),
-            1,
-        );
-    }
-    encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture: &ao_term,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &readback,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(WIDTH * 4),
-                rows_per_image: Some(HEIGHT),
-            },
-        },
-        wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
-    );
-    queue.submit([encoder.finish()]);
 
     let slice = readback.slice(..);
     let (sender, receiver) = mpsc::channel();
