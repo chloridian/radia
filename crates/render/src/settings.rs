@@ -13,8 +13,8 @@ pub const RENDER_CVARS: &[CVar<RenderSettings>] = &[
     CVar::new("r.viewmode", "What the frame shows: the lit image or one debug view.", |s| {
         &mut s.debug_view
     }),
-    CVar::new("r.shadows", "Sun shadows.", |s| &mut s.shadows),
-    CVar::new("r.shadows.contact", "Screen-space contact shadows.", |s| &mut s.contact_shadows),
+    CVar::new("r.shadow.enabled", "Sun shadows.", |s| &mut s.shadows),
+    CVar::new("r.shadow.contact", "Screen-space contact shadows.", |s| &mut s.contact_shadows),
     CVar::new("r.ambient_occlusion", "Ground-truth ambient occlusion.", |s| {
         &mut s.ambient_occlusion
     }),

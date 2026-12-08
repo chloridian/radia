@@ -62,7 +62,7 @@ struct GetStateArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct GetCVarsArgs {
-    #[schemars(description = "Only variables whose name starts with this, such as \"r.shadows\".")]
+    #[schemars(description = "Only variables whose name starts with this, such as \"r.shadow\".")]
     prefix: Option<String>,
 }
 
