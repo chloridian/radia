@@ -1,12 +1,16 @@
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
 
 use assets::{
-    AlphaMode, BlockFormat, Camera, CancelToken, CompiledLevel, CompiledMap, CompiledMesh,
-    CompiledModel, CompiledPrimitive, CompiledTexture, CompiledView, CompiledWorld,
-    CompiledWorldNode, CpuBudget, Instance, Job, Loaded, LoadedCompiledMap, MapFile, MapStart,
-    Material as AssetMaterial, MaterialTextures, ModelImport, NodeMaterial, NodeObject,
-    NodeTexture, ProductKey, SceneId, SubmitError, TangentFrame, TextureImport, TextureJob,
-    TextureKind, VertexAttributes as AssetVertexAttributes, WorldNodeRef,
+    AlphaMode, BlockFormat, BudgetError, Camera, CancelToken, CompiledLevel, CompiledMap,
+    CompiledMesh, CompiledModel, CompiledPrimitive, CompiledTexture, CompiledView, CompiledWorld,
+    CompiledWorldNode, CpuBudget, ImportError, Instance, Job, Loaded, LoadedCompiledMap, MapFile,
+    MapStart, Material as AssetMaterial, MaterialTextures, ModelImport, NodeMaterial, NodeObject,
+    NodeTexture, ProductKey, ProductKind, SceneId, SubmitError, TangentFrame, TextureImport,
+    TextureJob, TextureKind, VertexAttributes as AssetVertexAttributes, WorldNodeRef,
 };
 use glam::{Mat4, Vec3};
 use render::{FrameId, SceneError, SceneUpdate, UploadProgress};
@@ -122,10 +126,78 @@ fn accept_submit(_: SceneId, _: &CancelToken, _: Job) -> Result<(), SubmitError>
     Ok(())
 }
 
+fn record_submit(
+    submitted: &mut Vec<Job>,
+) -> impl FnMut(SceneId, &CancelToken, Job) -> Result<(), SubmitError> + '_ {
+    move |_, _, job| {
+        submitted.push(job);
+        Ok(())
+    }
+}
+
 fn start_after_miss(id: SceneId, file: MapFile, world: &mut World) -> SceneLoad {
-    let mut load = SceneLoad::start(id, file, world, accept_submit);
+    let mut load = SceneLoad::start(id, file, CpuBudget::new(u64::MAX), world, accept_submit);
     load.handle(Loaded::CompiledMap { scene: id, result: Ok(None) }, world, accept_submit);
     load
+}
+
+fn albedo_job() -> TextureJob {
+    TextureJob::BaseColor { image: PathBuf::from("albedo.png") }
+}
+
+fn import_albedo_model_after_miss(
+    compile_budget: CpuBudget,
+    import_budget: &CpuBudget,
+    world: &mut World,
+    submitted: &mut Vec<Job>,
+) -> SceneLoad {
+    let mut load = SceneLoad::start(
+        SceneId(1),
+        test_map(vec![PathBuf::from("a.gltf")]),
+        compile_budget,
+        world,
+        record_submit(submitted),
+    );
+    load.handle(
+        Loaded::CompiledMap { scene: SceneId(1), result: Ok(None) },
+        world,
+        record_submit(submitted),
+    );
+    load.handle(
+        Loaded::Model {
+            scene: SceneId(1),
+            path: PathBuf::from("a.gltf"),
+            result: Ok(model_import(
+                import_budget,
+                64,
+                vec![albedo_job()],
+                vec![MaterialTextures {
+                    base_color: Some(0),
+                    normal: None,
+                    roughness_metallic: None,
+                    occlusion: None,
+                }],
+            )),
+        },
+        world,
+        record_submit(submitted),
+    );
+    load
+}
+
+fn is_compiled_save(job: &Job) -> bool {
+    matches!(job, Job::SaveCompiledMap { .. })
+}
+
+fn wait_for(budget: &CpuBudget, cancel: &CancelToken, waiting: bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while budget.has_waiters() != waiting {
+        if Instant::now() > deadline {
+            cancel.cancel();
+            panic!("the budget never reported has_waiters() == {waiting}");
+        }
+        thread::yield_now();
+    }
 }
 
 #[test]
@@ -575,7 +647,7 @@ fn views_are_capped() {
 }
 
 #[test]
-fn compiled_map_hit_restores_views_failures_and_submits_cached_textures() {
+fn compiled_map_hit_restores_views_and_submits_cached_textures() {
     let budget = CpuBudget::new(1 << 20);
     let cancel = CancelToken::new();
     let reservation = budget.reserve(128, &cancel).expect("budget reservation");
@@ -584,11 +656,9 @@ fn compiled_map_hit_restores_views_failures_and_submits_cached_textures() {
     let mut load = SceneLoad::start(
         SceneId(1),
         test_map(vec![PathBuf::from("a.gltf")]),
+        CpuBudget::new(u64::MAX),
         &mut world,
-        |_, _, job| {
-            submitted.push(job);
-            Ok(())
-        },
+        record_submit(&mut submitted),
     );
     assert!(matches!(submitted.as_slice(), [Job::CompiledMap { .. }]));
     submitted.clear();
@@ -637,7 +707,6 @@ fn compiled_map_hit_restores_views_failures_and_submits_cached_textures() {
                 forward: [0.0, 0.0, -1.0],
                 fov_degrees: Some(60.0),
             }],
-            failures: vec!["missing.gltf: not found".to_owned()],
         },
         world: CompiledWorld {
             nodes: vec![WorldNodeRef {
@@ -663,89 +732,173 @@ fn compiled_map_hit_restores_views_failures_and_submits_cached_textures() {
     assert_eq!(load.views().len(), 1);
     assert_eq!(load.views()[0].name, "Courtyard");
     assert_eq!(load.views()[0].position, Vec3::new(1.0, 2.0, 3.0));
-    assert_eq!(load.error_count(), 1);
-    assert_eq!(load.errors(4), vec!["missing.gltf: not found".to_owned()]);
+    assert_eq!(load.error_count(), 0);
     assert_eq!(world.snapshot().len(), 1);
 }
 
 #[test]
 fn cache_miss_submits_save_compiled_map_when_jobs_finish() {
-    let budget = CpuBudget::new(1 << 20);
+    let import_budget = CpuBudget::new(1 << 20);
     let mut world = World::default();
     let mut submitted = Vec::new();
-    let mut load = SceneLoad::start(
-        SceneId(1),
-        test_map(vec![PathBuf::from("a.gltf")]),
+    let mut load = import_albedo_model_after_miss(
+        CpuBudget::new(u64::MAX),
+        &import_budget,
         &mut world,
-        |_, _, job| {
-            submitted.push(job);
-            Ok(())
-        },
+        &mut submitted,
     );
-    submitted.clear();
-
-    load.handle(
-        Loaded::CompiledMap { scene: SceneId(1), result: Ok(None) },
-        &mut world,
-        |_, _, job| {
-            submitted.push(job);
-            Ok(())
-        },
-    );
-    assert!(matches!(submitted.as_slice(), [Job::Model { .. }]));
-    submitted.clear();
-
-    let albedo = TextureJob::BaseColor { image: PathBuf::from("albedo.png") };
-    load.handle(
-        Loaded::Model {
-            scene: SceneId(1),
-            path: PathBuf::from("a.gltf"),
-            result: Ok(model_import(
-                &budget,
-                64,
-                vec![albedo.clone()],
-                vec![MaterialTextures {
-                    base_color: Some(0),
-                    normal: None,
-                    roughness_metallic: None,
-                    occlusion: None,
-                }],
-            )),
-        },
-        &mut world,
-        |_, _, job| {
-            submitted.push(job);
-            Ok(())
-        },
-    );
-    assert_eq!(submitted, vec![Job::Texture(albedo.clone())]);
+    assert!(matches!(
+        submitted.as_slice(),
+        [Job::CompiledMap { .. }, Job::Model { .. }, Job::Texture(job)] if *job == albedo_job()
+    ));
     submitted.clear();
 
     let tex_key = ProductKey::from_bytes([42; 32]);
-    let mut tex = texture_import(&budget, 64, BlockFormat::Bc7Srgb, 4);
+    let mut tex = texture_import(&import_budget, 64, BlockFormat::Bc7Srgb, 4);
     tex.key = Some(tex_key);
     load.handle(
-        Loaded::Texture { scene: SceneId(1), job: albedo, result: Ok(tex) },
+        Loaded::Texture { scene: SceneId(1), job: albedo_job(), result: Ok(tex) },
         &mut world,
-        |_, _, job| {
-            submitted.push(job);
-            Ok(())
-        },
+        record_submit(&mut submitted),
     );
 
-    assert_eq!(submitted.len(), 1);
-    match &submitted[0] {
-        Job::SaveCompiledMap { world: compiled_world, nodes, .. } => {
-            assert_eq!(compiled_world.nodes.len(), 1);
-            assert_eq!(nodes.len(), 1);
+    match submitted.as_slice() {
+        [Job::SaveCompiledMap { node, bounds_min, bounds_max, .. }] => {
+            assert_eq!(node.meshes.len(), 1);
+            assert_eq!(node.meshes[0].primitives, vec![triangle_primitive(Some(0))]);
             assert_eq!(
-                nodes[0].1.textures,
+                node.textures,
                 vec![NodeTexture { key: tex_key, kind: TextureKind::BaseColor }]
             );
-            assert_eq!(nodes[0].1.materials.len(), 1);
-            assert_eq!(nodes[0].1.materials[0].base_color_texture, Some(0));
-            assert_eq!(nodes[0].1.objects.len(), 1);
+            assert_eq!(node.materials.len(), 1);
+            assert_eq!(node.materials[0].base_color_texture, Some(0));
+            assert_eq!(node.objects.len(), 1);
+            assert_eq!(*bounds_min, [0.0, 0.0, 0.0]);
+            assert_eq!(*bounds_max, [1.0, 1.0, 0.0]);
         }
-        other => panic!("expected SaveCompiledMap, got {other:?}"),
+        other => panic!("expected one SaveCompiledMap, got {other:?}"),
     }
+}
+
+#[test]
+fn failed_import_skips_compiled_save() {
+    let import_budget = CpuBudget::new(1 << 20);
+    let mut world = World::default();
+    let mut submitted = Vec::new();
+    let mut load = import_albedo_model_after_miss(
+        CpuBudget::new(u64::MAX),
+        &import_budget,
+        &mut world,
+        &mut submitted,
+    );
+
+    load.handle(
+        Loaded::Texture {
+            scene: SceneId(1),
+            job: albedo_job(),
+            result: Err(ImportError::TooLarge(BudgetError::TooLarge { requested: 2, total: 1 })),
+        },
+        &mut world,
+        record_submit(&mut submitted),
+    );
+
+    assert_eq!(load.waiting(), 0);
+    assert!(!submitted.iter().any(is_compiled_save));
+}
+
+#[test]
+fn full_budget_skips_compiled_save() {
+    let import_budget = CpuBudget::new(1 << 20);
+    let mut world = World::default();
+    let mut submitted = Vec::new();
+    let mut load = import_albedo_model_after_miss(
+        CpuBudget::new(1),
+        &import_budget,
+        &mut world,
+        &mut submitted,
+    );
+
+    assert!(!submitted.iter().any(is_compiled_save));
+    assert!(matches!(
+        load.send(FrameId::FIRST, UploadProgress::default()),
+        Some(SceneUpdate::Add(_))
+    ));
+
+    load.handle(
+        Loaded::Texture {
+            scene: SceneId(1),
+            job: albedo_job(),
+            result: Ok(texture_import(&import_budget, 64, BlockFormat::Bc7Srgb, 4)),
+        },
+        &mut world,
+        record_submit(&mut submitted),
+    );
+
+    assert_eq!(load.waiting(), 0);
+    assert!(!submitted.iter().any(is_compiled_save));
+}
+
+#[test]
+fn waiting_import_drops_the_compile_copy() {
+    let import_budget = CpuBudget::new(1 << 20);
+    let compile_budget = CpuBudget::new(1 << 10);
+    let mut world = World::default();
+    let mut submitted = Vec::new();
+    let mut load = import_albedo_model_after_miss(
+        compile_budget.clone(),
+        &import_budget,
+        &mut world,
+        &mut submitted,
+    );
+    assert!(compile_budget.in_use() > 0);
+
+    let cancel = CancelToken::new();
+    let waiter_budget = compile_budget.clone();
+    let waiter_cancel = cancel.clone();
+    let waiter =
+        thread::spawn(move || waiter_budget.reserve(waiter_budget.total(), &waiter_cancel));
+    wait_for(&compile_budget, &cancel, true);
+
+    load.yield_budget_to_imports();
+    wait_for(&compile_budget, &cancel, false);
+    let reservation = waiter.join().unwrap().unwrap();
+    assert_eq!(compile_budget.in_use(), compile_budget.total());
+    drop(reservation);
+
+    load.handle(
+        Loaded::Texture {
+            scene: SceneId(1),
+            job: albedo_job(),
+            result: Ok(texture_import(&import_budget, 64, BlockFormat::Bc7Srgb, 4)),
+        },
+        &mut world,
+        record_submit(&mut submitted),
+    );
+
+    assert_eq!(load.waiting(), 0);
+    assert!(!submitted.iter().any(is_compiled_save));
+}
+
+#[test]
+fn saved_products_are_kept() {
+    let mut world = World::default();
+    let mut load =
+        start_after_miss(SceneId(1), test_map(vec![PathBuf::from("a.gltf")]), &mut world);
+    let waiting = load.waiting();
+    let products = vec![
+        (ProductKind::WorldNode, ProductKey::from_bytes([1; 32])),
+        (ProductKind::World, ProductKey::from_bytes([2; 32])),
+        (ProductKind::Map, ProductKey::from_bytes([3; 32])),
+    ];
+
+    load.handle(
+        Loaded::CompiledMapSaved { scene: SceneId(1), products: products.clone() },
+        &mut world,
+        accept_submit,
+    );
+
+    for product in &products {
+        assert!(load.kept_products().contains(product));
+    }
+    assert_eq!(load.waiting(), waiting);
 }

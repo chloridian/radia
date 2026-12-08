@@ -19,7 +19,7 @@ use crate::{
     cache::{ProductKey, ProductKind},
     cancel::CancelToken,
     import::{ImportError, Importer, LoadedCompiledMap, ModelImport, TextureImport},
-    map::{CompiledMap, CompiledWorld, CompiledWorldNode, MapFile},
+    map::{CompiledView, CompiledWorldNode, MapFile, MapLight, MapStart},
     material::TextureJob,
 };
 
@@ -46,9 +46,13 @@ pub enum Job {
     },
     SaveCompiledMap {
         file: MapFile,
-        map: CompiledMap,
-        world: CompiledWorld,
-        nodes: Vec<(ProductKey, CompiledWorldNode)>,
+        node: Box<CompiledWorldNode>,
+        bounds_min: [f32; 3],
+        bounds_max: [f32; 3],
+        light: Option<MapLight>,
+        ev100: Option<f32>,
+        start: Option<MapStart>,
+        views: Vec<CompiledView>,
     },
     EvictCache {
         budget_bytes: u64,
@@ -76,6 +80,10 @@ pub enum Loaded {
         scene: SceneId,
         key: ProductKey,
         result: Result<Option<TextureImport>, ImportError>,
+    },
+    CompiledMapSaved {
+        scene: SceneId,
+        products: Vec<(ProductKind, ProductKey)>,
     },
 }
 
@@ -301,9 +309,11 @@ fn run_job(importer: &Importer, scene: SceneId, cancel: &CancelToken, job: Job) 
             let result = importer.load_cached_texture(key, cancel);
             Loaded::CachedTexture { scene, key, result }
         }
-        Job::SaveCompiledMap { file, map, world, nodes } => {
-            importer.save_compiled_map(&file, &map, &world, &nodes);
-            return None;
+        Job::SaveCompiledMap { file, node, bounds_min, bounds_max, light, ev100, start, views } => {
+            let products = importer.save_compiled_map(
+                &file, &node, bounds_min, bounds_max, light, ev100, start, views,
+            );
+            Loaded::CompiledMapSaved { scene, products }
         }
         Job::EvictCache { budget_bytes, keep } => {
             importer.evict_cache(budget_bytes, &keep);
@@ -403,9 +413,10 @@ mod tests {
                 assert_eq!(job, expected_job);
                 assert!(result.is_ok());
             }
-            Loaded::Model { .. } | Loaded::CompiledMap { .. } | Loaded::CachedTexture { .. } => {
-                panic!("expected texture result")
-            }
+            Loaded::Model { .. }
+            | Loaded::CompiledMap { .. }
+            | Loaded::CachedTexture { .. }
+            | Loaded::CompiledMapSaved { .. } => panic!("expected texture result"),
         }
         assert_eq!(workers.close(Duration::from_secs(3)), CloseOutcome::Stopped);
         assert!(wakes.load(Ordering::Acquire) >= 1);
@@ -432,9 +443,10 @@ mod tests {
                 assert_eq!(scene, SceneId(2));
                 assert!(result.is_ok());
             }
-            Loaded::Model { .. } | Loaded::CompiledMap { .. } | Loaded::CachedTexture { .. } => {
-                panic!("expected texture result")
-            }
+            Loaded::Model { .. }
+            | Loaded::CompiledMap { .. }
+            | Loaded::CachedTexture { .. }
+            | Loaded::CompiledMapSaved { .. } => panic!("expected texture result"),
         }
         assert_eq!(workers.close(Duration::from_secs(3)), CloseOutcome::Stopped);
         assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected | TryRecvError::Empty)));
@@ -487,9 +499,8 @@ mod tests {
                 }
                 Loaded::Model { .. }
                 | Loaded::CompiledMap { .. }
-                | Loaded::CachedTexture { .. } => {
-                    panic!("expected texture result")
-                }
+                | Loaded::CachedTexture { .. }
+                | Loaded::CompiledMapSaved { .. } => panic!("expected texture result"),
             }
         }
         assert_eq!(workers.close(Duration::from_secs(3)), CloseOutcome::Stopped);

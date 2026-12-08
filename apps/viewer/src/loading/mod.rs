@@ -264,9 +264,10 @@ impl Loader {
         self.cancel_active();
         let open = self.next_open_id();
         let id = self.next_scene_id();
-        let load = SceneLoad::start(id, file.clone(), world, |scene, cancel, job| {
-            self.workers.submit(scene, cancel, job)
-        });
+        let load =
+            SceneLoad::start(id, file.clone(), self.budget.clone(), world, |scene, cancel, job| {
+                self.workers.submit(scene, cancel, job)
+            });
         self.active = ActiveScene::File(Box::new(FileScene {
             open,
             file,
@@ -346,6 +347,11 @@ impl Loader {
         }
         if received == MAX_RECEIVE_PER_PUMP {
             (self.wake)();
+        }
+        if let ActiveScene::File(scene) = &mut self.active
+            && let Some(load) = &mut scene.load
+        {
+            load.yield_budget_to_imports();
         }
     }
 
@@ -460,10 +466,13 @@ impl Loader {
                     if let Some(load) = &mut scene.load {
                         load.cancel();
                     }
-                    let load =
-                        SceneLoad::start(id, scene.file.clone(), world, |scene_id, cancel, job| {
-                            self.workers.submit(scene_id, cancel, job)
-                        });
+                    let load = SceneLoad::start(
+                        id,
+                        scene.file.clone(),
+                        self.budget.clone(),
+                        world,
+                        |scene_id, cancel, job| self.workers.submit(scene_id, cancel, job),
+                    );
                     scene.load = Some(load);
                     scene.replace = ReplaceState::Pending;
                     scene.last_progress = UploadProgress::default();

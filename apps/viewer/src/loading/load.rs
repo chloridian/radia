@@ -5,10 +5,10 @@ use std::{
 };
 
 use assets::{
-    AlphaMode, Camera, CancelToken, CompiledMap, CompiledMesh, CompiledPrimitive, CompiledView,
-    CompiledWorld, CompiledWorldNode, ImportError, Job, Loaded, LoadedCompiledMap,
-    MAP_COMPILER_VERSION, MapFile, ModelImport, NodeMaterial, NodeObject, NodeTexture, ProductKey,
-    ProductKind, Reservation, SceneId, SubmitError, TextureJob, TextureKind, WorldNodeRef,
+    AlphaMode, Camera, CancelToken, CompiledMesh, CompiledPrimitive, CompiledView,
+    CompiledWorldNode, CpuBudget, ImportError, Job, Loaded, LoadedCompiledMap, MapFile,
+    ModelImport, NodeMaterial, NodeObject, NodeTexture, ProductKey, ProductKind, Reservation,
+    SceneId, SubmitError, TextureJob, TextureKind, VertexAttributes,
 };
 use glam::{Mat4, Vec3};
 use render::{
@@ -60,6 +60,7 @@ struct CompileCollector {
     objects: Vec<NodeObject>,
     texture_keys: HashMap<TextureJob, (ProductKey, TextureKind)>,
     bounds: Option<(Vec3, Vec3)>,
+    reservations: Vec<Reservation>,
 }
 
 impl CompileCollector {
@@ -202,7 +203,7 @@ impl CompileCollector {
         }
     }
 
-    fn finish(self) -> (CompiledWorldNode, [f32; 3], [f32; 3]) {
+    fn finish(self) -> (CompiledWorldNode, [f32; 3], [f32; 3], Vec<Reservation>) {
         let mut textures = Vec::new();
         let mut texture_index_by_entry: HashMap<NodeTexture, u32> = HashMap::new();
         let mut resolve_texture = |job: Option<TextureJob>| -> Option<u32> {
@@ -241,7 +242,7 @@ impl CompileCollector {
         };
         let node =
             CompiledWorldNode { meshes: self.meshes, textures, materials, objects: self.objects };
-        (node, bounds_min, bounds_max)
+        (node, bounds_min, bounds_max, self.reservations)
     }
 }
 
@@ -254,7 +255,9 @@ pub struct SceneLoad {
     model_dropped: Vec<usize>,
     compiled_views: Vec<View>,
     from_compiled: bool,
+    budget: CpuBudget,
     collector: Option<CompileCollector>,
+    save_reservations: Vec<Reservation>,
     kept_products: HashSet<(ProductKind, ProductKey)>,
     submitted: usize,
     outstanding: usize,
@@ -272,6 +275,7 @@ impl SceneLoad {
     pub fn start(
         id: SceneId,
         file: MapFile,
+        budget: CpuBudget,
         world: &mut World,
         mut submit: impl FnMut(SceneId, &CancelToken, Job) -> Result<(), SubmitError>,
     ) -> Self {
@@ -287,7 +291,9 @@ impl SceneLoad {
             model_dropped: vec![0; model_count],
             compiled_views: Vec::new(),
             from_compiled: false,
+            budget,
             collector: None,
+            save_reservations: Vec::new(),
             kept_products: HashSet::new(),
             submitted: 0,
             outstanding: 0,
@@ -324,11 +330,20 @@ impl SceneLoad {
             Loaded::Model { scene, .. }
             | Loaded::Texture { scene, .. }
             | Loaded::CompiledMap { scene, .. }
-            | Loaded::CachedTexture { scene, .. } => *scene,
+            | Loaded::CachedTexture { scene, .. }
+            | Loaded::CompiledMapSaved { scene, .. } => *scene,
         };
         if scene != self.id {
             return;
         }
+        let loaded = match loaded {
+            Loaded::CompiledMapSaved { products, .. } => {
+                self.kept_products.extend(products);
+                self.save_reservations.clear();
+                return;
+            }
+            other => other,
+        };
         self.outstanding = self.outstanding.saturating_sub(1);
         match loaded {
             Loaded::CompiledMap { result: Ok(Some(compiled)), .. } => {
@@ -345,9 +360,7 @@ impl SceneLoad {
             Loaded::Model { path, result: Ok(import), .. } => {
                 self.loaded = self.loaded.saturating_add(1);
                 self.record_model_views(&path, &import.model.cameras);
-                if let Some(collector) = &mut self.collector {
-                    collector.add_model(&import);
-                }
+                self.collect_model(&import);
                 match self.assembly.add_model(world, ModelParts::from(&import)) {
                     Ok(model_changes) => {
                         if !model_changes.skipped.is_empty() {
@@ -434,6 +447,7 @@ impl SceneLoad {
                 let fix = self.assembly.fail_cached_texture(key);
                 self.push_if_non_empty(fix, Vec::new(), Vec::new());
             }
+            Loaded::CompiledMapSaved { .. } => {}
         }
         self.maybe_compile(&mut submit);
     }
@@ -528,6 +542,7 @@ impl SceneLoad {
         self.queue.clear();
         self.in_flight = None;
         self.collector = None;
+        self.save_reservations.clear();
     }
 
     pub fn is_done(&self, progress: UploadProgress) -> bool {
@@ -556,6 +571,13 @@ impl SceneLoad {
             || self.can_send(progress)
             || progress.pending_bytes > 0
             || self.last_sent.is_some_and(|last| progress.uploaded_through < Some(last))
+            || self.holds_compile_copy()
+    }
+
+    pub fn yield_budget_to_imports(&mut self) {
+        if self.holds_compile_copy() && self.budget.has_waiters() {
+            self.skip_compile_for_imports();
+        }
     }
 
     pub fn id(&self) -> SceneId {
@@ -631,9 +653,6 @@ impl SceneLoad {
                 fov_degrees: view.fov_degrees,
             })
             .collect();
-        for failure in compiled.map.failures {
-            self.record_error(failure);
-        }
         self.kept_products.insert((ProductKind::Map, compiled.key));
         self.kept_products.insert((ProductKind::World, compiled.map.world));
 
@@ -706,35 +725,56 @@ impl SceneLoad {
         }
     }
 
+    fn collect_model(&mut self, import: &ModelImport) {
+        if self.collector.is_none() {
+            return;
+        }
+        if self.budget.has_waiters() {
+            self.skip_compile_for_imports();
+            return;
+        }
+        let Some(collector) = &mut self.collector else {
+            return;
+        };
+        let Some(reservation) = self.budget.try_reserve(compile_bytes(import)) else {
+            self.collector = None;
+            info!(map = %self.file.name, "skipped saving the compiled map: not enough CPU budget");
+            return;
+        };
+        collector.reservations.push(reservation);
+        collector.add_model(import);
+    }
+
+    fn holds_compile_copy(&self) -> bool {
+        self.collector.as_ref().is_some_and(|collector| !collector.reservations.is_empty())
+    }
+
+    fn skip_compile_for_imports(&mut self) {
+        self.collector = None;
+        info!(map = %self.file.name, "skipped saving the compiled map: imports needed the CPU budget");
+    }
+
     fn maybe_compile(
         &mut self,
         submit: &mut impl FnMut(SceneId, &CancelToken, Job) -> Result<(), SubmitError>,
     ) {
-        if self.outstanding != 0 || self.collector.is_none() {
+        if self.outstanding != 0 {
             return;
         }
         let Some(collector) = self.collector.take() else {
             return;
         };
-        let (node, bounds_min, bounds_max) = collector.finish();
-        let node_bytes = match node.to_bytes() {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                warn!(map = %self.file.name, %error, "failed to encode compiled world node");
-                return;
-            }
-        };
-        let node_key = ProductKey::derive(&[], MAP_COMPILER_VERSION, &node_bytes);
-        let world =
-            CompiledWorld { nodes: vec![WorldNodeRef { key: node_key, bounds_min, bounds_max }] };
-        let world_bytes = match world.to_bytes() {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                warn!(map = %self.file.name, %error, "failed to encode compiled world");
-                return;
-            }
-        };
-        let world_key = ProductKey::derive(&[], MAP_COMPILER_VERSION, &world_bytes);
+        let failures = self.error_count();
+        if failures > 0 {
+            drop(collector);
+            info!(
+                map = %self.file.name,
+                failures,
+                "skipped saving the compiled map: some imports failed"
+            );
+            return;
+        }
+        let (node, bounds_min, bounds_max, reservations) = collector.finish();
         let views = self
             .views()
             .into_iter()
@@ -745,32 +785,24 @@ impl SceneLoad {
                 fov_degrees: view.fov_degrees,
             })
             .collect();
-        let failures = self
-            .failed
-            .iter()
-            .map(|message| truncate_utf8(message, MAX_COMPILED_STRING_BYTES))
-            .collect();
-        let map = CompiledMap {
-            world: world_key,
-            light: self.file.light,
-            ev100: self.file.ev100,
-            start: self.file.start,
-            views,
-            failures,
-        };
-        self.kept_products.insert((ProductKind::World, world_key));
-        self.kept_products.insert((ProductKind::WorldNode, node_key));
         for texture in &node.textures {
             self.kept_products.insert((ProductKind::Texture, texture.key));
         }
         let job = Job::SaveCompiledMap {
             file: self.file.clone(),
-            map,
-            world,
-            nodes: vec![(node_key, node)],
+            node: Box::new(node),
+            bounds_min,
+            bounds_max,
+            light: self.file.light,
+            ev100: self.file.ev100,
+            start: self.file.start,
+            views,
         };
-        if let Err(error) = submit(self.id, &self.cancel, job) {
-            warn!(map = %self.file.name, %error, "failed to submit compiled map save");
+        match submit(self.id, &self.cancel, job) {
+            Ok(()) => self.save_reservations = reservations,
+            Err(error) => {
+                warn!(map = %self.file.name, %error, "failed to submit compiled map save")
+            }
         }
     }
 
@@ -827,6 +859,21 @@ impl SceneLoad {
         let bytes = changes.upload_bytes();
         self.queue.push_back(Batch { changes, bytes, reservations, textures });
     }
+}
+
+fn compile_bytes(import: &ModelImport) -> u64 {
+    let primitives = import.model.meshes.iter().flat_map(|mesh| &mesh.primitives);
+    let collected = primitives.fold(0u64, |total, primitive| {
+        let positions = byte_len(primitive.positions.len(), size_of::<[f32; 3]>());
+        let attributes = byte_len(primitive.attributes.len(), size_of::<VertexAttributes>());
+        let indices = byte_len(primitive.indices.len(), size_of::<u32>());
+        total.saturating_add(positions).saturating_add(attributes).saturating_add(indices)
+    });
+    collected.saturating_mul(2)
+}
+
+fn byte_len(count: usize, size: usize) -> u64 {
+    u64::try_from(count.saturating_mul(size)).unwrap_or(u64::MAX)
 }
 
 fn resolve_job(textures: &[TextureJob], index: Option<usize>) -> Option<TextureJob> {

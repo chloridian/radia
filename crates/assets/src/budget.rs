@@ -1,5 +1,5 @@
 use std::{
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -14,7 +14,11 @@ pub struct CpuBudget(Arc<Shared>);
 
 impl CpuBudget {
     pub fn new(total_bytes: u64) -> Self {
-        Self(Arc::new(Shared { total: total_bytes, used: Mutex::new(0), freed: Condvar::new() }))
+        Self(Arc::new(Shared {
+            total: total_bytes,
+            state: Mutex::new(State::default()),
+            freed: Condvar::new(),
+        }))
     }
 
     pub fn total(&self) -> u64 {
@@ -22,30 +26,59 @@ impl CpuBudget {
     }
 
     pub fn in_use(&self) -> u64 {
-        *self.0.used.lock().unwrap_or_else(PoisonError::into_inner)
+        self.lock().used
+    }
+
+    pub fn has_waiters(&self) -> bool {
+        self.lock().waiters > 0
     }
 
     pub fn reserve(&self, bytes: u64, cancel: &CancelToken) -> Result<Reservation, BudgetError> {
         if bytes > self.0.total {
             return Err(BudgetError::TooLarge { requested: bytes, total: self.0.total });
         }
-        let mut used = self.0.used.lock().unwrap_or_else(PoisonError::into_inner);
-        loop {
+        let mut state = self.lock();
+        let mut waiting = false;
+        let result = loop {
             if cancel.is_canceled() {
-                return Err(BudgetError::Canceled);
+                break Err(BudgetError::Canceled);
             }
-            if let Some(next) = used.checked_add(bytes)
-                && next <= self.0.total
-            {
-                *used = next;
-                return Ok(Reservation { budget: self.clone(), bytes });
+            if self.take_if_fits(&mut state, bytes) {
+                break Ok(Reservation { budget: self.clone(), bytes });
+            }
+            if !waiting {
+                waiting = true;
+                state.waiters = state.waiters.saturating_add(1);
             }
             let (guard, _) = self
                 .0
                 .freed
-                .wait_timeout(used, CANCEL_POLL)
+                .wait_timeout(state, CANCEL_POLL)
                 .unwrap_or_else(PoisonError::into_inner);
-            used = guard;
+            state = guard;
+        };
+        if waiting {
+            state.waiters = state.waiters.saturating_sub(1);
+        }
+        result
+    }
+
+    pub fn try_reserve(&self, bytes: u64) -> Option<Reservation> {
+        let mut state = self.lock();
+        self.take_if_fits(&mut state, bytes).then(|| Reservation { budget: self.clone(), bytes })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn take_if_fits(&self, state: &mut State, bytes: u64) -> bool {
+        match state.used.checked_add(bytes) {
+            Some(next) if next <= self.0.total => {
+                state.used = next;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -53,9 +86,9 @@ impl CpuBudget {
         if bytes == 0 {
             return;
         }
-        let mut used = self.0.used.lock().unwrap_or_else(PoisonError::into_inner);
-        *used = used.saturating_sub(bytes);
-        drop(used);
+        let mut state = self.lock();
+        state.used = state.used.saturating_sub(bytes);
+        drop(state);
         self.0.freed.notify_all();
     }
 }
@@ -63,8 +96,14 @@ impl CpuBudget {
 #[derive(Debug)]
 struct Shared {
     total: u64,
-    used: Mutex<u64>,
+    state: Mutex<State>,
     freed: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    used: u64,
+    waiters: usize,
 }
 
 #[derive(Debug)]
@@ -107,6 +146,7 @@ mod tests {
     use std::{
         sync::mpsc::{self, TryRecvError},
         thread,
+        time::Instant,
     };
 
     use super::*;
@@ -127,6 +167,24 @@ mod tests {
         let err = budget.reserve(101, &cancel).expect_err("oversized job must fail");
         assert_eq!(err, BudgetError::TooLarge { requested: 101, total: 100 });
         assert_eq!(budget.in_use(), 0);
+    }
+
+    #[test]
+    fn try_reserve_fails_when_budget_is_full() {
+        let budget = CpuBudget::new(100);
+        let _first = budget.try_reserve(100).expect("full budget reservation succeeds");
+        assert!(budget.try_reserve(1).is_none());
+        assert_eq!(budget.in_use(), 100);
+    }
+
+    #[test]
+    fn try_reserve_succeeds_after_release() {
+        let budget = CpuBudget::new(100);
+        let first = budget.try_reserve(100).expect("full budget reservation succeeds");
+        drop(first);
+        let second = budget.try_reserve(100);
+        assert!(second.is_some());
+        assert_eq!(budget.in_use(), 100);
     }
 
     #[test]
@@ -207,6 +265,28 @@ mod tests {
             handle.join().expect("worker thread joins");
         }
         assert_eq!(budget.in_use(), 0);
+    }
+
+    #[test]
+    fn has_waiters_reports_a_blocked_reserve() {
+        let budget = CpuBudget::new(100);
+        let cancel = CancelToken::new();
+        let first = budget.reserve(100, &cancel).expect("full budget reservation succeeds");
+        let worker_budget = budget.clone();
+        let worker_cancel = cancel.clone();
+        let handle = thread::spawn(move || worker_budget.reserve(1, &worker_cancel).is_ok());
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !budget.has_waiters() {
+            if Instant::now() > deadline {
+                cancel.cancel();
+                panic!("the blocked reserve never registered as a waiter");
+            }
+            thread::yield_now();
+        }
+        drop(first);
+        assert!(handle.join().expect("worker thread joins"));
+        assert!(!budget.has_waiters());
     }
 
     #[test]

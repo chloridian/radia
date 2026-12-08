@@ -12,7 +12,6 @@ use crate::{
 
 pub const MAP_COMPILER_VERSION: u32 = 3;
 const MAX_COMPILED_VIEWS: usize = 64;
-const MAX_COMPILED_FAILURES: usize = 256;
 const MAX_COMPILED_NODES: usize = 4096;
 const MAX_NODE_TEXTURES: usize = 4096;
 const MAX_NODE_MATERIALS: usize = 65_536;
@@ -77,7 +76,6 @@ pub struct CompiledMap {
     pub ev100: Option<f32>,
     pub start: Option<MapStart>,
     pub views: Vec<CompiledView>,
-    pub failures: Vec<String>,
 }
 
 impl CompiledMap {
@@ -100,10 +98,6 @@ impl CompiledMap {
             writer.floats(&view.position)?;
             writer.floats(&view.forward)?;
             writer.option(view.fov_degrees, |writer, fov| writer.floats(&[fov]))?;
-        }
-        writer.count(self.failures.len(), MAX_COMPILED_FAILURES)?;
-        for failure in &self.failures {
-            writer.string(failure)?;
         }
         Ok(writer.0)
     }
@@ -138,13 +132,8 @@ impl CompiledMap {
             })?;
             views.push(CompiledView { name, position, forward, fov_degrees });
         }
-        let failure_count = reader.count(MAX_COMPILED_FAILURES)?;
-        let mut failures = Vec::new();
-        for _ in 0..failure_count {
-            failures.push(reader.string()?);
-        }
         reader.finish()?;
-        Ok(Self { world, light, ev100, start, views, failures })
+        Ok(Self { world, light, ev100, start, views })
     }
 }
 
@@ -655,7 +644,6 @@ mod tests {
                     fov_degrees: None,
                 },
             ],
-            failures: vec!["missing.gltf: not found".to_owned()],
         };
         let bytes = map.to_bytes().expect("compiled map encodes");
         assert_eq!(CompiledMap::from_bytes(&bytes), Ok(map));
