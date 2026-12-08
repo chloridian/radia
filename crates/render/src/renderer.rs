@@ -34,7 +34,7 @@ use crate::{
     memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, MemoryError, Reservation, Submissions},
     pass::PassEncoder,
     passes::{
-        culling::{HIZ_WORKGROUP_SIZE, IndirectList, hiz_mip_count, hiz_mip_size},
+        culling::{HiZBuild, IndirectList, hiz_mip_count},
         gtao::{
             DEFAULT_GTAO_BLEND_ALPHA, GTAO_DENOISE_TILE_WIDTH, GTAO_PREFILTER_TILE_SIZE,
             GTAO_WORKGROUP_SIZE, GtaoError, GtaoResources, GtaoTaaResetState, GtaoUniforms,
@@ -277,14 +277,6 @@ struct GraphKey {
     gtao_enabled: bool,
 }
 
-#[derive(Clone)]
-struct HiZBuildGroups {
-    copy: wgpu::BindGroup,
-    downsample: Vec<(wgpu::BindGroup, u32, u32)>,
-    width: u32,
-    height: u32,
-}
-
 struct ShadowMaskBindings<'a> {
     frame_uniforms: &'a wgpu::Buffer,
     shadow_uniforms: &'a wgpu::Buffer,
@@ -369,7 +361,7 @@ pub(crate) struct Renderer {
     pool: TexturePool,
     tone_map_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     copy_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
-    hiz_build_groups: HashMap<(PooledTextureId, PooledTextureId), HiZBuildGroups>,
+    hiz_builds: HashMap<(PooledTextureId, PooledTextureId), HiZBuild>,
     hiz_read_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     gtao_prefilter_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     gtao_taa_groups: HashMap<(PooledTextureId, usize), wgpu::BindGroup>,
@@ -562,7 +554,7 @@ impl Renderer {
             pool: TexturePool::default(),
             tone_map_groups: HashMap::new(),
             copy_groups: HashMap::new(),
-            hiz_build_groups: HashMap::new(),
+            hiz_builds: HashMap::new(),
             hiz_read_groups: HashMap::new(),
             gtao_prefilter_groups: HashMap::new(),
             gtao_taa_groups: HashMap::new(),
@@ -1125,7 +1117,7 @@ impl Renderer {
 
         let tone_map_group = OnceCell::new();
         let copy_group = OnceCell::new();
-        let hiz_build_group: OnceCell<HiZBuildGroups> = OnceCell::new();
+        let hiz_build: OnceCell<HiZBuild> = OnceCell::new();
         let hiz_read_group = OnceCell::new();
         let gtao_prefilter_group = OnceCell::new();
         let gtao_taa_group = OnceCell::new();
@@ -1184,7 +1176,7 @@ impl Renderer {
         let opaque_depth_load = if prepass { DepthLoad::Load } else { DepthLoad::Clear(0.0) };
         let tone_map_cell = &tone_map_group;
         let copy_cell = &copy_group;
-        let hiz_build_cell = &hiz_build_group;
+        let hiz_build_cell = &hiz_build;
         let hiz_read_cell = &hiz_read_group;
         let gtao_prefilter_cell = &gtao_prefilter_group;
         let gtao_taa_cell = &gtao_taa_group;
@@ -1241,26 +1233,8 @@ impl Renderer {
                         writes: &[hiz],
                     },
                     move |pass, _| {
-                        let Some(groups) = hiz_build_cell.get() else {
-                            return;
-                        };
-                        pass.set_pipeline(&pipelines.hiz_copy);
-                        pass.set_bind_group(0, &groups.copy, &[]);
-                        pass.dispatch_workgroups(
-                            groups.width.div_ceil(HIZ_WORKGROUP_SIZE),
-                            groups.height.div_ceil(HIZ_WORKGROUP_SIZE),
-                            1,
-                        );
-                        if !groups.downsample.is_empty() {
-                            pass.set_pipeline(&pipelines.hiz_downsample);
-                            for (group, mip_width, mip_height) in &groups.downsample {
-                                pass.set_bind_group(0, group, &[]);
-                                pass.dispatch_workgroups(
-                                    mip_width.div_ceil(HIZ_WORKGROUP_SIZE),
-                                    mip_height.div_ceil(HIZ_WORKGROUP_SIZE),
-                                    1,
-                                );
-                            }
+                        if let Some(build) = hiz_build_cell.get() {
+                            build.encode(pass, pipelines);
                         }
                     },
                 );
@@ -1544,7 +1518,7 @@ impl Renderer {
         for id in self.pool.drain_freed() {
             self.tone_map_groups.remove(&id);
             self.copy_groups.remove(&id);
-            self.hiz_build_groups.retain(|&(depth_id, hiz_id), _| depth_id != id && hiz_id != id);
+            self.hiz_builds.retain(|&(depth_id, hiz_id), _| depth_id != id && hiz_id != id);
             self.hiz_read_groups.remove(&id);
             self.gtao_prefilter_groups.remove(&id);
             self.gtao_taa_groups.retain(|&(depth_id, _), _| depth_id != id);
@@ -1704,17 +1678,19 @@ impl Renderer {
             && let Some(depth_pooled) = plan.slot(depth).and_then(|slot| views.get(slot))
             && let Some(hiz_pooled) = plan.slot(hiz).and_then(|slot| views.get(slot))
         {
-            let build_groups = cached_hiz_build_groups(
-                &mut self.hiz_build_groups,
-                &gpu.device,
-                &self.layouts,
-                depth_pooled,
-                hiz_pooled,
-                width,
-                height,
-                hiz_mips,
-            );
-            hiz_build_group.get_or_init(|| build_groups);
+            let build = self
+                .hiz_builds
+                .entry((depth_pooled.id, hiz_pooled.id))
+                .or_insert_with(|| {
+                    HiZBuild::new(
+                        &gpu.device,
+                        &self.layouts,
+                        &depth_pooled.view,
+                        &hiz_pooled.texture,
+                    )
+                })
+                .clone();
+            hiz_build.get_or_init(|| build);
             let read_group = cached_hiz_read_group(
                 &mut self.hiz_read_groups,
                 &gpu.device,
@@ -2559,75 +2535,6 @@ fn cached_shadow_taa_group(
                     },
                 ],
             })
-        })
-        .clone()
-}
-
-fn cached_hiz_build_groups(
-    groups: &mut HashMap<(PooledTextureId, PooledTextureId), HiZBuildGroups>,
-    device: &wgpu::Device,
-    layouts: &Layouts,
-    depth: &PooledView,
-    hiz: &PooledView,
-    width: u32,
-    height: u32,
-    mips: u32,
-) -> HiZBuildGroups {
-    groups
-        .entry((depth.id, hiz.id))
-        .or_insert_with(|| {
-            let mip_views: Vec<wgpu::TextureView> = (0..mips)
-                .map(|level| {
-                    hiz.texture.create_view(&wgpu::TextureViewDescriptor {
-                        label: Some("hiz mip"),
-                        format: Some(HIZ),
-                        dimension: Some(wgpu::TextureViewDimension::D2),
-                        base_mip_level: level,
-                        mip_level_count: Some(1),
-                        base_array_layer: 0,
-                        array_layer_count: Some(1),
-                        ..wgpu::TextureViewDescriptor::default()
-                    })
-                })
-                .collect();
-            let copy = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("hiz copy"),
-                layout: &layouts.hiz_copy,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&depth.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&mip_views[0]),
-                    },
-                ],
-            });
-            let mut downsample = Vec::with_capacity(mips.saturating_sub(1) as usize);
-            for level in 1..mips {
-                let (mip_width, mip_height) = hiz_mip_size(width, height, level);
-                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("hiz downsample"),
-                    layout: &layouts.hiz_downsample,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(
-                                &mip_views[level as usize],
-                            ),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(
-                                &mip_views[(level - 1) as usize],
-                            ),
-                        },
-                    ],
-                });
-                downsample.push((group, mip_width, mip_height));
-            }
-            HiZBuildGroups { copy, downsample, width, height }
         })
         .clone()
 }
