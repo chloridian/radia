@@ -176,14 +176,14 @@ fn sample_cascade_pcf(
     resolution: u32,
     to_light: vec3f,
     world_pos: vec3f,
-    geometric_normal: vec3f,
+    normal: vec3f,
     cascade: u32,
     jitter_texels: vec2f,
 ) -> f32 {
-    let n_dot_l = saturate(dot(geometric_normal, to_light));
+    let n_dot_l = saturate(dot(normal, to_light));
     let slope_factor = sqrt(saturate(1.0 - n_dot_l * n_dot_l));
     let normal_bias = texel_size * (0.25 + 1.5 * slope_factor);
-    let biased_world = world_pos + geometric_normal * normal_bias;
+    let biased_world = world_pos + normal * normal_bias;
     let clip = view_projection * vec4f(biased_world, 1.0);
     let ndc = clip.xyz / clip.w;
     let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);

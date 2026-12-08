@@ -14,6 +14,7 @@ struct ShadowMaskParams {
 @group(0) @binding(5) var shadow_sampler: sampler_comparison;
 @group(0) @binding(6) var contact_shadow_map: texture_2d<f32>;
 @group(0) @binding(7) var dst_shadow: texture_storage_2d<r32float, write>;
+@group(0) @binding(8) var depth_normals: texture_2d<f32>;
 
 fn reconstruct_world_pos(coord: vec2i, z: f32, dims: vec2f) -> vec3f {
     let uv = (vec2f(coord) + vec2f(0.5)) / dims;
@@ -24,7 +25,7 @@ fn reconstruct_world_pos(coord: vec2i, z: f32, dims: vec2f) -> vec3f {
 
 fn evaluate_cascade(
     world_pos: vec3f,
-    geometric_normal: vec3f,
+    normal: vec3f,
     to_light: vec3f,
     cascade: u32,
 ) -> f32 {
@@ -37,7 +38,7 @@ fn evaluate_cascade(
         shadows.resolution,
         to_light,
         world_pos,
-        geometric_normal,
+        normal,
         cascade,
         mask_params.jitter_texels,
     );
@@ -64,53 +65,19 @@ fn cs_shadow_mask(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
 
-    let max_coord = vec2i(i32(mask_params.width) - 1, i32(mask_params.height) - 1);
-    let coord_l = vec2i(max(coord.x - 1, 0), coord.y);
-    let coord_r = vec2i(min(coord.x + 1, max_coord.x), coord.y);
-    let coord_u = vec2i(coord.x, max(coord.y - 1, 0));
-    let coord_d = vec2i(coord.x, min(coord.y + 1, max_coord.y));
-
-    let z_l = textureLoad(depth_tex, coord_l, 0);
-    let z_r = textureLoad(depth_tex, coord_r, 0);
-    let z_u = textureLoad(depth_tex, coord_u, 0);
-    let z_d = textureLoad(depth_tex, coord_d, 0);
-
-    let has_l = coord.x > 0 && z_l > 0.0;
-    let has_r = coord.x < max_coord.x && z_r > 0.0;
-    let use_l = has_l && (!has_r || abs(z_l - z) < abs(z_r - z));
-    var dx = vec3f(0.0);
-    if use_l {
-        dx = world_pos - reconstruct_world_pos(coord_l, z_l, dims);
-    } else if has_r {
-        dx = reconstruct_world_pos(coord_r, z_r, dims) - world_pos;
-    }
-
-    let has_u = coord.y > 0 && z_u > 0.0;
-    let has_d = coord.y < max_coord.y && z_d > 0.0;
-    let use_u = has_u && (!has_d || abs(z_u - z) < abs(z_d - z));
-    var dy = vec3f(0.0);
-    if use_u {
-        dy = world_pos - reconstruct_world_pos(coord_u, z_u, dims);
-    } else if has_d {
-        dy = reconstruct_world_pos(coord_d, z_d, dims) - world_pos;
-    }
-
     let to_light = safe_normalize(frame.to_light, vec3f(0.0, 1.0, 0.0));
-    var geometric_normal = safe_normalize(cross(dy, dx), to_light);
-    if dot(geometric_normal, mask_params.camera_position - world_pos) < 0.0 {
-        geometric_normal = -geometric_normal;
-    }
+    let normal = safe_normalize(textureLoad(depth_normals, coord, 0).rgb * 2.0 - 1.0, to_light);
 
     let cascade = select_cascade(shadows.cascade_splits, view_depth);
     let blend = cascade_blend_weight(shadows.cascade_splits, shadows.blend_fraction, view_depth, cascade);
-    var shadow = evaluate_cascade(world_pos, geometric_normal, to_light, cascade);
+    var shadow = evaluate_cascade(world_pos, normal, to_light, cascade);
     if blend > 0.0 && cascade < 3u {
-        let next_shadow = evaluate_cascade(world_pos, geometric_normal, to_light, cascade + 1u);
+        let next_shadow = evaluate_cascade(world_pos, normal, to_light, cascade + 1u);
         shadow = mix(shadow, next_shadow, blend);
     }
 
     if shadows.contact_enabled != 0u {
-        let n_dot_l = saturate(dot(geometric_normal, to_light));
+        let n_dot_l = saturate(dot(normal, to_light));
         let dist_weight = 1.0 - smoothstep(8.0, 18.0, view_depth);
         let ndotl_weight = smoothstep(0.0, 0.18, n_dot_l);
         let contact_weight = dist_weight * ndotl_weight;
