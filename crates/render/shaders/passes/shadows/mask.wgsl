@@ -78,11 +78,9 @@ fn cs_shadow_mask(@builtin(global_invocation_id) gid: vec3u) {
 
     if shadows.contact_enabled != 0u {
         let n_dot_l = saturate(dot(normal, to_light));
-        let dist_weight = 1.0 - smoothstep(8.0, 18.0, view_depth);
         let ndotl_weight = smoothstep(0.0, 0.18, n_dot_l);
-        let contact_weight = dist_weight * ndotl_weight;
         let raw_contact = textureLoad(contact_shadow_map, coord, 0).r;
-        let contact = mix(1.0, raw_contact, contact_weight);
+        let contact = mix(1.0, raw_contact, ndotl_weight);
         shadow = min(shadow, contact);
     }
 
