@@ -114,6 +114,70 @@ fn hiz_mip_count_and_dimensions_match_expected() {
     assert_eq!(hiz_mip_size(1600, 900, 2), (400, 225));
 }
 
+fn downsample_coverage(size: u32, mips: u32) -> Vec<Vec<(u32, u32)>> {
+    let mut levels = vec![(0..size).map(|pixel| (pixel, pixel + 1)).collect::<Vec<_>>()];
+    for _ in 1..mips {
+        let source = levels.last().expect("mip 0 coverage exists");
+        let source_size = source.len() as u32;
+        let target_size = (source_size / 2).max(1);
+        let level = (0..target_size)
+            .map(|texel| {
+                let folds_odd_tail =
+                    source_size > 1 && source_size % 2 == 1 && texel == target_size - 1;
+                let last = (2 * texel + 1 + u32::from(folds_odd_tail)).min(source_size - 1);
+                (source[(2 * texel) as usize].0, source[last as usize].1)
+            })
+            .collect();
+        levels.push(level);
+    }
+    levels
+}
+
+#[test]
+fn hiz_texel_mapping_covers_object_pixels() {
+    for (width, height) in [(1920, 1080), (1366, 767), (7, 5)] {
+        let mips = hiz_mip_count(width, height);
+        let columns = downsample_coverage(width, mips);
+        let rows = downsample_coverage(height, mips);
+        for mip in 0..mips {
+            let (mip_width, mip_height) = hiz_mip_size(width, height, mip);
+            assert_eq!(columns[mip as usize].len() as u32, mip_width, "{width}x{height} mip {mip}");
+            assert_eq!(rows[mip as usize].len() as u32, mip_height, "{width}x{height} mip {mip}");
+        }
+        let covers = |min_pixel: [u32; 2], max_pixel: [u32; 2]| {
+            let texels = hiz_texels(width, height, min_pixel, max_pixel);
+            let mip = texels.mip as usize;
+            let column_start = columns[mip][texels.min[0] as usize].0;
+            let column_end = columns[mip][texels.max[0] as usize].1;
+            let row_start = rows[mip][texels.min[1] as usize].0;
+            let row_end = rows[mip][texels.max[1] as usize].1;
+            assert!(
+                texels.max[0] - texels.min[0] <= 1 && texels.max[1] - texels.min[1] <= 1,
+                "{width}x{height} {min_pixel:?}..={max_pixel:?} needs more than 2x2 texels: {texels:?}"
+            );
+            assert!(
+                column_start <= min_pixel[0]
+                    && max_pixel[0] < column_end
+                    && row_start <= min_pixel[1]
+                    && max_pixel[1] < row_end,
+                "{width}x{height} {min_pixel:?}..={max_pixel:?} not covered by {texels:?}"
+            );
+        };
+        for start in 0..width {
+            for end in start..width {
+                let row = start % height;
+                covers([start, row], [end, (row + (end - start) / 2).min(height - 1)]);
+            }
+        }
+        for start in 0..height {
+            for end in start..height {
+                let column = start % width;
+                covers([column, start], [(column + (end - start) / 2).min(width - 1), end]);
+            }
+        }
+    }
+}
+
 #[test]
 fn indirect_buffer_sizing_enforces_max_objects_cap() {
     assert_eq!(indirect_buffer_bytes(0), Some(0));
@@ -501,6 +565,14 @@ fn hiz_cull_never_culls_unoccluded_sphere() {
                 for sphere in &spheres {
                     let (hole_x, hole_y) = sphere.hole;
                     depth[(hole_y * width + hole_x) as usize] = 0.0;
+                }
+                if phase == 0 && hole_offset == HOLE_OFFSETS[0] {
+                    let solid = vec![occluder_depth; (width * height) as usize];
+                    let culled = harness.visible_after_phase2(&solid, &camera, &spheres);
+                    assert!(
+                        culled.iter().all(|visible| !visible),
+                        "a solid occluder left {pixel_radius} px spheres visible"
+                    );
                 }
                 let visible = harness.visible_after_phase2(&depth, &camera, &spheres);
                 tested += spheres.len();

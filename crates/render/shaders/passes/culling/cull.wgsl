@@ -68,6 +68,10 @@ fn project_axis_ndc(coord: f32, depth: f32, radius: f32, proj: f32) -> vec2f {
     return vec2f(min_ndc, max_ndc);
 }
 
+fn hiz_texel(pixel: vec2u, mip: u32) -> vec2u {
+    return min(pixel >> vec2u(mip), textureDimensions(hiz, mip) - 1u);
+}
+
 fn hiz_visible(center: vec3f, radius: f32) -> bool {
     if (params.flags & CULL_HIZ_ENABLED) == 0u || params.hiz_mips == 0u {
         return true;
@@ -84,27 +88,22 @@ fn hiz_visible(center: vec3f, radius: f32) -> bool {
     let max_u = saturate(ndc_x.y * 0.5 + 0.5);
     let min_v = saturate(-ndc_y.y * 0.5 + 0.5);
     let max_v = saturate(-ndc_y.x * 0.5 + 0.5);
-    let width_px = (max_u - min_u) * f32(params.hiz_width);
-    let height_px = (max_v - min_v) * f32(params.hiz_height);
-    let max_extent = max(width_px, height_px);
-    var mip = 0u;
-    if max_extent > 1.0 {
-        mip = min(u32(ceil(log2(max_extent))), params.hiz_mips - 1u);
-    }
-    var mip_size = vec2i(textureDimensions(hiz, i32(mip)));
-    var min_texel = clamp(vec2i(floor(vec2f(min_u, min_v) * vec2f(mip_size))), vec2i(0), mip_size - vec2i(1));
-    var max_texel = clamp(vec2i(floor(vec2f(max_u, max_v) * vec2f(mip_size))), vec2i(0), mip_size - vec2i(1));
-    if (max_texel.x - min_texel.x > 1 || max_texel.y - min_texel.y > 1) && mip + 1u < params.hiz_mips {
+    let hiz_size = vec2u(params.hiz_width, params.hiz_height);
+    let min_pixel = min(vec2u(vec2f(min_u, min_v) * vec2f(hiz_size)), hiz_size - 1u);
+    let max_pixel = min(vec2u(vec2f(max_u, max_v) * vec2f(hiz_size)), hiz_size - 1u);
+    let extent = max_pixel - min_pixel;
+    var mip = min(firstLeadingBit(max(max(extent.x, extent.y), 1u)), params.hiz_mips - 1u);
+    var min_texel = hiz_texel(min_pixel, mip);
+    var max_texel = hiz_texel(max_pixel, mip);
+    if any(max_texel - min_texel > vec2u(1u)) && mip + 1u < params.hiz_mips {
         mip = mip + 1u;
-        mip_size = vec2i(textureDimensions(hiz, i32(mip)));
-        min_texel = clamp(vec2i(floor(vec2f(min_u, min_v) * vec2f(mip_size))), vec2i(0), mip_size - vec2i(1));
-        max_texel = clamp(vec2i(floor(vec2f(max_u, max_v) * vec2f(mip_size))), vec2i(0), mip_size - vec2i(1));
+        min_texel = hiz_texel(min_pixel, mip);
+        max_texel = hiz_texel(max_pixel, mip);
     }
-    let mip_level = i32(mip);
-    let d00 = textureLoad(hiz, vec2i(min_texel.x, min_texel.y), mip_level).r;
-    let d10 = textureLoad(hiz, vec2i(max_texel.x, min_texel.y), mip_level).r;
-    let d01 = textureLoad(hiz, vec2i(min_texel.x, max_texel.y), mip_level).r;
-    let d11 = textureLoad(hiz, vec2i(max_texel.x, max_texel.y), mip_level).r;
+    let d00 = textureLoad(hiz, min_texel, mip).r;
+    let d10 = textureLoad(hiz, vec2u(max_texel.x, min_texel.y), mip).r;
+    let d01 = textureLoad(hiz, vec2u(min_texel.x, max_texel.y), mip).r;
+    let d11 = textureLoad(hiz, max_texel, mip).r;
     let hiz_min = min(min(d00, d10), min(d01, d11));
     return sphere_max_z >= hiz_min;
 }

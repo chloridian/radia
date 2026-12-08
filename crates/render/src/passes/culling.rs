@@ -286,6 +286,33 @@ pub(crate) fn hiz_mip_size(width: u32, height: u32, mip: u32) -> (u32, u32) {
     ((width >> shift).max(1), (height >> shift).max(1))
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HiZTexels {
+    mip: u32,
+    min: [u32; 2],
+    max: [u32; 2],
+}
+
+#[cfg(test)]
+#[must_use]
+fn hiz_texels(width: u32, height: u32, min_pixel: [u32; 2], max_pixel: [u32; 2]) -> HiZTexels {
+    let mips = hiz_mip_count(width, height);
+    let extent =
+        max_pixel[0].saturating_sub(min_pixel[0]).max(max_pixel[1].saturating_sub(min_pixel[1]));
+    let texels_at = |mip| {
+        let (mip_width, mip_height) = hiz_mip_size(width, height, mip);
+        let texel = |pixel: [u32; 2]| {
+            [(pixel[0] >> mip).min(mip_width - 1), (pixel[1] >> mip).min(mip_height - 1)]
+        };
+        HiZTexels { mip, min: texel(min_pixel), max: texel(max_pixel) }
+    };
+    let texels = texels_at(extent.max(1).ilog2().min(mips - 1));
+    let spans_more_than_two =
+        texels.max[0] - texels.min[0] > 1 || texels.max[1] - texels.min[1] > 1;
+    if spans_more_than_two && texels.mip + 1 < mips { texels_at(texels.mip + 1) } else { texels }
+}
+
 #[must_use]
 pub(crate) fn indirect_buffer_bytes(object_capacity: usize) -> Option<u64> {
     if object_capacity > MAX_OBJECTS {
