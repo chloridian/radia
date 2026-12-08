@@ -20,16 +20,16 @@ struct WavefrontExtents {
 }
 
 const WAVE_SIZE: u32 = 64u;
-const SAMPLE_COUNT: u32 = 24u;
-const HARD_SHADOW_SAMPLES: u32 = 2u;
+const SAMPLE_COUNT: u32 = 60u;
+const HARD_SHADOW_SAMPLES: u32 = 4u;
 const FADE_OUT_SAMPLES: u32 = 8u;
-const READ_COUNT: u32 = 2u;
+const READ_COUNT: u32 = SAMPLE_COUNT / WAVE_SIZE + 2u;
 
 @group(0) @binding(0) var<uniform> params: ContactShadowParams;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
 @group(0) @binding(2) var dst_mask: texture_storage_2d<r32float, write>;
 
-var<workgroup> depth_data: array<f32, 128>;
+var<workgroup> depth_data: array<f32, READ_COUNT * WAVE_SIZE>;
 
 fn load_depth_border(coord: vec2i) -> f32 {
     if coord.x < 0 || coord.y < 0 || coord.x >= i32(params.width) || coord.y >= i32(params.height) {
@@ -89,10 +89,10 @@ fn cs_contact_shadows(
     let pixel_distance = ext.pixel_distance;
     let x_axis_major = ext.x_axis_major;
 
-    var sampling_depth: array<f32, 2>;
-    var shadowing_depth: array<f32, 2>;
-    var depth_thickness_scale: array<f32, 2>;
-    var sample_distance: array<f32, 2>;
+    var sampling_depth: array<f32, READ_COUNT>;
+    var shadowing_depth: array<f32, READ_COUNT>;
+    var depth_thickness_scale: array<f32, READ_COUNT>;
+    var sample_distance: array<f32, READ_COUNT>;
 
     let direction = -params.light_coordinate.w;
     let z_sign = select(1.0, -1.0, params.near_depth_value > params.far_depth_value);
