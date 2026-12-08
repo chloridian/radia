@@ -1886,6 +1886,8 @@ impl Renderer {
                     self.shader_error = None;
                     self.atmosphere.invalidate();
                     self.ibl.invalidate_all();
+                    self.shadow_cache.invalidate();
+                    self.shadow_taa_history.invalidate();
                     self.gtao_taa_history.invalidate();
                     info!("shaders reloaded");
                 }
