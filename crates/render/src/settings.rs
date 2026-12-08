@@ -15,15 +15,15 @@ pub const SKY_ROTATION_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
 const SATURATION_EXPOSURE_SCALE: f32 = 1.2;
 
 pub const RENDER_CVARS: &[CVar<RenderSettings>] = &[
-    CVar::new("r.tone_mapper", "Tone mapping curve.", |s| &mut s.tone_mapper),
+    CVar::new("r.post_process.tone_mapper", "Tone mapping curve.", |s| &mut s.tone_mapper),
     CVar::new("r.viewmode", "What the frame shows: the lit image or one debug view.", |s| {
         &mut s.debug_view
     }),
     CVar::new("r.shadow.enabled", "Sun shadows.", |s| &mut s.shadows),
-    CVar::new("r.shadow.contact", "Screen-space contact shadows.", |s| &mut s.contact_shadows),
-    CVar::new("r.ambient_occlusion", "Ground-truth ambient occlusion.", |s| {
-        &mut s.ambient_occlusion
+    CVar::new("r.shadow.contact.enabled", "Screen-space contact shadows.", |s| {
+        &mut s.contact_shadows
     }),
+    CVar::new("r.ao.enabled", "Ground-truth ambient occlusion.", |s| &mut s.ambient_occlusion),
     CVar::new("r.render_size", "Render resolution: window, or a fixed WIDTHxHEIGHT.", |s| {
         &mut s.render_size
     }),
@@ -79,11 +79,11 @@ impl Choice for ToneMapper {
 pub enum DebugView {
     Lit,
     BaseColor,
-    Normal,
+    WorldNormal,
     Roughness,
     Metallic,
     Depth,
-    Brightness,
+    Luminance,
     Wireframe,
     ShadowCascades,
     ContactShadows,
@@ -95,11 +95,11 @@ impl DebugView {
         match self {
             Self::Lit => 0,
             Self::BaseColor => 1,
-            Self::Normal => 2,
+            Self::WorldNormal => 2,
             Self::Roughness => 3,
             Self::Metallic => 4,
             Self::Depth => 5,
-            Self::Brightness => 6,
+            Self::Luminance => 6,
             Self::Wireframe => 7,
             Self::ShadowCascades => 8,
             Self::ContactShadows => 9,
@@ -112,15 +112,15 @@ impl Choice for DebugView {
     const CHOICES: &'static [(&'static str, Self)] = &[
         ("lit", Self::Lit),
         ("base_color", Self::BaseColor),
-        ("normal", Self::Normal),
+        ("world_normal", Self::WorldNormal),
         ("roughness", Self::Roughness),
         ("metallic", Self::Metallic),
         ("depth", Self::Depth),
-        ("brightness", Self::Brightness),
+        ("luminance", Self::Luminance),
         ("wireframe", Self::Wireframe),
         ("shadow_cascades", Self::ShadowCascades),
         ("contact_shadows", Self::ContactShadows),
-        ("ambient_occlusion", Self::AmbientOcclusion),
+        ("ao", Self::AmbientOcclusion),
     ];
 }
 

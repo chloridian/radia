@@ -252,7 +252,7 @@ fn fs_lit(in: VertexOut) -> @location(0) vec4f {
 }
 
 @fragment
-fn fs_brightness(in: VertexOut) -> @location(0) f32 {
+fn fs_luminance(in: VertexOut) -> @location(0) f32 {
     let geometric = safe_normalize(in.normal, vec3f(0.0, 1.0, 0.0));
     let surface = surface_at(in, geometric);
     let to_view = safe_normalize(frame.camera_position - in.world, surface.normal);

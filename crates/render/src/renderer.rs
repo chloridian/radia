@@ -1124,7 +1124,7 @@ impl Renderer {
         };
         let hiz_mips = hiz_mip_count(width, height);
         let scene_format =
-            if debug_view == DebugView::Brightness { BRIGHTNESS } else { SCENE_COLOR };
+            if debug_view == DebugView::Luminance { BRIGHTNESS } else { SCENE_COLOR };
         let scene_color = graph.texture("scene color", desc(scene_format, width, height));
         let depth = graph.texture("depth", desc(DEPTH, width, height));
         let depth_normals =
@@ -1153,7 +1153,7 @@ impl Renderer {
         let sky_pass_group = self.atmosphere.sky_pass_group();
         let gtao_targets = gtao_active.then(|| self.gtao.targets()).flatten();
         let scene_pipelines = match (debug_view, &pipelines.wireframe) {
-            (DebugView::Brightness, _) => pipelines.brightness.as_draw(),
+            (DebugView::Luminance, _) => pipelines.luminance.as_draw(),
             (DebugView::Wireframe, Some(wireframe)) => DrawPipelines::uniform(wireframe),
             _ => pipelines.lit.as_draw(),
         };

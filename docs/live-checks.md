@@ -27,7 +27,7 @@ After `set_camera`, `set_cvars` or `reset_cvars`, pass the returned frame ID to 
 
 ## Look inside a frame
 
-- `capture` with `debug_view` renders one frame in another view without changing settings: `lit`, `base_color`, `normal`, `roughness`, `metallic`, `depth`, `brightness` or `wireframe`.
+- `capture` with `debug_view` renders one frame in another view without changing settings: `lit`, `base_color`, `world_normal`, `roughness`, `metallic`, `depth`, `luminance` or `wireframe`.
 - `capture` with `{"texture": "<name>"}` saves an intermediate graph texture. `list_resources` lists the texture names, passes, pipelines and GPU memory.
 - `channel` shows one of `r`, `g`, `b` or `a`. `range` maps a `[min, max]` value range to the PNG's 0 to 1, which makes HDR values and depth readable.
 - `read_pixels` reads raw values at up to 256 `[x, y]` coordinates, with the origin at the top left. Use it to check a value exactly, or to find NaN and infinity, which come back as `"NaN"`, `"Infinity"` and `"-Infinity"`.

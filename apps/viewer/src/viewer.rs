@@ -1601,7 +1601,7 @@ fn move_camera(
     }
     if let Some(fov_degrees) = fov_degrees {
         cvars
-            .set(Layer::Session, [("camera.fov_degrees", Value::Float(f64::from(fov_degrees)))])
+            .set(Layer::Session, [("camera.fov", Value::Float(f64::from(fov_degrees)))])
             .map_err(|error| error.to_string())?;
     }
     navigation.look(position, forward);
@@ -1611,7 +1611,7 @@ fn move_camera(
 fn initial_view(views: &[View], cvars: &mut Registry<Settings>) -> Navigation {
     let view = views.first().cloned().unwrap_or_else(views::fallback_view);
     if let Some(fov_degrees) = view.fov_degrees {
-        let fov = [("camera.fov_degrees", Value::Float(f64::from(fov_degrees)))];
+        let fov = [("camera.fov", Value::Float(f64::from(fov_degrees)))];
         if let Err(error) = cvars.set(Layer::Session, fov) {
             warn!(view = %view.name, %error, "the view's field of view wasn't applied");
         }

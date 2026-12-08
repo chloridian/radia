@@ -86,11 +86,11 @@ pub fn debug_view(view: mcp::DebugView) -> DebugView {
     match view {
         mcp::DebugView::Lit => DebugView::Lit,
         mcp::DebugView::BaseColor => DebugView::BaseColor,
-        mcp::DebugView::Normal => DebugView::Normal,
+        mcp::DebugView::WorldNormal => DebugView::WorldNormal,
         mcp::DebugView::Roughness => DebugView::Roughness,
         mcp::DebugView::Metallic => DebugView::Metallic,
         mcp::DebugView::Depth => DebugView::Depth,
-        mcp::DebugView::Brightness => DebugView::Brightness,
+        mcp::DebugView::Luminance => DebugView::Luminance,
         mcp::DebugView::Wireframe => DebugView::Wireframe,
         mcp::DebugView::ShadowCascades => DebugView::ShadowCascades,
         mcp::DebugView::ContactShadows => DebugView::ContactShadows,
@@ -337,8 +337,8 @@ mod tests {
     fn mcp_values_set_render_cvars() {
         let mut registry = settings::registry().expect("building the registry failed");
         let values = [
-            ("r.ambient_occlusion", CVarValue::Bool(false)),
-            ("r.viewmode", CVarValue::Text("ambient_occlusion".to_owned())),
+            ("r.ao.enabled", CVarValue::Bool(false)),
+            ("r.viewmode", CVarValue::Text("ao".to_owned())),
         ];
         let applied = registry
             .set(Layer::Session, values.iter().map(|(name, value)| (name, cvar_value(value))));

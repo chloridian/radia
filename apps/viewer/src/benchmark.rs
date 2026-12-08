@@ -503,7 +503,7 @@ mod tests {
             .set(
                 Layer::User,
                 [
-                    ("camera.fov_degrees", Value::Float(75.0)),
+                    ("camera.fov", Value::Float(75.0)),
                     ("t.max_fps", Value::Int(120)),
                     ("ui.profiler_window", Value::Bool(true)),
                 ],
@@ -829,7 +829,7 @@ mod tests {
         let views = default::views();
         let mut navigation = moving_navigation();
         let mut cvars = custom_cvars();
-        cvars.set(Layer::Session, [("camera.fov_degrees", Value::Float(90.0))]).unwrap();
+        cvars.set(Layer::Session, [("camera.fov", Value::Float(90.0))]).unwrap();
         let session = cvars.layer(Layer::Session);
         let fov_y = cvars.settings().fov_y();
         let ctx = context();

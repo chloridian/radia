@@ -25,11 +25,11 @@ const TONE_MAPPERS: [(ToneMapper, &str); 2] =
 const DEBUG_VIEWS: [(DebugView, &str); 11] = [
     (DebugView::Lit, "Lit"),
     (DebugView::BaseColor, "Base color"),
-    (DebugView::Normal, "Normal"),
+    (DebugView::WorldNormal, "World normal"),
     (DebugView::Roughness, "Roughness"),
     (DebugView::Metallic, "Metallic"),
     (DebugView::Depth, "Depth"),
-    (DebugView::Brightness, "Brightness"),
+    (DebugView::Luminance, "Luminance"),
     (DebugView::Wireframe, "Wireframe"),
     (DebugView::ShadowCascades, "Shadow cascades"),
     (DebugView::ContactShadows, "Contact shadows"),

@@ -135,14 +135,15 @@ pub enum CVarValue {
 pub enum DebugView {
     Lit,
     BaseColor,
-    Normal,
+    WorldNormal,
     Roughness,
     Metallic,
     Depth,
-    Brightness,
+    Luminance,
     Wireframe,
     ShadowCascades,
     ContactShadows,
+    #[serde(rename = "ao")]
     AmbientOcclusion,
 }
 
@@ -743,7 +744,7 @@ mod tests {
     fn ambient_occlusion_debug_view_round_trips_json() {
         let view_json = serde_json::to_string(&DebugView::AmbientOcclusion)
             .expect("serialize ambient occlusion debug view failed");
-        assert_eq!(view_json, r#""ambient_occlusion""#);
+        assert_eq!(view_json, r#""ao""#);
         let parsed_view: DebugView =
             serde_json::from_str(&view_json).expect("deserialize debug view failed");
         assert_eq!(parsed_view, DebugView::AmbientOcclusion);

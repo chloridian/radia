@@ -109,7 +109,7 @@ fn fs_tone_map(in: FullscreenOut) -> @location(0) vec4f {
         case VIEW_BASE_COLOR: {
             encoded = srgb_encode(saturate(texel.rgb));
         }
-        case VIEW_BRIGHTNESS: {
+        case VIEW_LUMINANCE: {
             encoded = srgb_encode(false_color(texel.r));
         }
         default: {

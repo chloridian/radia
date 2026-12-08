@@ -7,7 +7,7 @@ pub const FOV_DEGREES: RangeInclusive<f64> = 30.0..=100.0;
 pub const MAX_FPS: RangeInclusive<i64> = 30..=1000;
 
 const VIEWER_CVARS: &[CVar<Settings>] = &[
-    CVar::float("camera.fov_degrees", "Vertical field of view in degrees.", FOV_DEGREES, |s| {
+    CVar::float("camera.fov", "Vertical field of view in degrees.", FOV_DEGREES, |s| {
         &mut s.fov_degrees
     }),
     CVar::int("t.max_fps", "Frame rate limit; 0 means off.", MAX_FPS, |s| &mut s.frame_limit),
