@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::{net::SocketAddr, ops::RangeInclusive};
 
 use egui::{
     Button, Checkbox, CollapsingHeader, ComboBox, DragValue, Grid, Label, RichText, ScrollArea,
@@ -6,17 +6,15 @@ use egui::{
 };
 use glam::Vec3;
 use profiler::Profiler;
-use render::{DebugView, RenderSize, SurfaceSize, ToneMapper};
+use render::{DebugView, Lighting, RENDER_SIDE, RenderSize, SurfaceSize, ToneMapper};
 use world::World;
 
 use super::maps::{self, MapPickerState, PanelAction};
 use crate::{
     environment::EnvironmentUiStatus,
+    lighting::{EV100, ILLUMINANCE, SKY_INTENSITY, SKY_ROTATION_DEGREES},
     loading::MapStatus,
-    settings::{
-        EV100, FOV_DEGREES, FRAME_LIMIT, ILLUMINANCE, RENDER_SIDE, SKY_INTENSITY,
-        SKY_ROTATION_DEGREES, Settings,
-    },
+    settings::{FOV_DEGREES, MAX_FPS, Settings},
     views::View,
 };
 
@@ -56,6 +54,7 @@ impl SunAngles {
 
 pub struct Panels<'a> {
     pub settings: &'a Settings,
+    pub lighting: &'a Lighting,
     pub speed: f32,
     pub position: Vec3,
     pub draw_error: Option<&'a str>,
@@ -72,6 +71,7 @@ pub struct Panels<'a> {
 
 pub struct PanelOutput {
     pub settings: Settings,
+    pub lighting: Lighting,
     pub actions: Vec<PanelAction>,
 }
 
@@ -81,6 +81,7 @@ pub fn show_panels(
     picker: &mut MapPickerState,
 ) -> PanelOutput {
     let mut edited = *panels.settings;
+    let mut lighting = *panels.lighting;
     let mut actions = Vec::new();
     egui::Panel::left("tools").default_size(280.0).show(ui, |ui| {
         ScrollArea::vertical().show(ui, |ui| {
@@ -98,6 +99,7 @@ pub fn show_panels(
                 settings_editor(
                     ui,
                     &mut edited,
+                    &mut lighting,
                     panels.environment,
                     panels.benchmark_running,
                     &mut actions,
@@ -106,7 +108,7 @@ pub fn show_panels(
             CollapsingHeader::new("Objects").show(ui, |ui| objects(ui, panels.world));
         });
     });
-    PanelOutput { settings: edited, actions }
+    PanelOutput { settings: edited, lighting, actions }
 }
 
 fn status(ui: &mut egui::Ui, panels: &Panels<'_>) {
@@ -139,6 +141,7 @@ fn profiler(ui: &mut egui::Ui, panels: &Panels<'_>, open: &mut bool) {
 fn settings_editor(
     ui: &mut egui::Ui,
     edited: &mut Settings,
+    lighting: &mut Lighting,
     environment: EnvironmentUiStatus<'_>,
     benchmark_running: bool,
     actions: &mut Vec<PanelAction>,
@@ -146,11 +149,11 @@ fn settings_editor(
     let render = &mut edited.render;
     Grid::new("settings").num_columns(2).show(ui, |ui| {
         ui.label("EV100");
-        ui.add(Slider::new(&mut render.ev100, EV100).step_by(0.1));
+        ui.add(Slider::new(&mut lighting.ev100, EV100).step_by(0.1));
         ui.end_row();
 
         ui.label("Field of view");
-        ui.add(Slider::new(&mut edited.fov_degrees, FOV_DEGREES).suffix("°"));
+        ui.add(Slider::new(&mut edited.fov_degrees, f32_range(&FOV_DEGREES)).suffix("°"));
         ui.end_row();
 
         ui.label("Tone mapper");
@@ -191,13 +194,15 @@ fn settings_editor(
     Grid::new("sun").num_columns(2).show(ui, |ui| {
         ui.label("Illuminance");
         ui.add(
-            Slider::new(&mut render.light.illuminance, ILLUMINANCE).suffix(" lx").logarithmic(true),
+            Slider::new(&mut lighting.light.illuminance, ILLUMINANCE)
+                .suffix(" lx")
+                .logarithmic(true),
         );
         ui.end_row();
         ui.label("Color");
-        color(ui, &mut render.light.color);
+        color(ui, &mut lighting.light.color);
         ui.end_row();
-        direction(ui, &mut render.light.to_light);
+        direction(ui, &mut lighting.light.to_light);
     });
     ui.separator();
     ui.label("Environment");
@@ -219,11 +224,12 @@ fn settings_editor(
             });
             Grid::new("environment").num_columns(2).show(ui, |ui| {
                 ui.label("Sky intensity");
-                ui.add(Slider::new(&mut render.sky_intensity, SKY_INTENSITY).logarithmic(true));
+                ui.add(Slider::new(&mut lighting.sky_intensity, SKY_INTENSITY).logarithmic(true));
                 ui.end_row();
                 ui.label("Sky rotation");
                 ui.add(
-                    Slider::new(&mut render.sky_rotation_degrees, SKY_ROTATION_DEGREES).suffix("°"),
+                    Slider::new(&mut lighting.sky_rotation_degrees, SKY_ROTATION_DEGREES)
+                        .suffix("°"),
                 );
                 ui.end_row();
             });
@@ -244,8 +250,7 @@ fn settings_editor(
     }
     ui.separator();
     if ui.button("Restore defaults").clicked() {
-        let (panels, profiler_window) = (edited.panels, edited.profiler_window);
-        *edited = Settings { panels, profiler_window, ..Settings::default() };
+        actions.push(PanelAction::RestoreDefaults);
     }
 }
 
@@ -258,6 +263,16 @@ fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, value: &mut T, optio
     });
 }
 
+fn f32_range(range: &RangeInclusive<f64>) -> RangeInclusive<f32> {
+    (*range.start() as f32)..=(*range.end() as f32)
+}
+
+fn u32_range(range: &RangeInclusive<i64>) -> RangeInclusive<u32> {
+    let start = u32::try_from(*range.start()).unwrap_or(0);
+    let end = u32::try_from(*range.end()).unwrap_or(u32::MAX);
+    start..=end
+}
+
 fn frame_limit(ui: &mut egui::Ui, limit: &mut Option<u32>) {
     ui.horizontal(|ui| {
         let mut on = limit.is_some();
@@ -265,7 +280,7 @@ fn frame_limit(ui: &mut egui::Ui, limit: &mut Option<u32>) {
             *limit = on.then_some(DEFAULT_FRAME_LIMIT);
         }
         if let Some(fps) = limit {
-            ui.add(Slider::new(fps, FRAME_LIMIT).suffix(" fps").logarithmic(true));
+            ui.add(Slider::new(fps, u32_range(&MAX_FPS)).suffix(" fps").logarithmic(true));
         }
     });
 }

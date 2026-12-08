@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize, Serializer};
@@ -72,13 +72,15 @@ pub enum Read {
     Resources,
     Logs(LogQuery),
     Profile(ProfileQuery),
+    CVars,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     Camera(CameraChange),
-    Settings(SettingsChange),
-    ResetSettings,
+    SetCVars(BTreeMap<String, CVarValue>),
+    ResetCVars { user: bool },
+    Lighting(LightingChange),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,25 +121,13 @@ pub enum LogLevel {
     Error,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RenderSize {
-    Window,
-    Fixed { width: u32, height: u32 },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum FrameLimit {
-    Off,
-    Fps(u32),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ToneMapper {
-    Agx,
-    PbrNeutral,
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum CVarValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -245,28 +235,14 @@ pub struct LightChange {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SettingsChange {
+pub struct LightingChange {
     #[schemars(description = "Exposure as EV100, from -10 to 24.")]
     pub ev100: Option<f32>,
     pub light: Option<LightChange>,
-    #[schemars(description = "Vertical field of view in degrees, from 30 to 100.")]
-    pub fov_degrees: Option<f32>,
-    #[schemars(description = "\"window\", or a fixed size from 256 to 4096 on each side.")]
-    pub render_size: Option<RenderSize>,
-    #[schemars(description = "\"off\", or {\"fps\": n} from 30 to 1000.")]
-    pub frame_limit: Option<FrameLimit>,
-    pub vsync: Option<bool>,
-    pub tone_mapper: Option<ToneMapper>,
-    pub debug_view: Option<DebugView>,
-    pub shadows: Option<bool>,
-    pub contact_shadows: Option<bool>,
-    pub ambient_occlusion: Option<bool>,
     #[schemars(description = "HDR environment intensity multiplier, from 0 to 100,000.")]
     pub sky_intensity: Option<f32>,
     #[schemars(description = "HDR environment azimuth rotation in degrees, from 0 to 360.")]
     pub sky_rotation_degrees: Option<f32>,
-    pub panels: Option<bool>,
-    pub profiler_window: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -280,6 +256,7 @@ pub enum Reply {
     Resources(Box<Resources>),
     Logs(Logs),
     Profile(Box<Profile>),
+    CVars(Vec<CVarState>),
     Capture { info: Box<CaptureInfo>, png: Arc<[u8]> },
     Pixels(PixelRead),
     Compare { info: Box<CompareInfo>, png: Vec<u8> },
@@ -307,7 +284,8 @@ pub struct State {
     pub environment: EnvironmentState,
     pub camera: CameraState,
     pub saved_views: Vec<SavedViewState>,
-    pub settings: SettingsState,
+    pub cvars: BTreeMap<&'static str, CVarValue>,
+    pub lighting: LightingState,
     pub capabilities: Option<Capabilities>,
     pub draw_error: Option<String>,
     pub profiler_recording: bool,
@@ -384,22 +362,25 @@ pub struct Capabilities {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct SettingsState {
+pub struct CVarState {
+    pub name: &'static str,
+    pub help: &'static str,
+    pub kind: &'static str,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<&'static str>,
+    pub format: Option<&'static str>,
+    pub value: CVarValue,
+    pub source: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LightingState {
     pub ev100: f32,
     pub light: LightState,
-    pub fov_degrees: f32,
-    pub render_size: RenderSize,
-    pub frame_limit: FrameLimit,
-    pub vsync: bool,
-    pub tone_mapper: ToneMapper,
-    pub debug_view: DebugView,
-    pub shadows: bool,
-    pub contact_shadows: bool,
-    pub ambient_occlusion: bool,
     pub sky_intensity: f32,
     pub sky_rotation_degrees: f32,
-    pub panels: bool,
-    pub profiler_window: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -650,7 +631,8 @@ pub struct BenchmarkReport {
     pub driver: String,
     pub present_mode: String,
     pub resolution: [u32; 2],
-    pub settings: SettingsState,
+    pub cvars: BTreeMap<&'static str, CVarValue>,
+    pub lighting: LightingState,
     pub build: &'static str,
 }
 
@@ -731,26 +713,20 @@ mod tests {
             driver: "1.0".to_owned(),
             present_mode: "Immediate".to_owned(),
             resolution: [1920, 1080],
-            settings: SettingsState {
+            cvars: BTreeMap::from([
+                ("r.render_size", CVarValue::Text("1920x1080".to_owned())),
+                ("r.vsync", CVarValue::Bool(false)),
+                ("t.max_fps", CVarValue::Int(0)),
+            ]),
+            lighting: LightingState {
                 ev100: 10.0,
                 light: LightState {
                     direction: [0.0, 1.0, 0.0],
                     color: [1.0, 1.0, 1.0],
                     illuminance: 1000.0,
                 },
-                fov_degrees: 60.0,
-                render_size: RenderSize::Fixed { width: 1920, height: 1080 },
-                frame_limit: FrameLimit::Off,
-                vsync: false,
-                tone_mapper: ToneMapper::Agx,
-                debug_view: DebugView::Lit,
-                shadows: true,
-                contact_shadows: true,
-                ambient_occlusion: true,
                 sky_intensity: 1.0,
                 sky_rotation_degrees: 0.0,
-                panels: false,
-                profiler_window: false,
             },
             build: "dev",
         };
@@ -758,6 +734,7 @@ mod tests {
         let json = serde_json::to_string(&finished).expect("serialize finished failed");
         assert!(json.contains(r#""status":"finished""#), "{json}");
         assert!(json.contains(r#""frames":1800"#), "{json}");
+        assert!(json.contains(r#""r.render_size":"1920x1080""#), "{json}");
     }
 
     #[test]
@@ -813,18 +790,29 @@ mod tests {
     }
 
     #[test]
-    fn ambient_occlusion_setting_and_debug_view_round_trip_json() {
+    fn ambient_occlusion_debug_view_round_trips_json() {
         let view_json = serde_json::to_string(&DebugView::AmbientOcclusion)
             .expect("serialize ambient occlusion debug view failed");
         assert_eq!(view_json, r#""ambient_occlusion""#);
         let parsed_view: DebugView =
             serde_json::from_str(&view_json).expect("deserialize debug view failed");
         assert_eq!(parsed_view, DebugView::AmbientOcclusion);
+    }
 
-        let change: SettingsChange =
-            serde_json::from_str(r#"{"ambient_occlusion":false,"debug_view":"ambient_occlusion"}"#)
-                .expect("deserialize settings change failed");
-        assert_eq!(change.ambient_occlusion, Some(false));
-        assert_eq!(change.debug_view, Some(DebugView::AmbientOcclusion));
+    #[test]
+    fn cvar_value_json_keeps_its_type() {
+        let cases = [
+            ("true", CVarValue::Bool(true)),
+            ("2", CVarValue::Int(2)),
+            ("2.5", CVarValue::Float(2.5)),
+            (r#""agx""#, CVarValue::Text("agx".to_owned())),
+        ];
+        for (json, expected) in cases {
+            let parsed: CVarValue =
+                serde_json::from_str(json).expect("deserialize cvar value failed");
+            assert_eq!(parsed, expected, "{json}");
+            let serialized = serde_json::to_string(&parsed).expect("serialize cvar value failed");
+            assert_eq!(serialized, json);
+        }
     }
 }

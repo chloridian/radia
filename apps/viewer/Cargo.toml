@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 assets.workspace = true
+cvars.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true

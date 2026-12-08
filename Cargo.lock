@@ -2394,6 +2394,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "assets",
+ "cvars",
  "egui",
  "egui-wgpu",
  "egui-winit",
@@ -2519,6 +2520,7 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "bytemuck",
+ "cvars",
  "divan",
  "futures-executor",
  "glam",

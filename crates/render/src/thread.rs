@@ -1020,7 +1020,12 @@ fn render_frame<O: Overlay>(
 ) -> (Rendered, Option<Image>) {
     let mut overlay = overlay_host.record(&frame.overlay).err();
     active.renderer.prepare(&active.gpu);
-    let target = DrawTarget { texture, camera: &frame.camera, settings: &frame.settings };
+    let target = DrawTarget {
+        texture,
+        camera: &frame.camera,
+        settings: &frame.settings,
+        lighting: &frame.lighting,
+    };
     let mut queries = active.timer.as_mut().and_then(GpuTimer::begin);
     let (mut encoder, mut capture) = active.renderer.record(
         &active.gpu,

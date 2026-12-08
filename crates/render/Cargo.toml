@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 bytemuck.workspace = true
+cvars.workspace = true
 futures-executor.workspace = true
 glam.workspace = true
 profiler.workspace = true

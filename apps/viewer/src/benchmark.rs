@@ -1,11 +1,12 @@
 #[cfg(debug_assertions)]
 use std::time::{Duration, Instant};
-use std::{f32::consts::TAU, mem, num::NonZeroU32};
+use std::{collections::BTreeMap, f32::consts::TAU, mem};
 
+use cvars::{Layer, LayerValues, Registry, Value};
 use glam::{Quat, Vec3};
-use mcp::{BenchmarkReport, BenchmarkStatus, SettingsState};
+use mcp::{BenchmarkReport, BenchmarkStatus, CVarValue, LightingState};
 use profiler::{FrameRecord, GpuFrame, RenderFrame, Summary};
-use render::{Camera, FrameId, RenderSize, SurfaceSize};
+use render::{Camera, FrameId, Lighting};
 
 use crate::{
     mcp_bridge,
@@ -23,14 +24,10 @@ pub const SHADER_CHECK_LIMIT: Duration = Duration::from_secs(10);
 
 const GPU_DRAIN_FRAMES: u32 = 4;
 const MAX_PITCH: f32 = 89f32.to_radians();
-const BENCHMARK_SIZE: SurfaceSize = SurfaceSize {
-    width: NonZeroU32::new(BENCHMARK_WIDTH).unwrap(),
-    height: NonZeroU32::new(BENCHMARK_HEIGHT).unwrap(),
-};
 
 pub struct SavedState {
     pub navigation: Navigation,
-    pub settings: Settings,
+    pub session: LayerValues,
     pub recording: bool,
 }
 
@@ -47,6 +44,7 @@ pub enum StartError {
     WindowHidden,
     DeviceUnavailable,
     NotEnoughViews,
+    SettingsRejected,
 }
 
 pub enum FrameAction {
@@ -64,20 +62,23 @@ enum State {
     CheckingShaders {
         started: Instant,
         saved: SavedState,
-        benchmark_settings: SettingsState,
+        benchmark_cvars: BTreeMap<&'static str, CVarValue>,
+        benchmark_lighting: LightingState,
         path: Vec<(Vec3, Vec3)>,
     },
     Warmup {
         frame: u32,
         saved: SavedState,
-        benchmark_settings: SettingsState,
+        benchmark_cvars: BTreeMap<&'static str, CVarValue>,
+        benchmark_lighting: LightingState,
         path: Vec<(Vec3, Vec3)>,
         pending: Option<FrameId>,
     },
     Measured {
         frame: u32,
         saved: SavedState,
-        benchmark_settings: SettingsState,
+        benchmark_cvars: BTreeMap<&'static str, CVarValue>,
+        benchmark_lighting: LightingState,
         path: Vec<(Vec3, Vec3)>,
         records: Vec<FrameRecord>,
         pending: Option<FrameId>,
@@ -85,7 +86,8 @@ enum State {
     Draining {
         remaining: u32,
         saved: SavedState,
-        benchmark_settings: SettingsState,
+        benchmark_cvars: BTreeMap<&'static str, CVarValue>,
+        benchmark_lighting: LightingState,
         path: Vec<(Vec3, Vec3)>,
         records: Vec<FrameRecord>,
         pending: Option<FrameId>,
@@ -152,7 +154,8 @@ impl Benchmark {
         &mut self,
         views: &[View],
         navigation: &mut Navigation,
-        settings: &mut Settings,
+        cvars: &mut Registry<Settings>,
+        lighting: &Lighting,
         recording: bool,
         window_visible: bool,
         device_ready: bool,
@@ -178,21 +181,42 @@ impl Benchmark {
             return Err(StartError::DeviceUnavailable);
         }
         let path = build_path(views);
-        let saved = SavedState { navigation: navigation.clone(), settings: *settings, recording };
-        settings.render.render_size = RenderSize::Fixed(BENCHMARK_SIZE);
-        settings.panels = false;
-        settings.profiler_window = false;
-        settings.vsync = false;
-        settings.frame_limit = None;
+        let session = cvars.layer(Layer::Session);
+        let overrides = [
+            ("r.render_size", Value::Text(format!("{BENCHMARK_WIDTH}x{BENCHMARK_HEIGHT}"))),
+            ("ui.panels", Value::Bool(false)),
+            ("ui.profiler_window", Value::Bool(false)),
+            ("r.vsync", Value::Bool(false)),
+            ("t.max_fps", Value::Int(0)),
+        ];
+        if let Err(error) = cvars.set(Layer::Session, overrides) {
+            self.state = State::Failed(error.to_string());
+            return Err(StartError::SettingsRejected);
+        }
+        let saved = SavedState { navigation: navigation.clone(), session, recording };
         navigation.release();
-        let benchmark_settings = mcp_bridge::settings_state(settings);
+        let benchmark_cvars = mcp_bridge::cvar_values(cvars);
+        let benchmark_lighting = mcp_bridge::lighting_state(lighting);
         #[cfg(debug_assertions)]
         {
-            self.state = State::CheckingShaders { started: now, saved, benchmark_settings, path };
+            self.state = State::CheckingShaders {
+                started: now,
+                saved,
+                benchmark_cvars,
+                benchmark_lighting,
+                path,
+            };
         }
         #[cfg(not(debug_assertions))]
         {
-            self.state = State::Warmup { frame: 0, saved, benchmark_settings, path, pending: None };
+            self.state = State::Warmup {
+                frame: 0,
+                saved,
+                benchmark_cvars,
+                benchmark_lighting,
+                path,
+                pending: None,
+            };
         }
         Ok(())
     }
@@ -202,15 +226,21 @@ impl Benchmark {
         if !matches!(self.state, State::CheckingShaders { .. }) {
             return None;
         }
-        let State::CheckingShaders { saved, benchmark_settings, path, .. } =
+        let State::CheckingShaders { saved, benchmark_cvars, benchmark_lighting, path, .. } =
             mem::replace(&mut self.state, State::Idle)
         else {
             return None;
         };
         match result {
             Ok(()) => {
-                self.state =
-                    State::Warmup { frame: 0, saved, benchmark_settings, path, pending: None };
+                self.state = State::Warmup {
+                    frame: 0,
+                    saved,
+                    benchmark_cvars,
+                    benchmark_lighting,
+                    path,
+                    pending: None,
+                };
                 None
             }
             Err(error) => {
@@ -298,7 +328,7 @@ impl Benchmark {
                 if *count < WARMUP_FRAMES {
                     return FrameAction::None;
                 }
-                let State::Warmup { saved, benchmark_settings, path, .. } =
+                let State::Warmup { saved, benchmark_cvars, benchmark_lighting, path, .. } =
                     mem::replace(&mut self.state, State::Idle)
                 else {
                     return FrameAction::None;
@@ -306,7 +336,8 @@ impl Benchmark {
                 self.state = State::Measured {
                     frame: 0,
                     saved,
-                    benchmark_settings,
+                    benchmark_cvars,
+                    benchmark_lighting,
                     path,
                     records: Vec::with_capacity(MEASURED_FRAMES as usize),
                     pending: None,
@@ -324,8 +355,14 @@ impl Benchmark {
                 if *count < MEASURED_FRAMES {
                     return FrameAction::None;
                 }
-                let State::Measured { saved, benchmark_settings, path, records, .. } =
-                    mem::replace(&mut self.state, State::Idle)
+                let State::Measured {
+                    saved,
+                    benchmark_cvars,
+                    benchmark_lighting,
+                    path,
+                    records,
+                    ..
+                } = mem::replace(&mut self.state, State::Idle)
                 else {
                     return FrameAction::None;
                 };
@@ -333,14 +370,16 @@ impl Benchmark {
                     self.state = State::Draining {
                         remaining: GPU_DRAIN_FRAMES,
                         saved,
-                        benchmark_settings,
+                        benchmark_cvars,
+                        benchmark_lighting,
                         path,
                         records,
                         pending: None,
                     };
                     FrameAction::StopRecording
                 } else {
-                    let report = build_report(&records, benchmark_settings, context);
+                    let report =
+                        build_report(&records, benchmark_cvars, benchmark_lighting, context);
                     self.state = State::Finished(Box::new(report));
                     FrameAction::Finished(saved)
                 }
@@ -352,12 +391,12 @@ impl Benchmark {
                 if has_pending_gpu(records) && *remaining > 0 {
                     return FrameAction::None;
                 }
-                let State::Draining { saved, benchmark_settings, records, .. } =
+                let State::Draining { saved, benchmark_cvars, benchmark_lighting, records, .. } =
                     mem::replace(&mut self.state, State::Idle)
                 else {
                     return FrameAction::None;
                 };
-                let report = build_report(&records, benchmark_settings, context);
+                let report = build_report(&records, benchmark_cvars, benchmark_lighting, context);
                 self.state = State::Finished(Box::new(report));
                 FrameAction::Finished(saved)
             }
@@ -443,7 +482,8 @@ fn has_pending_gpu(records: &[FrameRecord]) -> bool {
 
 fn build_report(
     records: &[FrameRecord],
-    settings: SettingsState,
+    cvars: BTreeMap<&'static str, CVarValue>,
+    lighting: LightingState,
     context: &ReportContext,
 ) -> BenchmarkReport {
     let summary = Summary::of(records);
@@ -466,22 +506,24 @@ fn build_report(
         driver: context.driver.clone(),
         present_mode: context.present_mode.clone(),
         resolution: [BENCHMARK_WIDTH, BENCHMARK_HEIGHT],
-        settings,
+        cvars,
+        lighting,
         build: if cfg!(debug_assertions) { "dev" } else { "release" },
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{num::NonZeroU32, time::Duration};
 
     use profiler::{
         GpuCategory, GpuEntry, GpuEntryKind, GpuPass, GpuTimes, PassStats, RecordedFrame, Vram,
     };
+    use render::{RenderSize, SurfaceSize};
     use winit::{event::MouseButton, keyboard::KeyCode};
 
     use super::*;
-    use crate::test_scenes::correctness::default;
+    use crate::{settings, test_scenes::correctness::default};
 
     fn moving_navigation() -> Navigation {
         let mut navigation = Navigation::looking_at(Vec3::new(3.0, 2.0, 5.0), Vec3::ZERO);
@@ -491,15 +533,26 @@ mod tests {
         navigation
     }
 
-    fn custom_settings() -> Settings {
-        Settings {
-            fov_degrees: 75.0,
-            frame_limit: Some(120),
-            vsync: true,
-            panels: true,
-            profiler_window: true,
-            ..Settings::default()
-        }
+    fn custom_cvars() -> Registry<Settings> {
+        let mut cvars = settings::registry().unwrap();
+        cvars
+            .set(
+                Layer::User,
+                [
+                    ("camera.fov_degrees", Value::Float(75.0)),
+                    ("t.max_fps", Value::Int(120)),
+                    ("ui.profiler_window", Value::Bool(true)),
+                ],
+            )
+            .unwrap();
+        cvars
+    }
+
+    fn benchmark_size() -> RenderSize {
+        RenderSize::Fixed(SurfaceSize {
+            width: NonZeroU32::new(BENCHMARK_WIDTH).unwrap(),
+            height: NonZeroU32::new(BENCHMARK_HEIGHT).unwrap(),
+        })
     }
 
     fn context() -> ReportContext {
@@ -570,15 +623,17 @@ mod tests {
     fn start_with_fewer_than_two_views_is_rejected() {
         let mut benchmark = Benchmark::default();
         let mut navigation = moving_navigation();
-        let mut settings = custom_settings();
+        let mut cvars = custom_cvars();
         let original_nav = navigation.clone();
-        let original_settings = settings;
+        let original_settings = *cvars.settings();
+        let original_entries = cvars.entries();
         let single_view = &default::views()[..1];
 
         let result = benchmark.start(
             single_view,
             &mut navigation,
-            &mut settings,
+            &mut cvars,
+            &Lighting::default(),
             true,
             true,
             true,
@@ -588,7 +643,8 @@ mod tests {
         assert_eq!(result, Err(StartError::NotEnoughViews));
         assert!(!benchmark.is_running());
         assert_eq!(navigation, original_nav);
-        assert_eq!(settings, original_settings);
+        assert_eq!(*cvars.settings(), original_settings);
+        assert_eq!(cvars.entries(), original_entries);
     }
 
     #[test]
@@ -596,14 +652,16 @@ mod tests {
         let mut benchmark = Benchmark::default();
         let views = default::views();
         let mut navigation = moving_navigation();
-        let mut settings = custom_settings();
+        let mut cvars = custom_cvars();
         let original_nav = navigation.clone();
-        let original_settings = settings;
+        let original_settings = *cvars.settings();
+        let original_entries = cvars.entries();
 
         let result = benchmark.start(
             &views,
             &mut navigation,
-            &mut settings,
+            &mut cvars,
+            &Lighting::default(),
             true,
             false,
             true,
@@ -614,7 +672,8 @@ mod tests {
         assert!(!benchmark.is_running());
         assert!(matches!(benchmark.status(), BenchmarkStatus::Failed { .. }));
         assert_eq!(navigation, original_nav);
-        assert_eq!(settings, original_settings);
+        assert_eq!(*cvars.settings(), original_settings);
+        assert_eq!(cvars.entries(), original_entries);
     }
 
     #[test]
@@ -622,9 +681,10 @@ mod tests {
         let mut benchmark = Benchmark::default();
         let views = default::views();
         let mut navigation = moving_navigation();
-        let mut settings = custom_settings();
+        let mut cvars = custom_cvars();
         let original_nav = navigation.clone();
-        let original_settings = settings;
+        let original_settings = *cvars.settings();
+        let original_entries = cvars.entries();
         #[cfg(debug_assertions)]
         let now = Instant::now();
 
@@ -632,7 +692,8 @@ mod tests {
             .start(
                 &views,
                 &mut navigation,
-                &mut settings,
+                &mut cvars,
+                &Lighting::default(),
                 true,
                 true,
                 true,
@@ -641,16 +702,17 @@ mod tests {
             )
             .unwrap();
         assert!(benchmark.is_running());
-        assert_eq!(settings.render.render_size, RenderSize::Fixed(BENCHMARK_SIZE));
-        assert!(!settings.panels);
-        assert!(!settings.profiler_window);
-        assert!(!settings.vsync);
-        assert_eq!(settings.frame_limit, None);
+        assert_eq!(cvars.settings().render.render_size, benchmark_size());
+        assert!(!cvars.settings().panels);
+        assert!(!cvars.settings().profiler_window);
+        assert!(!cvars.settings().vsync);
+        assert_eq!(cvars.settings().frame_limit, None);
 
         let second = benchmark.start(
             &views,
             &mut navigation,
-            &mut settings,
+            &mut cvars,
+            &Lighting::default(),
             false,
             true,
             true,
@@ -663,8 +725,10 @@ mod tests {
         assert!(!benchmark.is_running());
         assert_eq!(benchmark.status(), BenchmarkStatus::Canceled);
         assert_eq!(saved.navigation, original_nav);
-        assert_eq!(saved.settings, original_settings);
         assert!(saved.recording);
+        cvars.restore(Layer::Session, saved.session).unwrap();
+        assert_eq!(*cvars.settings(), original_settings);
+        assert_eq!(cvars.entries(), original_entries);
     }
 
     #[test]
@@ -672,9 +736,10 @@ mod tests {
         let mut benchmark = Benchmark::default();
         let views = default::views();
         let mut navigation = moving_navigation();
-        let mut settings = custom_settings();
+        let mut cvars = custom_cvars();
         let original_nav = navigation.clone();
-        let original_settings = settings;
+        let original_settings = *cvars.settings();
+        let original_entries = cvars.entries();
         #[cfg(debug_assertions)]
         let start = Instant::now();
 
@@ -682,7 +747,8 @@ mod tests {
             .start(
                 &views,
                 &mut navigation,
-                &mut settings,
+                &mut cvars,
+                &Lighting::default(),
                 false,
                 true,
                 true,
@@ -699,20 +765,32 @@ mod tests {
             );
             let saved = benchmark.check_timeout(start + SHADER_CHECK_LIMIT).unwrap();
             assert_eq!(saved.navigation, original_nav);
-            assert_eq!(saved.settings, original_settings);
             assert!(!saved.recording);
             assert!(matches!(benchmark.status(), BenchmarkStatus::Failed { .. }));
             navigation = saved.navigation;
-            settings = saved.settings;
+            cvars.restore(Layer::Session, saved.session).unwrap();
+            assert_eq!(*cvars.settings(), original_settings);
+            assert_eq!(cvars.entries(), original_entries);
 
             benchmark
-                .start(&views, &mut navigation, &mut settings, true, true, true, start)
+                .start(
+                    &views,
+                    &mut navigation,
+                    &mut cvars,
+                    &Lighting::default(),
+                    true,
+                    true,
+                    true,
+                    start,
+                )
                 .unwrap();
             assert!(benchmark.shader_check_done(Ok(())).is_none());
         }
         let saved = benchmark.fail("device lost".to_owned()).unwrap();
         assert_eq!(saved.navigation, original_nav);
-        assert_eq!(saved.settings, original_settings);
+        cvars.restore(Layer::Session, saved.session).unwrap();
+        assert_eq!(*cvars.settings(), original_settings);
+        assert_eq!(cvars.entries(), original_entries);
         assert!(
             matches!(benchmark.status(), BenchmarkStatus::Failed { error } if error == "device lost")
         );
@@ -724,17 +802,19 @@ mod tests {
         let views = default::views();
         let path = build_path(&views);
         let mut navigation = moving_navigation();
-        let mut settings = custom_settings();
+        let mut cvars = custom_cvars();
         let original_nav = navigation.clone();
-        let original_settings = settings;
-        let fov_y = settings.fov_y();
+        let original_settings = *cvars.settings();
+        let original_entries = cvars.entries();
+        let fov_y = cvars.settings().fov_y();
         let ctx = context();
 
         benchmark
             .start(
                 &views,
                 &mut navigation,
-                &mut settings,
+                &mut cvars,
+                &Lighting::default(),
                 false,
                 true,
                 true,
@@ -779,8 +859,10 @@ mod tests {
             panic!("expected benchmark to finish once pending GPU timestamp arrived");
         };
         assert_eq!(saved.navigation, original_nav);
-        assert_eq!(saved.settings, original_settings);
         assert!(!saved.recording);
+        cvars.restore(Layer::Session, saved.session).unwrap();
+        assert_eq!(*cvars.settings(), original_settings);
+        assert_eq!(cvars.entries(), original_entries);
         let BenchmarkStatus::Finished(report) = benchmark.status() else {
             panic!("expected finished report");
         };
@@ -791,5 +873,51 @@ mod tests {
         assert_eq!(report.present_mode, "Immediate");
         assert_eq!(report.gpu_passes.len(), 1);
         assert_eq!(report.gpu_passes[0].frames, MEASURED_FRAMES as usize);
+        assert_eq!(report.cvars.get("t.max_fps"), Some(&CVarValue::Int(0)));
+    }
+
+    #[test]
+    fn finished_benchmark_restores_session_layer_exactly() {
+        let mut benchmark = Benchmark::default();
+        let views = default::views();
+        let mut navigation = moving_navigation();
+        let mut cvars = custom_cvars();
+        cvars.set(Layer::Session, [("camera.fov_degrees", Value::Float(90.0))]).unwrap();
+        let session = cvars.layer(Layer::Session);
+        let fov_y = cvars.settings().fov_y();
+        let ctx = context();
+
+        benchmark
+            .start(
+                &views,
+                &mut navigation,
+                &mut cvars,
+                &Lighting::default(),
+                false,
+                true,
+                true,
+                #[cfg(debug_assertions)]
+                Instant::now(),
+            )
+            .unwrap();
+        #[cfg(debug_assertions)]
+        assert!(benchmark.shader_check_done(Ok(())).is_none());
+
+        let mut frame = FrameId::FIRST;
+        let mut finished = None;
+        for _ in 0..WARMUP_FRAMES + MEASURED_FRAMES {
+            benchmark.begin_frame(frame, fov_y).unwrap();
+            let record = benchmark.needs_gpu_results().then(|| record(frame, measured_gpu()));
+            if let FrameAction::Finished(saved) = benchmark.frame_presented(frame, record, &ctx) {
+                finished = Some(saved);
+            }
+            frame = frame.next();
+        }
+        let saved = finished.expect("expected the benchmark to finish");
+
+        cvars.restore(Layer::Session, saved.session).unwrap();
+        assert_eq!(cvars.layer(Layer::Session), session);
+        assert_eq!(cvars.settings().render.render_size, RenderSize::Window);
+        assert_eq!(cvars.settings().fov_degrees, 90.0);
     }
 }

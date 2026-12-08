@@ -9,6 +9,7 @@ use std::{
 
 use anyhow::Context;
 use assets::MapFile;
+use cvars::{Layer, Registry, Value};
 use glam::{Vec2, Vec3};
 use mcp::{
     CameraChange, CameraState, Change, EnvironmentState, MapState, Pending, Read, Reply, Request,
@@ -17,8 +18,8 @@ use mcp::{
 use profiler::Profiler;
 use render::{
     AdapterSummary, Begin, Camera, Capabilities, CloseOutcome, DeviceGeneration, DirectionalLight,
-    EnvironmentMap, Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output,
-    ProfilerWindowUpdate, Ready, RenderStart, RenderThread, ResourcesSnapshot, SendFailure,
+    EnvironmentMap, Frame, FrameDone, FrameId, FrameOutcome, FromRender, Lighting, NotReady,
+    Output, ProfilerWindowUpdate, Ready, RenderStart, RenderThread, ResourcesSnapshot, SendFailure,
     SurfaceReply, SurfaceSize, ThreadExit, ToRender, WakeMain,
 };
 #[cfg(debug_assertions)]
@@ -41,6 +42,7 @@ use crate::{
     environment::EnvironmentLoader,
     frames::FrameClock,
     input::{Command, Input},
+    lighting::{self, LightingPatch},
     loading::{
         self, FileEvent, Loader, MapTarget, OpenError, OpenId, OpenedMap, RequestError, Ticket,
     },
@@ -48,7 +50,7 @@ use crate::{
     mcp_bridge::{self, MapRequests, McpBridge},
     navigation::Navigation,
     scene,
-    settings::{Settings, SettingsPatch},
+    settings::{self, Settings},
     test_scenes::{
         correctness::{default, shadows},
         stress::culling,
@@ -90,7 +92,8 @@ pub struct Viewer {
     input: Input,
     navigation: Navigation,
     last_step: Option<Instant>,
-    settings: Settings,
+    cvars: Registry<Settings>,
+    lighting: Lighting,
     profiler: Profiler,
     profiler_window: ProfilerWindow,
     profiler_error: Option<String>,
@@ -141,7 +144,7 @@ impl Viewer {
             instance.create_surface(Arc::clone(&window)).context("creating the window surface")?;
         let library = launch.library.clone().unwrap_or_else(loading::default_library);
         let mut loader = Loader::start(Arc::clone(&wake), library)?;
-        let mut settings = Settings::default();
+        let mut cvars = settings::registry().context("building the console variables")?;
         let mut world = World::default();
         let mut launch_open = None;
         if let Some(value) = launch.map.as_deref() {
@@ -155,7 +158,7 @@ impl Viewer {
         } else {
             open_test_scene(&mut loader, &mut world)?;
         }
-        let navigation = initial_view(&loader.views(), &mut settings);
+        let navigation = initial_view(&loader.views(), &mut cvars);
         let pipeline_cache_dir = assets::default_root().map(|root| root.join("pipelines"));
         let render = RenderThread::spawn(
             RenderStart { instance: instance.clone(), surface, pipeline_cache_dir },
@@ -181,7 +184,8 @@ impl Viewer {
             input: Input::default(),
             navigation,
             last_step: None,
-            settings,
+            cvars,
+            lighting: Lighting::default(),
             profiler: Profiler::default(),
             profiler_window: ProfilerWindow::default(),
             profiler_error: None,
@@ -306,10 +310,12 @@ impl Viewer {
         );
         match command {
             Some(Command::TogglePanels) => {
-                let panels = Some(!self.settings.panels);
-                self.change(&SettingsPatch { panels, ..SettingsPatch::default() });
+                let panels = !self.cvars.settings().panels;
+                self.set_user("ui.panels", Value::Bool(panels));
             }
-            Some(Command::ToggleProfiler) => self.show_profiler(!self.settings.profiler_window),
+            Some(Command::ToggleProfiler) => {
+                self.show_profiler(!self.cvars.settings().profiler_window);
+            }
             Some(Command::CancelBenchmark) => {
                 if let Some(saved) = self.benchmark.cancel() {
                     self.restore_benchmark(saved);
@@ -325,7 +331,7 @@ impl Viewer {
         }
         let height = self.window.inner_size().height as f32;
         let delta = Vec2::new(x as f32, y as f32);
-        self.navigation.mouse_motion(delta, height, self.settings.fov_y());
+        self.navigation.mouse_motion(delta, height, self.cvars.settings().fov_y());
     }
 
     pub fn begin(&mut self, event_loop: &ActiveEventLoop, now: Instant) -> Result<(), String> {
@@ -339,7 +345,7 @@ impl Viewer {
         {
             self.restore_benchmark(saved);
         }
-        let wanted = self.settings.profiler_window && !self.headless;
+        let wanted = self.cvars.settings().profiler_window && !self.headless;
         if let Err(error) = self.profiler_window.sync(event_loop, &self.instance, wanted) {
             warn!("{error}");
             self.show_profiler(false);
@@ -368,7 +374,7 @@ impl Viewer {
         }
         self.output = output;
         self.waited(Instant::now());
-        let vsync = self.settings.vsync;
+        let vsync = self.cvars.settings().vsync;
         let sent = self.send(ToRender::Begin(Begin { frame, generation, size, vsync, output }));
         self.idle();
         sent
@@ -406,7 +412,7 @@ impl Viewer {
                         pending.reply(Ok(Reply::DeviceLossSimulated(lost_generation.get())));
                     }
                     if recovered
-                        && self.settings.profiler_window
+                        && self.cvars.settings().profiler_window
                         && !self.headless
                         && let Err(error) = self.profiler_window.device_ready(&self.instance)
                     {
@@ -501,7 +507,8 @@ impl Viewer {
                 captures: &mut self.captures,
                 render: &self.render,
                 navigation: &mut self.navigation,
-                settings: &mut self.settings,
+                cvars: &mut self.cvars,
+                lighting: &self.lighting,
                 frames: &mut self.frames,
                 last_step: &mut self.last_step,
                 needs_device_frame: &mut self.needs_device_frame,
@@ -552,7 +559,9 @@ impl Viewer {
         };
         let camera = {
             profiler::scope!("ViewerLoop");
-            if let Some(camera) = self.benchmark.begin_frame(ready.frame, self.settings.fov_y()) {
+            if let Some(camera) =
+                self.benchmark.begin_frame(ready.frame, self.cvars.settings().fov_y())
+            {
                 camera
             } else {
                 self.apply_mcp_changes(ready.frame);
@@ -575,9 +584,10 @@ impl Viewer {
             frame: ready.frame,
             generation: ready.generation,
             size,
-            vsync: self.settings.vsync,
+            vsync: self.cvars.settings().vsync,
             camera,
-            settings: self.settings.render,
+            settings: self.cvars.settings().render,
+            lighting: self.lighting,
             scene,
             overlay,
             profiler_window,
@@ -593,7 +603,8 @@ impl Viewer {
         let map_status = self.loader.status();
         let views = self.loader.views();
         let panels = Panels {
-            settings: &self.settings,
+            settings: self.cvars.settings(),
+            lighting: &self.lighting,
             speed: self.navigation.speed(),
             position: self.navigation.position(),
             draw_error: self.draw_error.as_deref(),
@@ -608,7 +619,7 @@ impl Viewer {
             benchmark_running: self.benchmark.is_running(),
         };
         let mut output = None;
-        let show = self.settings.panels;
+        let show = self.cvars.settings().panels;
         let picker = &mut self.map_picker;
         let overlay = self.ui.run(&self.window, size, |ui| {
             if show {
@@ -616,10 +627,19 @@ impl Viewer {
             }
         });
         if let Some(output) = output {
-            if output.settings.profiler_window && !self.settings.profiler_window {
+            if output.settings.profiler_window && !self.cvars.settings().profiler_window {
                 self.profiler_error = None;
             }
-            self.change(&self.settings.patch_to(&output.settings));
+            if let Err(error) = self.cvars.set_changed(Layer::User, &output.settings) {
+                warn!(%error, "the settings weren't changed");
+            }
+            self.frames.limit(self.cvars.settings().frame_limit);
+            if output.lighting != self.lighting
+                && let Err(error) =
+                    lighting::apply(&mut self.lighting, &LightingPatch::from(output.lighting))
+            {
+                warn!(%error, "the lighting wasn't changed");
+            }
             for action in output.actions {
                 self.handle_panel_action(action);
             }
@@ -655,7 +675,7 @@ impl Viewer {
                 }
                 if move_camera(
                     &mut self.navigation,
-                    &mut self.settings,
+                    &mut self.cvars,
                     &self.loader.views(),
                     &CameraChange::View(name),
                 )
@@ -671,7 +691,29 @@ impl Viewer {
                 self.environment.clear();
                 self.send_environment_best_effort(None);
             }
+            PanelAction::RestoreDefaults => self.restore_defaults(),
         }
+    }
+
+    fn restore_defaults(&mut self) {
+        let current = *self.cvars.settings();
+        let defaults = Settings::default();
+        let kept = [
+            ("ui.panels", current.panels, defaults.panels),
+            ("ui.profiler_window", current.profiler_window, defaults.profiler_window),
+        ]
+        .into_iter()
+        .filter(|(_, current, default)| current != default)
+        .map(|(name, current, _)| (name, Value::Bool(current)));
+        let restored = self
+            .cvars
+            .clear(Layer::Session)
+            .and_then(|()| self.cvars.clear(Layer::User))
+            .and_then(|()| self.cvars.set(Layer::User, kept));
+        if let Err(error) = restored {
+            warn!(%error, "the default settings weren't restored");
+        }
+        self.frames.limit(self.cvars.settings().frame_limit);
     }
 
     fn idle(&mut self) {
@@ -758,34 +800,40 @@ impl Viewer {
     }
 
     fn apply_mcp_changes(&mut self, frame: FrameId) {
-        let (navigation, settings, loader) =
-            (&mut self.navigation, &mut self.settings, &self.loader);
+        let (navigation, cvars, lighting, loader) =
+            (&mut self.navigation, &mut self.cvars, &mut self.lighting, &self.loader);
         self.mcp.apply_changes(frame.get(), |change| match change {
-            Change::Camera(camera) => move_camera(navigation, settings, &loader.views(), camera),
-            Change::Settings(change) => {
-                let patch = mcp_bridge::settings_patch(settings, change)?;
-                settings.apply(&patch).map_err(|error| error.to_string())
-            }
-            Change::ResetSettings => {
-                *settings = Settings::default();
-                Ok(())
+            Change::Camera(camera) => move_camera(navigation, cvars, &loader.views(), camera),
+            Change::SetCVars(values) => cvars
+                .set(
+                    Layer::Session,
+                    values.iter().map(|(name, value)| (name, mcp_bridge::cvar_value(value))),
+                )
+                .map_err(|error| error.to_string()),
+            &Change::ResetCVars { user } => cvars
+                .clear(Layer::Session)
+                .and_then(|()| if user { cvars.clear(Layer::User) } else { Ok(()) })
+                .map_err(|error| error.to_string()),
+            Change::Lighting(change) => {
+                let patch = mcp_bridge::lighting_patch(lighting, change);
+                lighting::apply(lighting, &patch).map_err(|error| error.to_string())
             }
         });
-        self.frames.limit(self.settings.frame_limit);
+        self.frames.limit(self.cvars.settings().frame_limit);
     }
 
-    fn change(&mut self, patch: &SettingsPatch) {
-        match self.settings.apply(patch) {
-            Ok(()) => self.frames.limit(self.settings.frame_limit),
-            Err(error) => warn!("the settings weren't changed: {error}"),
+    fn set_user(&mut self, name: &str, value: Value) {
+        if let Err(error) = self.cvars.set(Layer::User, [(name, value)]) {
+            warn!(%error, "the setting wasn't changed");
         }
+        self.frames.limit(self.cvars.settings().frame_limit);
     }
 
     fn show_profiler(&mut self, open: bool) {
         if open {
             self.profiler_error = None;
         }
-        self.change(&SettingsPatch { profiler_window: Some(open), ..SettingsPatch::default() });
+        self.set_user("ui.profiler_window", Value::Bool(open));
     }
 
     fn update_profiler(&mut self, frame: FrameId, now: Instant) -> ProfilerWindowUpdate<UiFrame> {
@@ -798,12 +846,10 @@ impl Viewer {
     }
 
     fn frame_target(&self) -> FrameTarget {
-        let frame_limit = self
-            .settings
-            .frame_limit
-            .map(|fps| Duration::from_secs_f64(1.0 / f64::from(fps.max(1))));
-        let vsync = self
-            .settings
+        let settings = self.cvars.settings();
+        let frame_limit =
+            settings.frame_limit.map(|fps| Duration::from_secs_f64(1.0 / f64::from(fps.max(1))));
+        let vsync = settings
             .vsync
             .then(|| {
                 self.window.current_monitor().and_then(|monitor| monitor.refresh_rate_millihertz())
@@ -819,7 +865,7 @@ impl Viewer {
             self.last_step.map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
         self.last_step = Some(now);
         self.navigation.advance(elapsed);
-        self.navigation.camera(self.settings.fov_y())
+        self.navigation.camera(self.cvars.settings().fov_y())
     }
 
     fn target(&self) -> Option<(Output, SurfaceSize)> {
@@ -899,7 +945,8 @@ impl Viewer {
                 saved_views: mcp_bridge::saved_views(&self.loader.views()),
                 benchmark: &self.benchmark,
                 navigation: &self.navigation,
-                settings: &self.settings,
+                cvars: &self.cvars,
+                lighting: &self.lighting,
                 profiler: &self.profiler,
                 capabilities: self.capabilities,
                 draw_error: self.draw_error.as_deref(),
@@ -936,7 +983,7 @@ impl Viewer {
         restore_benchmark_state(
             saved,
             &mut self.navigation,
-            &mut self.settings,
+            &mut self.cvars,
             &mut self.last_step,
             &mut self.frames,
             &mut self.profiler,
@@ -1095,7 +1142,7 @@ impl Viewer {
         let mut map_environment = None;
         let open = match map {
             OpenedMap::File(file) => {
-                apply_map_settings(&mut self.settings, Some(&file));
+                apply_map_lighting(&mut self.lighting, Some(&file));
                 map_environment = file.environment.as_ref().map(|env| env.path.clone());
                 self.loader.open_map(*file, &mut self.world)
             }
@@ -1107,7 +1154,7 @@ impl Viewer {
                         return None;
                     }
                 };
-                apply_map_settings(&mut self.settings, None);
+                apply_map_lighting(&mut self.lighting, None);
                 let scene_changes = scene::scene_changes(&test_scene.world, test_scene.assets);
                 self.world = test_scene.world;
                 self.loader.open_test(scene_changes, default::views())
@@ -1120,7 +1167,7 @@ impl Viewer {
                         return None;
                     }
                 };
-                apply_map_settings(&mut self.settings, None);
+                apply_map_lighting(&mut self.lighting, None);
                 let scene_changes = scene::scene_changes(&shadows.world, shadows.assets);
                 self.world = shadows.world;
                 self.loader.open_procedural("shadow_test", scene_changes, shadows::views())
@@ -1133,7 +1180,7 @@ impl Viewer {
                         return None;
                     }
                 };
-                apply_map_settings(&mut self.settings, None);
+                apply_map_lighting(&mut self.lighting, None);
                 let scene_changes = scene::scene_changes(&stress.world, stress.assets);
                 self.world = stress.world;
                 self.loader.open_procedural("culling_stress", scene_changes, culling::views())
@@ -1146,7 +1193,7 @@ impl Viewer {
         {
             warn!(path = %env_path.display(), %error, "failed to queue map environment load");
         }
-        self.navigation = initial_view(&self.loader.views(), &mut self.settings);
+        self.navigation = initial_view(&self.loader.views(), &mut self.cvars);
         self.last_step = None;
         Some(open)
     }
@@ -1170,7 +1217,8 @@ struct McpHandler<'v> {
     captures: &'v mut Captures,
     render: &'v RenderThread<EguiOverlay>,
     navigation: &'v mut Navigation,
-    settings: &'v mut Settings,
+    cvars: &'v mut Registry<Settings>,
+    lighting: &'v Lighting,
     frames: &'v mut FrameClock,
     last_step: &'v mut Option<Instant>,
     needs_device_frame: &'v mut bool,
@@ -1217,6 +1265,9 @@ impl McpHandler<'_> {
             &Request::Read(Read::Profile(query)) => {
                 pending
                     .reply(Ok(Reply::Profile(Box::new(mcp_bridge::profile(self.profiler, query)))));
+            }
+            Request::Read(Read::CVars) => {
+                pending.reply(Ok(Reply::CVars(mcp_bridge::cvar_states(self.cvars))));
             }
             &Request::ListMaps(page) => {
                 if !self.map_requests.can_list() {
@@ -1355,7 +1406,8 @@ impl McpHandler<'_> {
         let result = self.benchmark.start(
             &views,
             self.navigation,
-            self.settings,
+            self.cvars,
+            self.lighting,
             self.profiler.recording(),
             self.window_visible,
             device_ready,
@@ -1364,7 +1416,7 @@ impl McpHandler<'_> {
         );
         match result {
             Ok(()) => {
-                self.frames.limit(self.settings.frame_limit);
+                self.frames.limit(self.cvars.settings().frame_limit);
                 self.profiler.set_recording(false);
                 #[cfg(debug_assertions)]
                 {
@@ -1389,6 +1441,9 @@ impl McpHandler<'_> {
             Err(StartError::NotEnoughViews) => pending.reply(Err(ToolError::InvalidArguments(
                 "the open map needs at least two saved views for a benchmark".to_owned(),
             ))),
+            Err(StartError::SettingsRejected) => {
+                pending.reply(Ok(Reply::Benchmark(Box::new(self.benchmark.status()))));
+            }
         }
     }
 
@@ -1423,7 +1478,7 @@ impl McpHandler<'_> {
         restore_benchmark_state(
             saved,
             self.navigation,
-            self.settings,
+            self.cvars,
             self.last_step,
             self.frames,
             self.profiler,
@@ -1456,7 +1511,8 @@ impl McpHandler<'_> {
             saved_views: mcp_bridge::saved_views(&self.loader.views()),
             benchmark: self.benchmark,
             navigation: self.navigation,
-            settings: self.settings,
+            cvars: self.cvars,
+            lighting: self.lighting,
             profiler: self.profiler,
             capabilities: self.capabilities,
             draw_error: self.draw_error,
@@ -1473,7 +1529,8 @@ struct StateInputs<'a> {
     saved_views: Vec<SavedViewState>,
     benchmark: &'a Benchmark,
     navigation: &'a Navigation,
-    settings: &'a Settings,
+    cvars: &'a Registry<Settings>,
+    lighting: &'a Lighting,
     profiler: &'a Profiler,
     capabilities: Option<Capabilities>,
     draw_error: Option<&'a str>,
@@ -1483,10 +1540,11 @@ struct StateInputs<'a> {
 }
 
 fn build_state(inputs: StateInputs<'_>) -> State {
+    let settings = inputs.cvars.settings();
     let camera = inputs
         .benchmark
-        .active_camera(inputs.settings.fov_y())
-        .unwrap_or_else(|| inputs.navigation.camera(inputs.settings.fov_y()));
+        .active_camera(settings.fov_y())
+        .unwrap_or_else(|| inputs.navigation.camera(settings.fov_y()));
     let forward = camera.rotation * Vec3::NEG_Z;
     State {
         frame: inputs.last_frame,
@@ -1496,11 +1554,12 @@ fn build_state(inputs: StateInputs<'_>) -> State {
         camera: CameraState {
             position: camera.position.to_array(),
             forward: forward.to_array(),
-            fov_degrees: inputs.settings.fov_degrees,
+            fov_degrees: settings.fov_degrees,
             speed: inputs.navigation.speed(),
         },
         saved_views: inputs.saved_views,
-        settings: mcp_bridge::settings_state(inputs.settings),
+        cvars: mcp_bridge::cvar_values(inputs.cvars),
+        lighting: mcp_bridge::lighting_state(inputs.lighting),
         capabilities: inputs.capabilities.map(|capabilities| mcp::Capabilities {
             wireframe: capabilities.wireframe,
             timestamps: capabilities.timestamps,
@@ -1516,16 +1575,18 @@ fn build_state(inputs: StateInputs<'_>) -> State {
 fn restore_benchmark_state(
     saved: SavedState,
     navigation: &mut Navigation,
-    settings: &mut Settings,
+    cvars: &mut Registry<Settings>,
     last_step: &mut Option<Instant>,
     frames: &mut FrameClock,
     profiler: &mut Profiler,
     render: &RenderThread<EguiOverlay>,
 ) {
     *navigation = saved.navigation;
-    *settings = saved.settings;
+    if let Err(error) = cvars.restore(Layer::Session, saved.session) {
+        warn!(%error, "the settings from before the benchmark weren't restored");
+    }
     *last_step = None;
-    frames.limit(settings.frame_limit);
+    frames.limit(cvars.settings().frame_limit);
     profiler.set_recording(saved.recording);
     #[cfg(debug_assertions)]
     if let Err(failure) = render.send(ToRender::SetShaderReloadPaused(false)) {
@@ -1537,7 +1598,7 @@ fn restore_benchmark_state(
 
 fn move_camera(
     navigation: &mut Navigation,
-    settings: &mut Settings,
+    cvars: &mut Registry<Settings>,
     views: &[View],
     camera: &CameraChange,
 ) -> Result<(), String> {
@@ -1561,18 +1622,19 @@ fn move_camera(
         return Err("the direction must be finite and nonzero".to_owned());
     }
     if let Some(fov_degrees) = fov_degrees {
-        let patch = SettingsPatch { fov_degrees: Some(fov_degrees), ..SettingsPatch::default() };
-        settings.apply(&patch).map_err(|error| error.to_string())?;
+        cvars
+            .set(Layer::Session, [("camera.fov_degrees", Value::Float(f64::from(fov_degrees)))])
+            .map_err(|error| error.to_string())?;
     }
     navigation.look(position, forward);
     Ok(())
 }
 
-fn initial_view(views: &[View], settings: &mut Settings) -> Navigation {
+fn initial_view(views: &[View], cvars: &mut Registry<Settings>) -> Navigation {
     let view = views.first().cloned().unwrap_or_else(views::fallback_view);
     if let Some(fov_degrees) = view.fov_degrees {
-        let patch = SettingsPatch { fov_degrees: Some(fov_degrees), ..SettingsPatch::default() };
-        if let Err(error) = settings.apply(&patch) {
+        let fov = [("camera.fov_degrees", Value::Float(f64::from(fov_degrees)))];
+        if let Err(error) = cvars.set(Layer::Session, fov) {
             warn!(view = %view.name, %error, "the view's field of view wasn't applied");
         }
     }
@@ -1586,8 +1648,8 @@ fn open_test_scene(loader: &mut Loader, world: &mut World) -> anyhow::Result<Ope
     Ok(loader.open_test(scene_changes, default::views()))
 }
 
-fn apply_map_settings(settings: &mut Settings, map: Option<&MapFile>) {
-    let defaults = Settings::default().render;
+fn apply_map_lighting(lighting: &mut Lighting, map: Option<&MapFile>) {
+    let defaults = Lighting::default();
     let light = map
         .and_then(|file| {
             file.light.and_then(|light| {
@@ -1615,25 +1677,12 @@ fn apply_map_settings(settings: &mut Settings, map: Option<&MapFile>) {
     let sky_rotation_degrees = map
         .and_then(|file| file.environment.as_ref().map(|env| env.rotation_degrees))
         .unwrap_or(defaults.sky_rotation_degrees);
-    let patch = SettingsPatch {
-        ev100: Some(ev100),
-        light: Some(light),
-        sky_intensity: Some(sky_intensity),
-        sky_rotation_degrees: Some(sky_rotation_degrees),
-        ..SettingsPatch::default()
-    };
-    if let Err(error) = settings.apply(&patch) {
+    let patch = LightingPatch::from(Lighting { ev100, light, sky_intensity, sky_rotation_degrees });
+    if let Err(error) = lighting::apply(lighting, &patch) {
         let name = map.map_or("test", |file| file.name.as_str());
-        warn!(map = %name, %error, "the map's settings weren't applied");
-        let fallback = SettingsPatch {
-            ev100: Some(defaults.ev100),
-            light: Some(defaults.light),
-            sky_intensity: Some(defaults.sky_intensity),
-            sky_rotation_degrees: Some(defaults.sky_rotation_degrees),
-            ..SettingsPatch::default()
-        };
-        if let Err(fallback_error) = settings.apply(&fallback) {
-            warn!(map = %name, error = %fallback_error, "default map settings weren't applied");
+        warn!(map = %name, %error, "the map's lighting wasn't applied");
+        if let Err(fallback_error) = lighting::apply(lighting, &LightingPatch::from(defaults)) {
+            warn!(map = %name, error = %fallback_error, "the default lighting wasn't applied");
         }
     }
 }

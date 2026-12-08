@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -23,9 +24,9 @@ use tracing::debug;
 use crate::{
     queue::Queue,
     request::{
-        CameraChange, CaptureArgs, CaptureTarget, Change, ChangeId, ChangeStatus,
-        CompareCapturesArgs, LogLevel, LogQuery, MAX_READ_PIXELS, MapTarget, PAGE_LIMIT,
-        PROFILE_FRAMES, Page, ProfileQuery, Read, ReadPixelsArgs, Reply, Request, SettingsChange,
+        CVarValue, CameraChange, CaptureArgs, CaptureTarget, Change, ChangeId, ChangeStatus,
+        CompareCapturesArgs, LightingChange, LogLevel, LogQuery, MAX_READ_PIXELS, MapTarget,
+        PAGE_LIMIT, PROFILE_FRAMES, Page, ProfileQuery, Read, ReadPixelsArgs, Reply, Request,
         ToolError,
     },
 };
@@ -38,6 +39,8 @@ const MAX_TEXTURE_NAME: usize = 128;
 const MAX_VIEW_NAME: usize = 128;
 const MAX_MAP_NAME: usize = 128;
 const MAX_MAP_PATH: usize = 1024;
+const MAX_CVAR_NAME: usize = 64;
+const MAX_CVARS_PER_SET: usize = 256;
 
 #[derive(Clone)]
 pub(crate) struct Tools {
@@ -54,6 +57,31 @@ struct GetStateArgs {
         description = "In dev builds, run an immediate shader check before reading state so draw_error reflects the latest shader files. Ignored in release builds. Defaults to false."
     )]
     check_shaders: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GetCVarsArgs {
+    #[schemars(description = "Only variables whose name starts with this, such as \"r.shadows\".")]
+    prefix: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetCVarsArgs {
+    #[schemars(
+        description = "Variable names from get_cvars, mapped to true/false, a number or a string."
+    )]
+    values: BTreeMap<String, CVarValue>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ResetCVarsArgs {
+    #[schemars(
+        description = "Also clear the user's own settings, back to the defaults. Defaults to false."
+    )]
+    user: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -156,7 +184,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Gets the current frame, build type, camera, settings, the open map's saved views, GPU capabilities, device status, benchmark status and draw errors. In dev builds, set check_shaders to run an immediate shader check first."
+        description = "Gets the current frame, build type, camera, console variables, lighting, the open map's saved views, GPU capabilities, device status, benchmark status and draw errors. In dev builds, set check_shaders to run an immediate shader check first."
     )]
     async fn get_state(
         &self,
@@ -206,21 +234,70 @@ impl Tools {
     }
 
     #[tool(
-        description = "Changes several settings together. If any value is invalid, nothing changes. Returns the change ID and the first frame that uses it."
+        description = "Lists console variables with their value, type, range or choices, help and the layer the value comes from."
     )]
-    async fn set_settings(
+    async fn get_cvars(
         &self,
-        Parameters(settings): Parameters<SettingsChange>,
+        Parameters(args): Parameters<GetCVarsArgs>,
         cancel: CancellationToken,
     ) -> Result<CallToolResult, ErrorData> {
-        self.change(Change::Settings(settings), cancel).await
+        let prefix = args.prefix.unwrap_or_default();
+        if prefix.len() > MAX_CVAR_NAME {
+            return Ok(failed(&ToolError::InvalidArguments(
+                "prefix must be at most 64 bytes".to_owned(),
+            )));
+        }
+        match self.queue.call(Request::Read(Read::CVars), cancel, DEFAULT_LIMIT).await {
+            Ok(Reply::CVars(mut cvars)) => {
+                cvars.retain(|cvar| cvar.name.starts_with(&prefix));
+                json(cvars)
+            }
+            Ok(_) => Err(ErrorData::internal_error("Radia sent the wrong reply", None)),
+            Err(error) => Ok(failed(&error)),
+        }
     }
 
     #[tool(
-        description = "Resets every setting to its default. Returns the change ID and the first frame that uses it."
+        description = "Sets console variables for this session. If any value is invalid, nothing changes. Returns the change ID and the first frame that uses it."
     )]
-    async fn reset_settings(&self, cancel: CancellationToken) -> Result<CallToolResult, ErrorData> {
-        self.change(Change::ResetSettings, cancel).await
+    async fn set_cvars(
+        &self,
+        Parameters(args): Parameters<SetCVarsArgs>,
+        cancel: CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        if args.values.is_empty() || args.values.len() > MAX_CVARS_PER_SET {
+            return Ok(failed(&ToolError::InvalidArguments(
+                "values must have from 1 to 256 entries".to_owned(),
+            )));
+        }
+        if args.values.keys().any(|name| name.len() > MAX_CVAR_NAME) {
+            return Ok(failed(&ToolError::InvalidArguments(
+                "variable names must be at most 64 bytes".to_owned(),
+            )));
+        }
+        self.change(Change::SetCVars(args.values), cancel).await
+    }
+
+    #[tool(
+        description = "Clears this session's console variable changes. With user: true, also clears the user's own settings, back to the defaults."
+    )]
+    async fn reset_cvars(
+        &self,
+        Parameters(args): Parameters<ResetCVarsArgs>,
+        cancel: CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.change(Change::ResetCVars { user: args.user.unwrap_or(false) }, cancel).await
+    }
+
+    #[tool(
+        description = "Changes the scene lighting: exposure, sun and environment intensity and rotation. If any value is invalid, nothing changes."
+    )]
+    async fn set_lighting(
+        &self,
+        Parameters(lighting): Parameters<LightingChange>,
+        cancel: CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.change(Change::Lighting(lighting), cancel).await
     }
 
     #[tool(
@@ -498,6 +575,7 @@ impl Tools {
             Ok(Reply::Resources(resources)) => json(resources),
             Ok(Reply::Logs(logs)) => json(logs),
             Ok(Reply::Profile(profile)) => json(profile),
+            Ok(Reply::CVars(cvars)) => json(cvars),
             Ok(Reply::Capture { info, png }) => json_and_image(info, &png),
             Ok(Reply::Pixels(pixels)) => json(pixels),
             Ok(Reply::Compare { info, png }) => json_and_image(info, &png),

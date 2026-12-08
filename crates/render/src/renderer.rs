@@ -69,7 +69,7 @@ use crate::{
     },
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
-    settings::{DebugView, RENDER_SIDE, RenderSettings, RenderSize},
+    settings::{DebugView, Lighting, RENDER_SIDE, RenderSettings, RenderSize},
     shader::{ShaderError, Sources},
     timing::FrameQueries,
 };
@@ -263,6 +263,7 @@ pub(crate) struct DrawTarget<'t> {
     pub(crate) texture: &'t wgpu::Texture,
     pub(crate) camera: &'t Camera,
     pub(crate) settings: &'t RenderSettings,
+    pub(crate) lighting: &'t Lighting,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -866,6 +867,7 @@ impl Renderer {
     ) -> Result<Option<CaptureResult>, DrawError> {
         let pipelines = self.pipelines.as_ref().map_err(Clone::clone)?;
         let settings = target.settings;
+        let lighting = target.lighting;
         let window = SurfaceSize::new(target.texture.width(), target.texture.height())
             .ok_or(GraphError::Unsupported { texture: "window" })?;
         let size = render_size(settings.render_size, window);
@@ -878,17 +880,17 @@ impl Renderer {
         let aspect = size.width.get() as f32 / size.height.get() as f32;
         let (width, height) = (size.width.get(), size.height.get());
         let prepass = debug_view != DebugView::Wireframe;
-        let shadows_active = prepass && settings.shadows && settings.light.illuminance > 0.0;
+        let shadows_active = prepass && settings.shadows && lighting.light.illuminance > 0.0;
         let contact_active = shadows_active && settings.contact_shadows;
         let gtao_active = prepass
             && settings.ambient_occlusion
             && matches!(debug_view, DebugView::Lit | DebugView::AmbientOcclusion);
         let view_projection = target.camera.view_projection(aspect);
         let inv_view_projection = view_projection.inverse();
-        let sun_dir = settings.light.to_light.normalize_or(Vec3::Y);
+        let sun_dir = lighting.light.to_light.normalize_or(Vec3::Y);
         let altitude_km = camera_altitude_km(target.camera.position.y);
         let solar_irradiance =
-            settings.light.color * settings.light.illuminance * SOLAR_EXPOSURE_SCALE;
+            lighting.light.color * lighting.light.illuminance * SOLAR_EXPOSURE_SCALE;
         let atmosphere_created = self.atmosphere.ensure(
             gpu,
             &mut self.memory,
@@ -926,6 +928,7 @@ impl Renderer {
         let uniforms = frame_uniforms(
             target.camera,
             settings,
+            lighting,
             debug_view,
             view_projection,
             altitude_km,
@@ -939,8 +942,8 @@ impl Renderer {
             solar_irradiance,
             SkyParams {
                 mode: if equirect { SKY_MODE_EQUIRECTANGULAR } else { SKY_MODE_PROCEDURAL },
-                intensity: settings.sky_intensity,
-                rotation_radians: settings.sky_rotation_degrees.to_radians(),
+                intensity: lighting.sky_intensity,
+                rotation_radians: lighting.sky_rotation_degrees.to_radians(),
             },
         );
         gpu.queue.write_buffer(
@@ -955,8 +958,8 @@ impl Renderer {
         };
         let ibl_dirty = self.ibl.prepare(
             atmosphere_dirty.sky_view,
-            settings.sky_intensity,
-            settings.sky_rotation_degrees,
+            lighting.sky_intensity,
+            lighting.sky_rotation_degrees,
         );
         let temporal_frame = self.shadow_frame_index % 64;
         if shadows_active {
@@ -1008,7 +1011,7 @@ impl Renderer {
         let shadow_frame = self.shadow_cache.compute(&ShadowFrameInput {
             camera: target.camera,
             aspect,
-            to_sun: settings.light.to_light,
+            to_sun: lighting.light.to_light,
             enabled: shadows_active,
             contact_enabled: contact_active,
             temporal_frame,
@@ -1027,7 +1030,7 @@ impl Renderer {
             }
         }
         let bend_dispatches = contact_active.then(|| {
-            build_bend_dispatches(view_projection, settings.light.to_light, width, height)
+            build_bend_dispatches(view_projection, lighting.light.to_light, width, height)
         });
         if let Some(list) = &bend_dispatches {
             for (index, dispatch) in list.as_slice().iter().enumerate() {
@@ -2557,12 +2560,13 @@ fn letterbox(size: SurfaceSize, window: SurfaceSize) -> [f32; 4] {
 fn frame_uniforms(
     camera: &Camera,
     settings: &RenderSettings,
+    lighting: &Lighting,
     debug_view: DebugView,
     view_projection: Mat4,
     altitude_km: f32,
     equirect: bool,
 ) -> FrameUniforms {
-    let light = settings.light;
+    let light = lighting.light;
     let attenuated_light = if equirect {
         light.color * light.illuminance
     } else {
@@ -2573,7 +2577,7 @@ fn frame_uniforms(
     FrameUniforms {
         view_projection: view_projection.to_cols_array_2d(),
         camera_position: camera.position.to_array(),
-        exposure: settings.exposure(),
+        exposure: lighting.exposure(),
         to_light: light.to_light.to_array(),
         debug_view: debug_view.shader_value(),
         light: attenuated_light.to_array(),

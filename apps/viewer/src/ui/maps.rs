@@ -33,6 +33,7 @@ pub enum PanelAction {
     OpenLibraryFolder,
     JumpToView(String),
     ClearEnvironment,
+    RestoreDefaults,
 }
 
 pub fn show_maps(

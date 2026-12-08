@@ -1,22 +1,22 @@
-use std::{path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use assets::{LibraryMap, RecentMap};
+use cvars::{Kind, Range, Registry, Source, Value};
 use glam::Vec3;
 use mcp::{
-    CategoryMemory, FrameLimit, FrameState, LightState, MapEntry, MapList, MapLoadStatus, MapState,
-    MemoryResource, ObjectState, Objects, PassMs, PassResource, Profile, ProfileQuery, Resources,
-    SavedViewState, SettingsChange, SettingsState, StatsMs, TextureResource, VramState,
+    CVarState, CVarValue, CategoryMemory, FrameState, LightState, LightingChange, LightingState,
+    MapEntry, MapList, MapLoadStatus, MapState, MemoryResource, ObjectState, Objects, PassMs,
+    PassResource, Profile, ProfileQuery, Resources, SavedViewState, StatsMs, TextureResource,
+    VramState,
 };
 use profiler::{FrameRecord, GpuFrame, PassMean, Profiler, Stats, Summary, Vram};
-use render::{
-    DebugView, DirectionalLight, MemoryCategory, RenderSize, ResourcesSnapshot, SurfaceSize,
-    ToneMapper,
-};
+use render::{DebugView, DirectionalLight, Lighting, MemoryCategory, ResourcesSnapshot};
 use world::World;
 
 use crate::{
+    lighting::LightingPatch,
     loading::{self, LoadPhase, MapStatus},
-    settings::{Settings, SettingsPatch},
+    settings::Settings,
     views::View,
 };
 
@@ -32,90 +32,81 @@ pub fn saved_views(views: &[View]) -> Vec<SavedViewState> {
         .collect()
 }
 
-pub fn settings_state(settings: &Settings) -> SettingsState {
-    let render = &settings.render;
-    SettingsState {
-        ev100: render.ev100,
-        light: LightState {
-            direction: render.light.to_light.to_array(),
-            color: render.light.color.to_array(),
-            illuminance: render.light.illuminance,
-        },
-        fov_degrees: settings.fov_degrees,
-        render_size: match render.render_size {
-            RenderSize::Window => mcp::RenderSize::Window,
-            RenderSize::Fixed(size) => {
-                mcp::RenderSize::Fixed { width: size.width.get(), height: size.height.get() }
+pub fn cvar_states(registry: &Registry<Settings>) -> Vec<CVarState> {
+    registry
+        .entries()
+        .into_iter()
+        .map(|entry| {
+            let (min, max) = match entry.range {
+                Range::Any => (None, None),
+                Range::Int(range) => (Some(*range.start() as f64), Some(*range.end() as f64)),
+                Range::Float(range) => (Some(*range.start()), Some(*range.end())),
+            };
+            let (kind, choices, format) = match entry.kind {
+                Kind::Bool => ("bool", Vec::new(), None),
+                Kind::Int => ("int", Vec::new(), None),
+                Kind::OptionalInt => ("optional_int", Vec::new(), None),
+                Kind::Float => ("float", Vec::new(), None),
+                Kind::Choice(names) => ("choice", names, None),
+                Kind::Text(hint) => ("text", Vec::new(), Some(hint)),
+            };
+            CVarState {
+                name: entry.name,
+                help: entry.help,
+                kind,
+                min,
+                max,
+                choices,
+                format,
+                value: mcp_value(entry.value),
+                source: match entry.source {
+                    Source::Default => "default",
+                    Source::User => "user",
+                    Source::Session => "session",
+                },
             }
-        },
-        frame_limit: settings.frame_limit.map_or(FrameLimit::Off, FrameLimit::Fps),
-        vsync: settings.vsync,
-        tone_mapper: match render.tone_mapper {
-            ToneMapper::AgX => mcp::ToneMapper::Agx,
-            ToneMapper::PbrNeutral => mcp::ToneMapper::PbrNeutral,
-        },
-        debug_view: match render.debug_view {
-            DebugView::Lit => mcp::DebugView::Lit,
-            DebugView::BaseColor => mcp::DebugView::BaseColor,
-            DebugView::Normal => mcp::DebugView::Normal,
-            DebugView::Roughness => mcp::DebugView::Roughness,
-            DebugView::Metallic => mcp::DebugView::Metallic,
-            DebugView::Depth => mcp::DebugView::Depth,
-            DebugView::Brightness => mcp::DebugView::Brightness,
-            DebugView::Wireframe => mcp::DebugView::Wireframe,
-            DebugView::ShadowCascades => mcp::DebugView::ShadowCascades,
-            DebugView::ContactShadows => mcp::DebugView::ContactShadows,
-            DebugView::AmbientOcclusion => mcp::DebugView::AmbientOcclusion,
-        },
-        shadows: render.shadows,
-        contact_shadows: render.contact_shadows,
-        ambient_occlusion: render.ambient_occlusion,
-        sky_intensity: render.sky_intensity,
-        sky_rotation_degrees: render.sky_rotation_degrees,
-        panels: settings.panels,
-        profiler_window: settings.profiler_window,
+        })
+        .collect()
+}
+
+pub fn cvar_values(registry: &Registry<Settings>) -> BTreeMap<&'static str, CVarValue> {
+    registry.entries().into_iter().map(|entry| (entry.name, mcp_value(entry.value))).collect()
+}
+
+pub fn cvar_value(value: &CVarValue) -> Value {
+    match value {
+        CVarValue::Bool(value) => Value::Bool(*value),
+        CVarValue::Int(value) => Value::Int(*value),
+        CVarValue::Float(value) => Value::Float(*value),
+        CVarValue::Text(value) => Value::Text(value.clone()),
     }
 }
 
-pub fn settings_patch(
-    settings: &Settings,
-    change: &SettingsChange,
-) -> Result<SettingsPatch, &'static str> {
-    let current = &settings.render;
-    let render_size = match change.render_size {
-        None => None,
-        Some(mcp::RenderSize::Window) => Some(RenderSize::Window),
-        Some(mcp::RenderSize::Fixed { width, height }) => Some(RenderSize::Fixed(
-            SurfaceSize::new(width, height).ok_or("the render size can't be zero")?,
-        )),
-    };
-    Ok(SettingsPatch {
+pub fn lighting_state(lighting: &Lighting) -> LightingState {
+    LightingState {
+        ev100: lighting.ev100,
+        light: LightState {
+            direction: lighting.light.to_light.to_array(),
+            color: lighting.light.color.to_array(),
+            illuminance: lighting.light.illuminance,
+        },
+        sky_intensity: lighting.sky_intensity,
+        sky_rotation_degrees: lighting.sky_rotation_degrees,
+    }
+}
+
+pub fn lighting_patch(lighting: &Lighting, change: &LightingChange) -> LightingPatch {
+    let current = lighting.light;
+    LightingPatch {
         ev100: change.ev100,
         light: change.light.map(|light| DirectionalLight {
-            to_light: light.direction.map_or(current.light.to_light, Vec3::from_array),
-            color: light.color.map_or(current.light.color, Vec3::from_array),
-            illuminance: light.illuminance.unwrap_or(current.light.illuminance),
+            to_light: light.direction.map_or(current.to_light, Vec3::from_array),
+            color: light.color.map_or(current.color, Vec3::from_array),
+            illuminance: light.illuminance.unwrap_or(current.illuminance),
         }),
-        fov_degrees: change.fov_degrees,
-        render_size,
-        frame_limit: change.frame_limit.map(|limit| match limit {
-            FrameLimit::Off => None,
-            FrameLimit::Fps(fps) => Some(fps),
-        }),
-        vsync: change.vsync,
-        tone_mapper: change.tone_mapper.map(|tone_mapper| match tone_mapper {
-            mcp::ToneMapper::Agx => ToneMapper::AgX,
-            mcp::ToneMapper::PbrNeutral => ToneMapper::PbrNeutral,
-        }),
-        debug_view: change.debug_view.map(debug_view),
-        shadows: change.shadows,
-        contact_shadows: change.contact_shadows,
-        ambient_occlusion: change.ambient_occlusion,
         sky_intensity: change.sky_intensity,
         sky_rotation_degrees: change.sky_rotation_degrees,
-        panels: change.panels,
-        profiler_window: change.profiler_window,
-    })
+    }
 }
 
 pub fn debug_view(view: mcp::DebugView) -> DebugView {
@@ -348,30 +339,37 @@ fn memory_category_name(category: MemoryCategory) -> &'static str {
     }
 }
 
+fn mcp_value(value: Value) -> CVarValue {
+    match value {
+        Value::Bool(value) => CVarValue::Bool(value),
+        Value::Int(value) => CVarValue::Int(value),
+        Value::Float(value) => CVarValue::Float(value),
+        Value::Text(value) => CVarValue::Text(value),
+    }
+}
+
 fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
 #[cfg(test)]
 mod tests {
+    use cvars::Layer;
+
     use super::*;
+    use crate::settings;
 
     #[test]
-    fn ambient_occlusion_and_debug_view_round_trip_between_mcp_and_viewer() {
-        let mut settings = Settings::default();
-        assert!(settings_state(&settings).ambient_occlusion);
-
-        let change = SettingsChange {
-            ambient_occlusion: Some(false),
-            debug_view: Some(mcp::DebugView::AmbientOcclusion),
-            ..SettingsChange::default()
-        };
-        let patch = settings_patch(&settings, &change).expect("settings patch failed");
-        settings.apply(&patch).expect("apply patch failed");
-
-        let state = settings_state(&settings);
-        assert!(!state.ambient_occlusion);
-        assert_eq!(state.debug_view, mcp::DebugView::AmbientOcclusion);
-        assert_eq!(debug_view(state.debug_view), DebugView::AmbientOcclusion);
+    fn mcp_values_set_render_cvars() {
+        let mut registry = settings::registry().expect("building the registry failed");
+        let values = [
+            ("r.ambient_occlusion", CVarValue::Bool(false)),
+            ("r.viewmode", CVarValue::Text("ambient_occlusion".to_owned())),
+        ];
+        let applied = registry
+            .set(Layer::Session, values.iter().map(|(name, value)| (name, cvar_value(value))));
+        assert_eq!(applied, Ok(()));
+        assert!(!registry.settings().render.ambient_occlusion);
+        assert_eq!(registry.settings().render.debug_view, DebugView::AmbientOcclusion);
     }
 }
