@@ -8,8 +8,14 @@ struct ScalarTaaParams {
     near: f32,
     disocclusion_threshold: f32,
     variance_gamma: f32,
-    _pad: u32,
+    history_clamp: u32,
 }
+
+const HISTORY_CLAMP_VARIANCE: u32 = 0u;
+const HISTORY_CLAMP_MIN_MAX: u32 = 1u;
+const MIN_MAX_MOTION_SCALE: f32 = 100.0;
+const MIN_MAX_STILL_NUDGE: f32 = 2.625;
+const MIN_MAX_MOVING_NUDGE: f32 = 0.25;
 
 @group(0) @binding(0) var<uniform> params: ScalarTaaParams;
 @group(0) @binding(1) var current_value: texture_2d<f32>;
@@ -100,6 +106,21 @@ fn cs_scalar_taa(@builtin(global_invocation_id) gid: vec3u) {
 
     let history = history_sum / weight_sum;
 
+    var history_clamped: f32;
+    switch params.history_clamp {
+        case HISTORY_CLAMP_MIN_MAX: {
+            let motion = saturate(length(prev_uv - uv) * MIN_MAX_MOTION_SCALE);
+            history_clamped = min_max_clamp(history, current, coord, max_coord, motion);
+        }
+        case HISTORY_CLAMP_VARIANCE, default: {
+            history_clamped = variance_clamp(history, coord, max_coord);
+        }
+    }
+    let resolved = saturate(mix(history_clamped, current, params.blend_alpha));
+    textureStore(dst_value, coord, vec4f(resolved, 0.0, 0.0, 0.0));
+}
+
+fn variance_clamp(history: f32, coord: vec2i, max_coord: vec2i) -> f32 {
     var m1 = 0.0;
     var m2 = 0.0;
     for (var dy = -1; dy <= 1; dy = dy + 1) {
@@ -114,7 +135,28 @@ fn cs_scalar_taa(@builtin(global_invocation_id) gid: vec3u) {
     let variance = max(m2 / 9.0 - mu * mu, 0.0);
     let sigma = sqrt(variance);
     let clamp_extent = params.variance_gamma * sigma;
-    let history_clamped = clamp(history, mu - clamp_extent, mu + clamp_extent);
-    let resolved = saturate(mix(history_clamped, current, params.blend_alpha));
-    textureStore(dst_value, coord, vec4f(resolved, 0.0, 0.0, 0.0));
+    return clamp(history, mu - clamp_extent, mu + clamp_extent);
+}
+
+fn min_max_clamp(
+    history: f32,
+    current: f32,
+    coord: vec2i,
+    max_coord: vec2i,
+    motion: f32,
+) -> f32 {
+    var low = current;
+    var high = current;
+    var sum = 0.0;
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            let sample_coord = clamp(coord + vec2i(dx, dy), vec2i(0), max_coord);
+            let s = textureLoad(current_value, sample_coord, 0).r;
+            low = min(low, s);
+            high = max(high, s);
+            sum += s;
+        }
+    }
+    let nudge = mix(MIN_MAX_STILL_NUDGE, MIN_MAX_MOVING_NUDGE, motion) * abs(sum / 9.0 - current);
+    return clamp(history, low - nudge, high + nudge);
 }

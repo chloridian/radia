@@ -8,7 +8,7 @@ use crate::{
     camera::Camera,
     passes::{
         culling::{INDIRECT_ARGS_SIZE, MAX_OBJECTS, extract_frustum_planes},
-        taa::TemporalBlend,
+        taa::{HistoryClamp, TemporalBlend},
     },
 };
 
@@ -28,7 +28,7 @@ pub(crate) const SHADOW_DRAW_COUNTS_BYTES: u64 =
 pub(crate) const CONTACT_SHADOW_WORKGROUP_SIZE: u32 = 64;
 pub(crate) const MAX_BEND_DISPATCHES: usize = 8;
 pub(crate) const SHADOW_TEMPORAL_BLEND: TemporalBlend =
-    TemporalBlend { alpha: 0.12, variance_gamma: 1.25 };
+    TemporalBlend { alpha: 0.12, clamp: HistoryClamp::Variance { gamma: 1.25 } };
 
 const VERTICAL_SUN_THRESHOLD: f32 = 0.99;
 const SUN_DIR_EPSILON_SQ: f32 = 1e-8;

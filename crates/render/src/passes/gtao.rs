@@ -9,7 +9,7 @@ use crate::{
     device::{ErrorScope, Gpu},
     frame::SurfaceSize,
     memory::{GpuMemory, GpuSerial, MemoryCategory, MemoryError, Reservation},
-    passes::taa::{TemporalBlend, camera_jumped},
+    passes::taa::{HistoryClamp, TemporalBlend, camera_jumped},
     pipelines::Layouts,
 };
 
@@ -20,7 +20,7 @@ pub(crate) const GTAO_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R
 pub(crate) const GTAO_AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const GTAO_EDGES_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 pub(crate) const GTAO_TEMPORAL_BLEND: TemporalBlend =
-    TemporalBlend { alpha: 0.05, variance_gamma: 2.0 };
+    TemporalBlend { alpha: 0.05, clamp: HistoryClamp::MinMax };
 
 const GTAO_NAME: &str = "gtao targets";
 const GTAO_FALLBACK_NAME: &str = "gtao fallback";

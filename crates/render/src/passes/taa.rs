@@ -16,11 +16,19 @@ pub(crate) const DEFAULT_DISOCCLUSION_THRESHOLD: f32 = 0.02;
 
 const CAMERA_JUMP_DISTANCE_SQ: f32 = 4.0;
 const CAMERA_JUMP_ROTATION_DOT: f32 = 0.95;
+const HISTORY_CLAMP_VARIANCE: u32 = 0;
+const HISTORY_CLAMP_MIN_MAX: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum HistoryClamp {
+    Variance { gamma: f32 },
+    MinMax,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TemporalBlend {
     pub(crate) alpha: f32,
-    pub(crate) variance_gamma: f32,
+    pub(crate) clamp: HistoryClamp,
 }
 
 #[repr(C)]
@@ -35,7 +43,7 @@ pub(crate) struct ScalarTaaParams {
     pub(crate) near: f32,
     pub(crate) disocclusion_threshold: f32,
     pub(crate) variance_gamma: f32,
-    pub(crate) _pad: u32,
+    pub(crate) history_clamp: u32,
 }
 
 impl ScalarTaaParams {
@@ -48,6 +56,10 @@ impl ScalarTaaParams {
         reset: bool,
         blend: TemporalBlend,
     ) -> Self {
+        let (history_clamp, variance_gamma) = match blend.clamp {
+            HistoryClamp::Variance { gamma } => (HISTORY_CLAMP_VARIANCE, gamma),
+            HistoryClamp::MinMax => (HISTORY_CLAMP_MIN_MAX, 0.0),
+        };
         Self {
             inv_view_projection: inv_view_projection.to_cols_array_2d(),
             prev_view_projection: prev_view_projection.to_cols_array_2d(),
@@ -57,8 +69,8 @@ impl ScalarTaaParams {
             blend_alpha: blend.alpha,
             near: Camera::NEAR,
             disocclusion_threshold: DEFAULT_DISOCCLUSION_THRESHOLD,
-            variance_gamma: blend.variance_gamma,
-            _pad: 0,
+            variance_gamma,
+            history_clamp,
         }
     }
 }
@@ -283,20 +295,27 @@ mod tests {
         assert_eq!(size_of::<ScalarTaaParams>() % 16, 0);
         assert_eq!(size_of::<ScalarTaaParams>(), 160);
 
-        let blend = TemporalBlend { alpha: 0.12, variance_gamma: 1.5 };
-        let reset_params =
-            ScalarTaaParams::new(Mat4::IDENTITY, Mat4::IDENTITY, 1920, 1080, true, blend);
-        assert_eq!(reset_params.width, 1920);
-        assert_eq!(reset_params.height, 1080);
-        assert_eq!(reset_params.reset, 1);
-        assert_eq!(reset_params.blend_alpha, 0.12);
-        assert_eq!(reset_params.variance_gamma, 1.5);
-        assert_eq!(reset_params.near, Camera::NEAR);
-        assert_eq!(reset_params.disocclusion_threshold, DEFAULT_DISOCCLUSION_THRESHOLD);
+        let cases = [
+            (HistoryClamp::Variance { gamma: 1.5 }, HISTORY_CLAMP_VARIANCE, 1.5),
+            (HistoryClamp::MinMax, HISTORY_CLAMP_MIN_MAX, 0.0),
+        ];
+        for (clamp, history_clamp, variance_gamma) in cases {
+            let blend = TemporalBlend { alpha: 0.12, clamp };
+            let reset_params =
+                ScalarTaaParams::new(Mat4::IDENTITY, Mat4::IDENTITY, 1920, 1080, true, blend);
+            assert_eq!(reset_params.width, 1920);
+            assert_eq!(reset_params.height, 1080);
+            assert_eq!(reset_params.reset, 1);
+            assert_eq!(reset_params.blend_alpha, 0.12);
+            assert_eq!(reset_params.history_clamp, history_clamp);
+            assert_eq!(reset_params.variance_gamma, variance_gamma);
+            assert_eq!(reset_params.near, Camera::NEAR);
+            assert_eq!(reset_params.disocclusion_threshold, DEFAULT_DISOCCLUSION_THRESHOLD);
 
-        let steady_params =
-            ScalarTaaParams::new(Mat4::IDENTITY, Mat4::IDENTITY, 1920, 1080, false, blend);
-        assert_eq!(steady_params.reset, 0);
+            let steady_params =
+                ScalarTaaParams::new(Mat4::IDENTITY, Mat4::IDENTITY, 1920, 1080, false, blend);
+            assert_eq!(steady_params.reset, 0);
+        }
     }
 
     #[test]
