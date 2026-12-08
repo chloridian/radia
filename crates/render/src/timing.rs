@@ -210,7 +210,7 @@ impl GpuTimer {
                 let (chunks, _) = view.as_chunks::<TIMESTAMP_BYTES>();
                 self.timestamps.extend(chunks.iter().map(|&chunk| u64::from_le_bytes(chunk)));
             }
-            Err(error) => debug!("reading GPU timestamps failed: {error}"),
+            Err(error) => debug!(%error, "reading GPU timestamps failed"),
         }
         buffer.unmap();
         GpuTimes::from_timestamps(entries, &self.timestamps, self.period)

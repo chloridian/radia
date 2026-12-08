@@ -423,7 +423,7 @@ pub enum SkippedObject {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum AssemblyError {
-    #[error("the scene has more meshes, materials or objects than Radia can number")]
+    #[error("the scene has more than 4,294,967,295 meshes, materials or textures")]
     IdsExhausted,
 }
 

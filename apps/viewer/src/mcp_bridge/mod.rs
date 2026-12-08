@@ -37,7 +37,7 @@ impl McpBridge {
             None => Server::Off,
             Some(Ok(server)) => Server::Running(server),
             Some(Err(error)) => {
-                warn!("{error}");
+                warn!(%error, "the MCP server couldn't start");
                 Server::Failed(error.to_string())
             }
         };
@@ -146,7 +146,7 @@ impl McpBridge {
         if let Server::Running(server) = &self.server
             && let Some(reason) = server.exited()
         {
-            error!("{reason}");
+            error!(%reason, "the MCP server stopped");
             self.server = Server::Failed(reason.to_owned());
         } else if drained == QUEUE_LIMIT {
             (self.wake)();

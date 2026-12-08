@@ -61,7 +61,7 @@ impl Capabilities {
 
 #[derive(Debug, Error)]
 pub(crate) enum GpuError {
-    #[error("no GPU supports what Radia needs: {0}")]
+    #[error("no GPU supports what the renderer needs: {0}")]
     NoAdapter(String),
     #[error("the GPU device couldn't be created: {0}")]
     NoDevice(#[from] wgpu::RequestDeviceError),
@@ -141,7 +141,7 @@ impl UncapturedErrors {
                 .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok()
         {
-            error!(count, "uncaptured GPU error: {error}");
+            error!(count, %error, "uncaptured GPU error");
         }
     }
 }
@@ -192,7 +192,7 @@ impl Gpu {
         let mut required_features = capabilities.features();
         required_features.set(wgpu::Features::PIPELINE_CACHE, pipeline_cache);
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("radia"),
+            label: Some("device"),
             required_features,
             required_limits: wgpu::Limits {
                 max_binding_array_elements_per_shader_stage: TEXTURE_SLOTS,
@@ -229,7 +229,7 @@ impl Gpu {
 
     pub(crate) fn poll_now(&self) {
         if let Err(error) = self.device.poll(wgpu::PollType::Poll) {
-            debug!("polling the GPU device failed: {error}");
+            debug!(%error, "polling the GPU device failed");
         }
     }
 }

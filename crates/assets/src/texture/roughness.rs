@@ -65,7 +65,7 @@ pub fn process_roughness_metallic(
             }
         }
     };
-    let active_normal = if matches!(bake, Bake::Applied) { normal } else { None };
+    let active_normal = if bake == Bake::Applied { normal } else { None };
     let mut plane = build_level0(roughness, metallic, l0_w, l0_h);
     if l0_w != r_header.width || l0_h != r_header.height {
         plane.clamp_unit();

@@ -336,7 +336,7 @@ impl ActiveDevice {
             .texture(&self.gpu, memory, last_submitted, size, self.window_format)
             .map(Target::OffScreen)
             .map_err(|error| {
-                warn!("{error}");
+                warn!(%error, "the off-screen target couldn't be created");
                 NotReady::OffScreenFailed
             })
     }

@@ -195,7 +195,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Gets the result of an earlier change: waiting, applied with the first frame that uses it, failed, not applied, or unknown. Radia keeps the last 256 results."
+        description = "Gets the result of an earlier change: waiting, applied with the first frame that uses it, failed, not applied, or unknown. The last 256 results are kept."
     )]
     async fn get_change(
         &self,
@@ -251,7 +251,7 @@ impl Tools {
                 cvars.retain(|cvar| cvar.name.starts_with(&prefix));
                 json(cvars)
             }
-            Ok(_) => Err(ErrorData::internal_error("Radia sent the wrong reply", None)),
+            Ok(_) => Err(ErrorData::internal_error("the engine sent the wrong reply", None)),
             Err(error) => Ok(failed(&error)),
         }
     }
@@ -532,7 +532,7 @@ impl Tools {
         self.read(Request::SimulateDeviceLoss, cancel).await
     }
 
-    #[tool(description = "Replies, then closes Radia.")]
+    #[tool(description = "Replies, then quits.")]
     async fn quit(&self, cancel: CancellationToken) -> Result<CallToolResult, ErrorData> {
         self.read(Request::Quit, cancel).await
     }
@@ -570,9 +570,7 @@ impl Tools {
             Ok(Reply::Recording(recording)) => json(RecordingReply { recording }),
             Ok(Reply::Benchmark(status)) => json(status),
             Ok(Reply::DeviceLossSimulated(generation)) => json(DeviceLossReply { generation }),
-            Ok(Reply::Quitting) => {
-                Ok(CallToolResult::success(vec![ContentBlock::text("Radia is closing")]))
-            }
+            Ok(Reply::Quitting) => Ok(CallToolResult::success(vec![ContentBlock::text("closing")])),
             Err(error) => Ok(failed(&error)),
         }
     }
@@ -588,7 +586,7 @@ impl Tools {
                 vec![ContentBlock::text(format!("change {} failed: {error}", change.get()))],
             )),
             Ok(Reply::Change(change, status)) => json(ChangeReply { change, status }),
-            Ok(_) => Err(ErrorData::internal_error("Radia sent the wrong reply", None)),
+            Ok(_) => Err(ErrorData::internal_error("the engine sent the wrong reply", None)),
             Err(ToolError::TimedOut) => {
                 Ok(CallToolResult::error(vec![ContentBlock::text(format!(
                     "timed_out: change {} may still have been applied; check it with get_change",

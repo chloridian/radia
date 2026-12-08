@@ -8,7 +8,7 @@ use std::{
 use super::{Cache, CacheError, ContentHash, io_error, write_atomic};
 use crate::{le_bytes::LeBytes, paths};
 
-const STAMP_MAGIC: [u8; 8] = *b"RADIASRC";
+const STAMP_MAGIC: [u8; 8] = *b"ASSETSRC";
 const STAMP_FORMAT_VERSION: u32 = 1;
 const MAX_STAMP_PATH_BYTES: u32 = 32_768;
 const STAMP_FIXED_BYTES: u64 = 68;

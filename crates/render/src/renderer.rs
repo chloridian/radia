@@ -2527,7 +2527,7 @@ fn cached_copy_group(
 
 fn report(slot: &mut Option<String>, message: String) {
     if slot.as_ref() != Some(&message) {
-        error!("{message}");
+        error!(reason = %message, "rendering failed");
         *slot = Some(message);
     }
 }

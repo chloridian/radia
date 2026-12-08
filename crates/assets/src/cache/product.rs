@@ -13,7 +13,7 @@ use super::{
 };
 use crate::le_bytes::LeBytes;
 
-const MAGIC: [u8; 8] = *b"RADIAPRD";
+const MAGIC: [u8; 8] = *b"ASSETPRD";
 const PRODUCT_FORMAT_VERSION: u32 = 1;
 const HEADER_BYTES: usize = 56;
 const MAX_PRODUCT_BYTES: u64 = 1 << 30;

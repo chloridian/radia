@@ -1,4 +1,4 @@
-Radia's Rust APIs and code follow idiomatic Rust conventions and the [Rust Style Guide](https://doc.rust-lang.org/style-guide/items.html), prioritizing clarity at the point of use, progressive disclosure, and restraint. Formatting and baseline lints live in `rustfmt.toml` and the workspace `Cargo.toml`. This guide covers what tooling does not enforce.
+The engine's Rust APIs and code follow idiomatic Rust conventions and the [Rust Style Guide](https://doc.rust-lang.org/style-guide/items.html), prioritizing clarity at the point of use, progressive disclosure, and restraint. Formatting and baseline lints live in `rustfmt.toml` and the workspace `Cargo.toml`. This guide covers what tooling does not enforce.
 
 Apply these rules strictly to `pub` items at crate boundaries in `crates/*`. Use lighter judgment for private and `pub(crate)` helpers where a single caller already makes the intent obvious.
 
@@ -149,7 +149,7 @@ pub fn open(path: impl AsRef<Path>) -> Result<AssetFile, AssetError> { ... }
 
 Every `pub` item is a long-term commitment. Keep crate boundaries small, cohesive, and opinionated.
 
-- Design for concrete callers in Radia, not hypothetical future users.
+- Design for concrete callers in this repository, not hypothetical future users.
 - Provide one obvious way to perform each operation. Do not add convenience wrappers or duplicate methods unless call sites prove the need.
 - Avoid speculative traits. Introduce a trait only when at least two real implementations or a concrete test seam require it.
 - Expose data through methods when invariants matter. Prefer public fields on simple value and configuration structs that have no invariants to protect; do not add getters and setters without a concrete reason.
@@ -168,7 +168,7 @@ Every `pub` item is a long-term commitment. Keep crate boundaries small, cohesiv
 
 ## Logging and tracing
 
-Radia uses `tracing` for logs and `profiler` for frame scopes. Keep logs structured, searchable, and low-noise.
+The engine uses `tracing` for logs and `profiler` for frame scopes. Keep logs structured, searchable, and low-noise.
 
 - **Log levels**:
   - `error`: an operation failed and could not recover (device lost, corrupt asset, failed save).

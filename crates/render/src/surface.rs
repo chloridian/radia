@@ -219,7 +219,7 @@ impl WindowSurface {
 
     fn failed(&mut self, message: &str) -> Acquired {
         self.failures += 1;
-        warn!(failures = self.failures, "{message}");
+        warn!(failures = self.failures, reason = %message, "the window surface failed");
         if self.failures < FAILURES_BEFORE_REPLACING {
             return Acquired::NotReady(NotReady::SurfaceError);
         }

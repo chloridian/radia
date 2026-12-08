@@ -376,7 +376,7 @@ async fn serve_listener(
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => stream,
                 Err(error) => {
-                    debug!("MCP accept failed: {error}");
+                    debug!(%error, "MCP accept failed");
                     continue;
                 }
             },
@@ -405,13 +405,13 @@ async fn serve_connection(
     tokio::select! {
         result = connection.as_mut() => {
             if let Err(error) = result {
-                debug!("MCP connection closed: {error}");
+                debug!(%error, "MCP connection closed");
             }
         }
         () = shutdown.cancelled() => {
             connection.as_mut().graceful_shutdown();
             if let Ok(Err(error)) = time::timeout(SHUTDOWN_TIMEOUT, connection).await {
-                debug!("MCP connection closed during shutdown: {error}");
+                debug!(%error, "MCP connection closed during shutdown");
             }
         }
     }

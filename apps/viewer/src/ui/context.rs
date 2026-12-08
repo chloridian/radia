@@ -38,7 +38,7 @@ impl Ui {
         if let Some(error) = &error
             && self.overlay_error.as_ref() != Some(error)
         {
-            warn!("the panels can't be drawn: {error}");
+            warn!(%error, "the panels can't be drawn");
         }
         self.overlay_error = error;
     }

@@ -320,7 +320,7 @@ mod tests {
         let buffer = LogBuffer::new(Instant::now());
         for index in 0..MAX_ENTRIES + 5 {
             let level = if index % 2 == 0 { LogLevel::Warn } else { LogLevel::Debug };
-            buffer.push(level, "radia", index.to_string());
+            buffer.push(level, "viewer", index.to_string());
         }
         let all = LogQuery { after: 0, min_level: LogLevel::Trace, limit: 3 };
         let logs = buffer.query(all);
@@ -334,7 +334,7 @@ mod tests {
         let last = buffer.query(LogQuery { after: 2005, ..all });
         assert_eq!((last.entries.len(), last.next_after), (0, 2005));
         for _ in 0..MAX_ENTRIES {
-            buffer.push(LogLevel::Error, "radia", "x".repeat(MAX_BYTES));
+            buffer.push(LogLevel::Error, "viewer", "x".repeat(MAX_BYTES));
         }
         let entries = buffer.entries.lock().unwrap();
         assert!(entries.bytes <= MAX_BYTES);

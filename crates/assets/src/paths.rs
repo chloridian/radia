@@ -145,9 +145,9 @@ mod tests {
     fn verbatim_prefix_is_dropped_only_from_plain_drive_paths() {
         let long = format!(r"\\?\C:\{}", "a".repeat(300));
         let cases = [
-            (r"\\?\C:\Radia\maps\sponza.map", r"C:\Radia\maps\sponza.map"),
+            (r"\\?\C:\Game\maps\sponza.map", r"C:\Game\maps\sponza.map"),
             (r"\\?\C:\", r"C:\"),
-            (r"C:\Radia", r"C:\Radia"),
+            (r"C:\Game", r"C:\Game"),
             (r"\\?\UNC\server\share\a", r"\\?\UNC\server\share\a"),
             (r"\\?\C:\maps\con.map", r"\\?\C:\maps\con.map"),
             (r"\\?\C:\maps\trailing.", r"\\?\C:\maps\trailing."),

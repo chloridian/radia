@@ -1,4 +1,4 @@
-`apps/viewer` is a desktop game editor and creation IDE built in `egui`. Radia will also host the social game's own interface later. These guidelines govern how Radia's desktop interface is structured, styled, and operated around a 3D viewport-first workflow.
+`apps/viewer` is a desktop game editor and creation IDE built in `egui`. The engine will also host the social game's own interface later. These guidelines govern how its desktop interface is structured, styled, and operated around a 3D viewport-first workflow.
 
 Exact colors, spacing numbers, and font sizes live in `apps/viewer/src/ui/theme.rs`. Treat `theme.rs` as the single source of truth for visual tokens so this document does not drift from code.
 

@@ -469,7 +469,7 @@ impl Captures {
         let worker = match CaptureWorker::spawn(wake) {
             Ok(worker) => WorkerState::Running(worker),
             Err(error) => {
-                error!("the capture worker couldn't start: {error}");
+                error!(%error, "the capture worker couldn't start");
                 WorkerState::Unavailable(format!("capture worker couldn't start: {error}"))
             }
         };
@@ -707,7 +707,7 @@ impl Captures {
             }
         }
         if let Some(reason) = exited {
-            error!("{reason}");
+            error!(%reason, "the capture worker stopped");
             self.worker = WorkerState::Unavailable(reason.to_owned());
             self.fail_worker_jobs(reason);
         }

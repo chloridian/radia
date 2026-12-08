@@ -601,9 +601,9 @@ pub struct BenchmarkReport {
 pub enum ToolError {
     #[error("busy: too many requests are waiting, try again")]
     Busy,
-    #[error("timed_out: Radia didn't answer in time")]
+    #[error("timed_out: the engine didn't answer in time")]
     TimedOut,
-    #[error("closed: Radia is closing")]
+    #[error("closed: the engine is closing")]
     Closed,
     #[error("invalid_arguments: {0}")]
     InvalidArguments(String),

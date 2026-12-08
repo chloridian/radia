@@ -7,7 +7,7 @@ use tracing::error;
 use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 
 pub fn show_before_event_loop(message: &str) {
-    error!("{message}");
+    error!(reason = %message, "fatal error");
     #[cfg(target_os = "windows")]
     message_box(message);
     #[cfg(not(target_os = "windows"))]
@@ -39,6 +39,7 @@ fn message_box(message: &str) {
         MessageBoxW(ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR)
     };
     if result == 0 {
-        error!("the error message couldn't be shown: {}", io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        error!(%error, "the error message couldn't be shown");
     }
 }

@@ -271,7 +271,7 @@ fn run_worker(shared: &Shared, handoff: &SyncSender<Loaded>, exit: SyncSender<()
             Ok(Some(loaded)) => loaded,
             Ok(None) => continue,
             Err(_) => {
-                error!("asset worker panicked while importing {label}");
+                error!(%label, "asset worker panicked while importing");
                 shared.panicked_jobs.fetch_add(1, Ordering::Relaxed);
                 continue;
             }

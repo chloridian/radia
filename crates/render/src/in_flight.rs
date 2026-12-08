@@ -16,7 +16,7 @@ const WAIT_LIMIT: Duration = Duration::from_secs(1);
 pub(crate) enum SlotError {
     #[error("the GPU device was lost")]
     DeviceLost,
-    #[error("Radia is closing")]
+    #[error("the renderer is closing")]
     Closing,
     #[error("waiting for the GPU failed: {0}")]
     Poll(#[from] wgpu::PollError),
@@ -45,7 +45,7 @@ impl InFlight {
                     self.submissions.pop_front();
                 }
                 Err(wgpu::PollError::Timeout) => {
-                    warn!("the GPU hasn't finished a frame after {WAIT_LIMIT:?}");
+                    warn!(limit = ?WAIT_LIMIT, "the GPU hasn't finished a frame in time");
                     if gpu.lost.is_lost() {
                         return Err(SlotError::DeviceLost);
                     }

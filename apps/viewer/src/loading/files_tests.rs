@@ -22,7 +22,7 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
         let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let path = env::temp_dir().join(format!("radia-viewer-files-{}-{id}", process::id()));
+        let path = env::temp_dir().join(format!("viewer-files-{}-{id}", process::id()));
         fs::create_dir_all(&path).expect("creating temp dir failed");
         Self(path)
     }

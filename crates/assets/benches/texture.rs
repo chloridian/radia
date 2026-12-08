@@ -140,7 +140,7 @@ fn texture_from_bytes_2k(bencher: Bencher) {
 
 #[divan::bench(sample_count = 3, sample_size = 1)]
 fn import_base_color_4k(bencher: Bencher) {
-    let dir = env::temp_dir().join("radia-bench-import");
+    let dir = env::temp_dir().join("assets-bench-import");
     fs::create_dir_all(&dir).expect("creating bench temp folder failed");
     let image = dir.join("base_color_4k.png");
     fs::write(&image, synthetic_rgba_png()).expect("writing bench 4K PNG failed");

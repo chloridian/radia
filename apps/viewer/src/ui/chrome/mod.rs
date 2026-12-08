@@ -42,7 +42,7 @@ pub fn apply(window: &Window, action: WindowAction) -> bool {
         WindowAction::Close => return true,
     };
     if let Err(error) = result {
-        warn!("the window can't be moved or resized: {error}");
+        warn!(%error, "the window can't be moved or resized");
     }
     false
 }

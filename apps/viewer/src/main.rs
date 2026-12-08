@@ -55,19 +55,22 @@ impl Launch {
                 match args.next() {
                     Some(value) => match value.into_string() {
                         Ok(value) => map = Some(value),
-                        Err(_) => warn!("{MAP_FLAG} value isn't valid UTF-8, so it was ignored"),
+                        Err(_) => warn!(
+                            flag = MAP_FLAG,
+                            "flag value isn't valid UTF-8, so it was ignored"
+                        ),
                     },
-                    None => warn!("{MAP_FLAG} needs a value, so it was ignored"),
+                    None => warn!(flag = MAP_FLAG, "flag needs a value, so it was ignored"),
                 }
             } else if arg == LIBRARY_FLAG {
                 match args.next() {
                     Some(value) => library = Some(PathBuf::from(value)),
-                    None => warn!("{LIBRARY_FLAG} needs a value, so it was ignored"),
+                    None => warn!(flag = LIBRARY_FLAG, "flag needs a value, so it was ignored"),
                 }
             }
         }
         if headless && !cfg!(debug_assertions) {
-            warn!("{HEADLESS_FLAG} only works in dev builds, so it was ignored");
+            warn!(flag = HEADLESS_FLAG, "flag only works in dev builds, so it was ignored");
         }
         let headless = headless && cfg!(debug_assertions);
         let mcp = cfg!(debug_assertions) || mcp_flag;
@@ -82,7 +85,8 @@ fn main() -> ExitCode {
     match run(logs, launch) {
         Ok(code) => code,
         Err(error) if headless => {
-            tracing::error!("{error:#}");
+            let error = format!("{error:#}");
+            tracing::error!(%error, "the engine couldn't run");
             ExitCode::FAILURE
         }
         Err(error) => {

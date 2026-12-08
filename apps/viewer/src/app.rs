@@ -74,7 +74,7 @@ impl App {
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, message: &str) {
-        error!("{message}");
+        error!(reason = %message, "fatal error");
         self.exit_code = ExitCode::FAILURE;
         if self.launch.headless {
             let timed_out = match mem::replace(&mut self.state, State::Closed) {
@@ -110,7 +110,7 @@ impl App {
         }) {
             Ok(shown) => shown,
             Err(error) => {
-                error!("the error message couldn't be shown: {error}");
+                error!(%error, "the error message couldn't be shown");
                 false
             }
         };

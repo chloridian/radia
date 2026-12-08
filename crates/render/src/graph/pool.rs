@@ -138,7 +138,7 @@ impl TexturePool {
             .device
             .poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(WAIT_LIMIT) })
         {
-            debug!("waiting for the GPU to free render targets failed: {poll_error}");
+            debug!(error = %poll_error, "waiting for the GPU to free render targets failed");
         }
         if gpu.lost.is_lost() {
             return Err(error.into());

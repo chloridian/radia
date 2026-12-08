@@ -1,14 +1,14 @@
-A live check runs Radia and proves a change through MCP: capture images, compare them, read raw values and measure. Use it for anything tests shouldn't cover, such as visuals, GPU behavior, shaders and performance. [architecture/mcp.md](architecture/mcp.md) lists every tool, limit and error code.
+A live check runs the engine and proves a change through MCP: capture images, compare them, read raw values and measure. Use it for anything tests shouldn't cover, such as visuals, GPU behavior, shaders and performance. [architecture/mcp.md](architecture/mcp.md) lists every tool, limit and error code.
 
-## Start Radia
+## Start the engine
 
 | Command | Use it for |
 | --- | --- |
-| `cargo run -- --headless` | Most checks. The window stays hidden and Radia renders only when a tool needs a frame |
+| `cargo run -- --headless` | Most checks. The window stays hidden and the engine renders only when a tool needs a frame |
 | `cargo run` | Checks that need a visible window: resizing, minimizing, input, the F12 profiler window |
 | `cargo run --release -- --mcp` | Performance. Release builds serve MCP only with `--mcp` |
 
-Each one serves MCP on `http://127.0.0.1:47100/mcp`. Only one Radia can hold the port. A second one runs without MCP and shows why in its side panel, so close any other Radia first.
+Each one serves MCP on `http://127.0.0.1:47100/mcp`. Only one running instance can hold the port. A second one runs without MCP and shows why in its side panel, so close any other instance first.
 
 Call `get_state` before anything else. It returns the frame ID, camera, settings, saved views, GPU capabilities, device status and any draw error. A draw error means the frame is broken before you've changed anything.
 
@@ -54,7 +54,7 @@ Release builds embed WGSL, so an edit there changes nothing until you rebuild.
 Profile in a release build (`cargo run --release -- --mcp`) with no builds, tests or other GPU work running. Debug timings are only good for comparing with other debug timings.
 
 1. Call `start_recording`. The profiler records nothing until you do.
-2. Put Radia in the state you want to measure: a saved view, a setting, a shader reload or a resize.
+2. Put the engine in the state you want to measure: a saved view, a setting, a shader reload or a resize.
 3. Call `get_profile`. `frames` sets how many of the newest frames to summarize, up to 2,000. `recent` lists up to 100 frames one by one, which shows a spike that an average hides.
 4. Call `stop_recording`.
 
@@ -67,7 +67,7 @@ Profile in a release build (`cargo run --release -- --mcp`) with no builds, test
 | `gpu_passes` | Mean GPU time per render pass, by name and category |
 | `input_delay` | Time from main applying input to the present of the frame that shows it |
 | `gpu_missing`, `dropped_timings` | Gaps in the data. Both should be 0 or close to it; if not, the profile is incomplete |
-| `ram_bytes`, `vram` | Process RAM, and VRAM from Radia's budgets, `wgpu`'s allocator and the OS |
+| `ram_bytes`, `vram` | Process RAM, and VRAM from the engine's budgets, `wgpu`'s allocator and the OS |
 
 To check a change to the profiler itself:
 

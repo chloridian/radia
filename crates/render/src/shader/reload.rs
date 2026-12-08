@@ -55,7 +55,7 @@ impl RunningReloader {
             && let Some(reason) = self.exit.get()
         {
             self.exit_logged = true;
-            warn!("{reason}");
+            warn!(%reason, "shader reloading stopped");
         }
         reload
     }
@@ -179,7 +179,7 @@ impl Reloader {
                 pending_check: None,
             }),
             Err(error) => {
-                error!("shader reloading couldn't start: {error}");
+                error!(%error, "shader reloading couldn't start");
                 None
             }
         };

@@ -104,7 +104,7 @@ impl Input {
             && let Err(error) = window.set_cursor_position(wrapped)
             && !mem::replace(&mut self.wrap_failed, true)
         {
-            warn!("the pointer can't wrap at the window edge: {error}");
+            warn!(%error, "the pointer can't wrap at the window edge");
         }
     }
 }

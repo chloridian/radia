@@ -388,7 +388,7 @@ impl Loader {
                         }
                     }
                     Some(Err(error)) => {
-                        error!(frame = frame.get(), "the scene failed to load: {error}");
+                        error!(frame = frame.get(), %error, "the scene failed to load");
                         *state = TestSceneState::Failed;
                     }
                     None => {}
@@ -412,7 +412,7 @@ impl Loader {
                             }
                         }
                         Some(Err(error)) => {
-                            error!(frame = frame.get(), "the scene failed to load: {error}");
+                            error!(frame = frame.get(), %error, "the scene failed to load");
                             scene.replace = ReplaceState::Failed;
                         }
                         None => {}

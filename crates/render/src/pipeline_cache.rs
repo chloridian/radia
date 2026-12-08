@@ -168,7 +168,7 @@ mod tests {
     impl TempDir {
         fn new(label: &str) -> Self {
             let seq = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            let path = env::temp_dir().join(format!("radia-{label}-{}-{seq}", process::id()));
+            let path = env::temp_dir().join(format!("render-{label}-{}-{seq}", process::id()));
             fs::create_dir_all(&path).expect("create temp dir");
             Self(path)
         }

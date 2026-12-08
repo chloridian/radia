@@ -226,7 +226,7 @@ impl<O: Overlay> OverlayHost<O> {
         }) {
             Ok(()) => self.state = State::NeedsRebuild { retried: false },
             Err(error) => {
-                warn!("{error}");
+                warn!(%error, "the overlay couldn't handle the lost device");
                 self.state = State::Hidden;
             }
         }

@@ -154,7 +154,7 @@ pub fn peak_bytes(kind: TextureKind, sources: &[ImageHeader]) -> u64 {
         .saturating_mul(primary.depth.bytes_per_sample() as u64)
         .saturating_mul(4);
     let mut peak = base_peak.saturating_add(png_scratch);
-    if matches!(kind, TextureKind::RoughnessMetallic)
+    if kind == TextureKind::RoughnessMetallic
         && let Some(&normal_src) = sources.get(1)
     {
         let normal_levels = size::mip_sizes(normal_src.width, normal_src.height);

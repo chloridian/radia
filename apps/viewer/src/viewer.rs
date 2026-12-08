@@ -344,7 +344,7 @@ impl Viewer {
         }
         let wanted = self.cvars.settings().profiler_window && !self.headless;
         if let Err(error) = self.profiler_window.sync(event_loop, &self.instance, wanted) {
-            warn!("{error}");
+            warn!(%error, "the profiler window can't be shown");
             self.show_profiler(false);
             self.profiler_error = Some(error.to_string());
         }
@@ -413,7 +413,7 @@ impl Viewer {
                         && !self.headless
                         && let Err(error) = self.profiler_window.device_ready(&self.instance)
                     {
-                        warn!("{error}");
+                        warn!(%error, "the profiler window can't be recreated after device recovery");
                         self.show_profiler(false);
                         self.profiler_error = Some(error.to_string());
                     }
@@ -727,7 +727,7 @@ impl Viewer {
         if let Some(error) = self.profiler_window.done(done.frame, done.profiler_window)
             && !device_lost
         {
-            warn!("{error}");
+            warn!(%error, "the profiler window failed to draw");
             self.show_profiler(false);
             self.profiler_error = Some(error.to_string());
         }

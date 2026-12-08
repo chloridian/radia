@@ -51,9 +51,9 @@ impl Importer {
 
     fn cache_failed(&self, error: &dyn Display) {
         if self.cache_warned.swap(true, Ordering::Relaxed) {
-            debug!("asset cache failed: {error}");
+            debug!(%error, "asset cache failed");
         } else {
-            warn!("asset cache failed: {error}");
+            warn!(%error, "asset cache failed");
         }
     }
 
