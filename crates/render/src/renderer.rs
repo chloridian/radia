@@ -49,7 +49,7 @@ use crate::{
             CACHED_CASCADE_COUNT, CACHED_CASCADE_START, CascadeCullMode, ContactShadowParams,
             MAX_BEND_DISPATCHES, SHADOW_CASCADES, SHADOW_RESOLUTION, SHADOW_TEMPORAL_BLEND,
             ShadowCache, ShadowCascadeUniform, ShadowFrame, ShadowFrameInput, ShadowMaskParams,
-            ShadowUniforms, build_bend_dispatches, subtexel_jitter,
+            ShadowUniforms, build_bend_dispatches,
         },
         sky::{
             AERIAL_SIZE, AERIAL_WORKGROUP_SIZE, AtmosphereDirty, AtmosphereError,
@@ -993,13 +993,8 @@ impl Renderer {
             } else {
                 self.prev_view_projection.unwrap_or(view_projection)
             };
-            let mask_params = ShadowMaskParams::new(
-                inv_view_projection,
-                target.camera.position,
-                width,
-                height,
-                subtexel_jitter(self.shadow_frame_index),
-            );
+            let mask_params =
+                ShadowMaskParams::new(inv_view_projection, target.camera.position, width, height);
             let taa_params = ScalarTaaParams::new(
                 inv_view_projection,
                 prev_view_projection,
