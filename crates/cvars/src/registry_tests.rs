@@ -1,3 +1,5 @@
+use glam::Vec3;
+
 use super::*;
 use crate::field::Choice;
 
@@ -7,6 +9,8 @@ const CVARS: &[CVar<Settings>] = &[
     CVar::int("a.limit", "Limit.", 30..=1000, |s| &mut s.limit),
     CVar::float("a.scale", "Scale.", 0.0..=2.0, |s| &mut s.scale),
     CVar::new("a.mode", "Mode.", |s| &mut s.mode),
+    CVar::float("a.tint", "Tint.", 0.0..=1.0, |s| &mut s.tint),
+    CVar::float("s.level", "Level.", 0.0..=10.0, |s| &mut s.level),
 ];
 
 const NO_DOTS: &[CVar<Settings>] = &[CVar::new("nodots", "", |s| &mut s.enabled)];
@@ -36,11 +40,21 @@ struct Settings {
     limit: Option<u32>,
     scale: f32,
     mode: Mode,
+    tint: Vec3,
+    level: f32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { enabled: true, count: 1, limit: None, scale: 1.0, mode: Mode::Fast }
+        Self {
+            enabled: true,
+            count: 1,
+            limit: None,
+            scale: 1.0,
+            mode: Mode::Fast,
+            tint: Vec3::ONE,
+            level: 1.0,
+        }
     }
 }
 
@@ -163,4 +177,59 @@ fn registry_rejects_bad_tables() {
             Err(error) => assert!(expected(&error), "unexpected error: {error}"),
         }
     }
+}
+
+#[test]
+fn vec3_field_validates_each_component() {
+    let cases = [
+        (Value::Vec3([0.0, 0.5, 1.0]), Ok(Vec3::new(0.0, 0.5, 1.0))),
+        (Value::Vec3([0.0, 1.5, 1.0]), Err(ValueError::OutOfRange { min: 0.0, max: 1.0 })),
+        (Value::Vec3([-0.5, 0.5, 0.5]), Err(ValueError::OutOfRange { min: 0.0, max: 1.0 })),
+        (Value::Vec3([0.5, f64::NAN, 0.5]), Err(ValueError::NotFinite)),
+        (Value::Vec3([0.5, 0.5, f64::INFINITY]), Err(ValueError::NotFinite)),
+        (Value::Float(0.5), Err(ValueError::WrongType("three numbers"))),
+    ];
+    for (value, expected) in cases {
+        let mut registry = registry();
+        let result = registry.set(Layer::Session, [("a.tint", value.clone())]);
+        match expected {
+            Ok(tint) => {
+                assert_eq!(result, Ok(()), "{value:?}");
+                assert_eq!(registry.settings().tint, tint, "{value:?}");
+            }
+            Err(error) => {
+                assert_eq!(result, Err(SetError::Invalid { name: "a.tint", error }), "{value:?}");
+                assert_eq!(registry.settings().tint, Settings::default().tint, "{value:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn open_map_sets_scene_values_and_drops_scene_tweaks() {
+    let mut registry = registry();
+    let tweaks = [("s.level", Value::Float(2.0)), ("a.count", Value::Int(2))];
+    assert_eq!(registry.set(Layer::User, tweaks.clone()), Ok(()));
+    let tweaks = [("s.level", Value::Float(3.0)), ("a.count", Value::Int(3))];
+    assert_eq!(registry.set(Layer::Session, tweaks), Ok(()));
+
+    assert_eq!(registry.open_map([("s.level", Value::Float(5.0))]), Ok(()));
+    assert_eq!(registry.settings().level, 5.0);
+    assert_eq!(source(&registry, "s.level"), Some(Source::Map));
+    assert_eq!(registry.settings().count, 3);
+    assert_eq!(source(&registry, "a.count"), Some(Source::Session));
+
+    assert_eq!(registry.set(Layer::User, [("s.level", Value::Float(7.0))]), Ok(()));
+    assert_eq!(registry.settings().level, 7.0);
+    assert_eq!(source(&registry, "s.level"), Some(Source::User));
+}
+
+#[test]
+fn open_map_rejects_non_scene_names() {
+    let mut registry = registry();
+    assert_eq!(registry.set(Layer::User, [("s.level", Value::Float(2.0))]), Ok(()));
+    let entries = registry.entries();
+    let values = [("s.level", Value::Float(5.0)), ("a.count", Value::Int(4))];
+    assert_eq!(registry.open_map(values), Err(SetError::NotScene("a.count".to_owned())));
+    assert_eq!(registry.entries(), entries);
 }

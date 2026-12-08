@@ -5,7 +5,6 @@ mod environment;
 mod fatal;
 mod frames;
 mod input;
-mod lighting;
 mod loading;
 mod logs;
 mod mcp_bridge;

@@ -1,5 +1,6 @@
 use std::ops::RangeInclusive;
 
+use glam::Vec3;
 use thiserror::Error;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -8,6 +9,7 @@ pub enum Value {
     Int(i64),
     Float(f64),
     Text(String),
+    Vec3([f64; 3]),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -25,6 +27,7 @@ pub enum Kind {
     Float,
     Choice(Vec<&'static str>),
     Text(&'static str),
+    Vec3,
 }
 
 #[derive(Clone, Debug, Error, PartialEq)]
@@ -124,7 +127,9 @@ impl Field for f32 {
         let number = match *value {
             Value::Float(number) => number,
             Value::Int(number) => number as f64,
-            Value::Bool(_) | Value::Text(_) => return Err(ValueError::WrongType("a number")),
+            Value::Bool(_) | Value::Text(_) | Value::Vec3(_) => {
+                return Err(ValueError::WrongType("a number"));
+            }
         };
         if !number.is_finite() {
             return Err(ValueError::NotFinite);
@@ -137,6 +142,33 @@ impl Field for f32 {
             Range::Any | Range::Int(_) => return Err(ValueError::RangeMismatch),
         }
         *self = number as f32;
+        Ok(())
+    }
+}
+
+impl Field for Vec3 {
+    fn kind(&self) -> Kind {
+        Kind::Vec3
+    }
+
+    fn value(&self) -> Value {
+        Value::Vec3(self.to_array().map(f64::from))
+    }
+
+    fn set(&mut self, value: &Value, range: &Range) -> Result<(), ValueError> {
+        let Value::Vec3(components) = value else {
+            return Err(ValueError::WrongType("three numbers"));
+        };
+        if !components.iter().all(|component| component.is_finite()) {
+            return Err(ValueError::NotFinite);
+        }
+        let Range::Float(range) = range else {
+            return Err(ValueError::RangeMismatch);
+        };
+        if !components.iter().all(|component| range.contains(component)) {
+            return Err(ValueError::OutOfRange { min: *range.start(), max: *range.end() });
+        }
+        *self = Vec3::from_array(components.map(|component| component as f32));
         Ok(())
     }
 }

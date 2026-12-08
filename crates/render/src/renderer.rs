@@ -880,17 +880,16 @@ impl Renderer {
         let aspect = size.width.get() as f32 / size.height.get() as f32;
         let (width, height) = (size.width.get(), size.height.get());
         let prepass = debug_view != DebugView::Wireframe;
-        let shadows_active = prepass && settings.shadows && lighting.light.illuminance > 0.0;
+        let shadows_active = prepass && settings.shadows && lighting.sun.illuminance > 0.0;
         let contact_active = shadows_active && settings.contact_shadows;
         let gtao_active = prepass
             && settings.ambient_occlusion
             && matches!(debug_view, DebugView::Lit | DebugView::AmbientOcclusion);
         let view_projection = target.camera.view_projection(aspect);
         let inv_view_projection = view_projection.inverse();
-        let sun_dir = lighting.light.to_light.normalize_or(Vec3::Y);
+        let sun_dir = lighting.sun.to_light();
         let altitude_km = camera_altitude_km(target.camera.position.y);
-        let solar_irradiance =
-            lighting.light.color * lighting.light.illuminance * SOLAR_EXPOSURE_SCALE;
+        let solar_irradiance = lighting.sun.color * lighting.sun.illuminance * SOLAR_EXPOSURE_SCALE;
         let atmosphere_created = self.atmosphere.ensure(
             gpu,
             &mut self.memory,
@@ -1011,7 +1010,7 @@ impl Renderer {
         let shadow_frame = self.shadow_cache.compute(&ShadowFrameInput {
             camera: target.camera,
             aspect,
-            to_sun: lighting.light.to_light,
+            to_sun: lighting.sun.to_light(),
             enabled: shadows_active,
             contact_enabled: contact_active,
             temporal_frame,
@@ -1030,7 +1029,7 @@ impl Renderer {
             }
         }
         let bend_dispatches = contact_active.then(|| {
-            build_bend_dispatches(view_projection, lighting.light.to_light, width, height)
+            build_bend_dispatches(view_projection, lighting.sun.to_light(), width, height)
         });
         if let Some(list) = &bend_dispatches {
             for (index, dispatch) in list.as_slice().iter().enumerate() {
@@ -2566,19 +2565,19 @@ fn frame_uniforms(
     altitude_km: f32,
     equirect: bool,
 ) -> FrameUniforms {
-    let light = lighting.light;
+    let sun = lighting.sun;
+    let to_light = sun.to_light();
     let attenuated_light = if equirect {
-        light.color * light.illuminance
+        sun.color * sun.illuminance
     } else {
-        let sun_dir = light.to_light.normalize_or(Vec3::Y);
-        let transmittance = sun_transmittance(altitude_km, sun_dir.y);
-        light.color * light.illuminance * transmittance * SOLAR_EXPOSURE_SCALE
+        let transmittance = sun_transmittance(altitude_km, to_light.y);
+        sun.color * sun.illuminance * transmittance * SOLAR_EXPOSURE_SCALE
     };
     FrameUniforms {
         view_projection: view_projection.to_cols_array_2d(),
         camera_position: camera.position.to_array(),
         exposure: lighting.exposure(),
-        to_light: light.to_light.to_array(),
+        to_light: to_light.to_array(),
         debug_view: debug_view.shader_value(),
         light: attenuated_light.to_array(),
         tone_mapper: settings.tone_mapper.shader_value(),

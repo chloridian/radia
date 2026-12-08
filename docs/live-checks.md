@@ -23,7 +23,7 @@ Call `get_state` before anything else. It returns the frame ID, camera, settings
 
 Two captures of the same view with no change between them must match exactly. If they don't, the renderer has nondeterminism to fix before anything else.
 
-After `set_camera`, `set_cvars`, `reset_cvars` or `set_lighting`, pass the returned frame ID to `capture` as `after_frame`. Otherwise the capture can show a frame from before the change. `get_change` reports whether a change applied, failed or wasn't applied.
+After `set_camera`, `set_cvars` or `reset_cvars`, pass the returned frame ID to `capture` as `after_frame`. Otherwise the capture can show a frame from before the change. `get_change` reports whether a change applied, failed or wasn't applied.
 
 ## Look inside a frame
 

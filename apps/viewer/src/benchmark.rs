@@ -4,9 +4,9 @@ use std::{collections::BTreeMap, f32::consts::TAU, mem};
 
 use cvars::{Layer, LayerValues, Registry, Value};
 use glam::{Quat, Vec3};
-use mcp::{BenchmarkReport, BenchmarkStatus, CVarValue, LightingState};
+use mcp::{BenchmarkReport, BenchmarkStatus, CVarValue};
 use profiler::{FrameRecord, GpuFrame, RenderFrame, Summary};
-use render::{Camera, FrameId, Lighting};
+use render::{Camera, FrameId};
 
 use crate::{
     mcp_bridge,
@@ -63,14 +63,12 @@ enum State {
         started: Instant,
         saved: SavedState,
         benchmark_cvars: BTreeMap<&'static str, CVarValue>,
-        benchmark_lighting: LightingState,
         path: Vec<(Vec3, Vec3)>,
     },
     Warmup {
         frame: u32,
         saved: SavedState,
         benchmark_cvars: BTreeMap<&'static str, CVarValue>,
-        benchmark_lighting: LightingState,
         path: Vec<(Vec3, Vec3)>,
         pending: Option<FrameId>,
     },
@@ -78,7 +76,6 @@ enum State {
         frame: u32,
         saved: SavedState,
         benchmark_cvars: BTreeMap<&'static str, CVarValue>,
-        benchmark_lighting: LightingState,
         path: Vec<(Vec3, Vec3)>,
         records: Vec<FrameRecord>,
         pending: Option<FrameId>,
@@ -87,7 +84,6 @@ enum State {
         remaining: u32,
         saved: SavedState,
         benchmark_cvars: BTreeMap<&'static str, CVarValue>,
-        benchmark_lighting: LightingState,
         path: Vec<(Vec3, Vec3)>,
         records: Vec<FrameRecord>,
         pending: Option<FrameId>,
@@ -155,7 +151,6 @@ impl Benchmark {
         views: &[View],
         navigation: &mut Navigation,
         cvars: &mut Registry<Settings>,
-        lighting: &Lighting,
         recording: bool,
         window_visible: bool,
         device_ready: bool,
@@ -196,27 +191,13 @@ impl Benchmark {
         let saved = SavedState { navigation: navigation.clone(), session, recording };
         navigation.release();
         let benchmark_cvars = mcp_bridge::cvar_values(cvars);
-        let benchmark_lighting = mcp_bridge::lighting_state(lighting);
         #[cfg(debug_assertions)]
         {
-            self.state = State::CheckingShaders {
-                started: now,
-                saved,
-                benchmark_cvars,
-                benchmark_lighting,
-                path,
-            };
+            self.state = State::CheckingShaders { started: now, saved, benchmark_cvars, path };
         }
         #[cfg(not(debug_assertions))]
         {
-            self.state = State::Warmup {
-                frame: 0,
-                saved,
-                benchmark_cvars,
-                benchmark_lighting,
-                path,
-                pending: None,
-            };
+            self.state = State::Warmup { frame: 0, saved, benchmark_cvars, path, pending: None };
         }
         Ok(())
     }
@@ -226,21 +207,15 @@ impl Benchmark {
         if !matches!(self.state, State::CheckingShaders { .. }) {
             return None;
         }
-        let State::CheckingShaders { saved, benchmark_cvars, benchmark_lighting, path, .. } =
+        let State::CheckingShaders { saved, benchmark_cvars, path, .. } =
             mem::replace(&mut self.state, State::Idle)
         else {
             return None;
         };
         match result {
             Ok(()) => {
-                self.state = State::Warmup {
-                    frame: 0,
-                    saved,
-                    benchmark_cvars,
-                    benchmark_lighting,
-                    path,
-                    pending: None,
-                };
+                self.state =
+                    State::Warmup { frame: 0, saved, benchmark_cvars, path, pending: None };
                 None
             }
             Err(error) => {
@@ -328,7 +303,7 @@ impl Benchmark {
                 if *count < WARMUP_FRAMES {
                     return FrameAction::None;
                 }
-                let State::Warmup { saved, benchmark_cvars, benchmark_lighting, path, .. } =
+                let State::Warmup { saved, benchmark_cvars, path, .. } =
                     mem::replace(&mut self.state, State::Idle)
                 else {
                     return FrameAction::None;
@@ -337,7 +312,6 @@ impl Benchmark {
                     frame: 0,
                     saved,
                     benchmark_cvars,
-                    benchmark_lighting,
                     path,
                     records: Vec::with_capacity(MEASURED_FRAMES as usize),
                     pending: None,
@@ -355,14 +329,8 @@ impl Benchmark {
                 if *count < MEASURED_FRAMES {
                     return FrameAction::None;
                 }
-                let State::Measured {
-                    saved,
-                    benchmark_cvars,
-                    benchmark_lighting,
-                    path,
-                    records,
-                    ..
-                } = mem::replace(&mut self.state, State::Idle)
+                let State::Measured { saved, benchmark_cvars, path, records, .. } =
+                    mem::replace(&mut self.state, State::Idle)
                 else {
                     return FrameAction::None;
                 };
@@ -371,15 +339,13 @@ impl Benchmark {
                         remaining: GPU_DRAIN_FRAMES,
                         saved,
                         benchmark_cvars,
-                        benchmark_lighting,
                         path,
                         records,
                         pending: None,
                     };
                     FrameAction::StopRecording
                 } else {
-                    let report =
-                        build_report(&records, benchmark_cvars, benchmark_lighting, context);
+                    let report = build_report(&records, benchmark_cvars, context);
                     self.state = State::Finished(Box::new(report));
                     FrameAction::Finished(saved)
                 }
@@ -391,12 +357,12 @@ impl Benchmark {
                 if has_pending_gpu(records) && *remaining > 0 {
                     return FrameAction::None;
                 }
-                let State::Draining { saved, benchmark_cvars, benchmark_lighting, records, .. } =
+                let State::Draining { saved, benchmark_cvars, records, .. } =
                     mem::replace(&mut self.state, State::Idle)
                 else {
                     return FrameAction::None;
                 };
-                let report = build_report(&records, benchmark_cvars, benchmark_lighting, context);
+                let report = build_report(&records, benchmark_cvars, context);
                 self.state = State::Finished(Box::new(report));
                 FrameAction::Finished(saved)
             }
@@ -483,7 +449,6 @@ fn has_pending_gpu(records: &[FrameRecord]) -> bool {
 fn build_report(
     records: &[FrameRecord],
     cvars: BTreeMap<&'static str, CVarValue>,
-    lighting: LightingState,
     context: &ReportContext,
 ) -> BenchmarkReport {
     let summary = Summary::of(records);
@@ -507,7 +472,6 @@ fn build_report(
         present_mode: context.present_mode.clone(),
         resolution: [BENCHMARK_WIDTH, BENCHMARK_HEIGHT],
         cvars,
-        lighting,
         build: if cfg!(debug_assertions) { "dev" } else { "release" },
     }
 }
@@ -633,7 +597,6 @@ mod tests {
             single_view,
             &mut navigation,
             &mut cvars,
-            &Lighting::default(),
             true,
             true,
             true,
@@ -661,7 +624,6 @@ mod tests {
             &views,
             &mut navigation,
             &mut cvars,
-            &Lighting::default(),
             true,
             false,
             true,
@@ -693,7 +655,6 @@ mod tests {
                 &views,
                 &mut navigation,
                 &mut cvars,
-                &Lighting::default(),
                 true,
                 true,
                 true,
@@ -712,7 +673,6 @@ mod tests {
             &views,
             &mut navigation,
             &mut cvars,
-            &Lighting::default(),
             false,
             true,
             true,
@@ -748,7 +708,6 @@ mod tests {
                 &views,
                 &mut navigation,
                 &mut cvars,
-                &Lighting::default(),
                 false,
                 true,
                 true,
@@ -772,18 +731,7 @@ mod tests {
             assert_eq!(*cvars.settings(), original_settings);
             assert_eq!(cvars.entries(), original_entries);
 
-            benchmark
-                .start(
-                    &views,
-                    &mut navigation,
-                    &mut cvars,
-                    &Lighting::default(),
-                    true,
-                    true,
-                    true,
-                    start,
-                )
-                .unwrap();
+            benchmark.start(&views, &mut navigation, &mut cvars, true, true, true, start).unwrap();
             assert!(benchmark.shader_check_done(Ok(())).is_none());
         }
         let saved = benchmark.fail("device lost".to_owned()).unwrap();
@@ -814,7 +762,6 @@ mod tests {
                 &views,
                 &mut navigation,
                 &mut cvars,
-                &Lighting::default(),
                 false,
                 true,
                 true,
@@ -892,7 +839,6 @@ mod tests {
                 &views,
                 &mut navigation,
                 &mut cvars,
-                &Lighting::default(),
                 false,
                 true,
                 true,

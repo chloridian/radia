@@ -25,9 +25,8 @@ use crate::{
     queue::Queue,
     request::{
         CVarValue, CameraChange, CaptureArgs, CaptureTarget, Change, ChangeId, ChangeStatus,
-        CompareCapturesArgs, LightingChange, LogLevel, LogQuery, MAX_READ_PIXELS, MapTarget,
-        PAGE_LIMIT, PROFILE_FRAMES, Page, ProfileQuery, Read, ReadPixelsArgs, Reply, Request,
-        ToolError,
+        CompareCapturesArgs, LogLevel, LogQuery, MAX_READ_PIXELS, MapTarget, PAGE_LIMIT,
+        PROFILE_FRAMES, Page, ProfileQuery, Read, ReadPixelsArgs, Reply, Request, ToolError,
     },
 };
 
@@ -184,7 +183,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Gets the current frame, build type, camera, console variables, lighting, the open map's saved views, GPU capabilities, device status, benchmark status and draw errors. In dev builds, set check_shaders to run an immediate shader check first."
+        description = "Gets the current frame, build type, camera, console variables, the open map's saved views, GPU capabilities, device status, benchmark status and draw errors. In dev builds, set check_shaders to run an immediate shader check first."
     )]
     async fn get_state(
         &self,
@@ -258,7 +257,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Sets console variables for this session. If any value is invalid, nothing changes. Returns the change ID and the first frame that uses it."
+        description = "Sets console variables for this session. s.* scene values last until the next map opens. If any value is invalid, nothing changes. Returns the change ID and the first frame that uses it."
     )]
     async fn set_cvars(
         &self,
@@ -287,17 +286,6 @@ impl Tools {
         cancel: CancellationToken,
     ) -> Result<CallToolResult, ErrorData> {
         self.change(Change::ResetCVars { user: args.user.unwrap_or(false) }, cancel).await
-    }
-
-    #[tool(
-        description = "Changes the scene lighting: exposure, sun and environment intensity and rotation. If any value is invalid, nothing changes."
-    )]
-    async fn set_lighting(
-        &self,
-        Parameters(lighting): Parameters<LightingChange>,
-        cancel: CancellationToken,
-    ) -> Result<CallToolResult, ErrorData> {
-        self.change(Change::Lighting(lighting), cancel).await
     }
 
     #[tool(

@@ -2,19 +2,16 @@ use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use assets::{LibraryMap, RecentMap};
 use cvars::{Kind, Range, Registry, Source, Value};
-use glam::Vec3;
 use mcp::{
-    CVarState, CVarValue, CategoryMemory, FrameState, LightState, LightingChange, LightingState,
-    MapEntry, MapList, MapLoadStatus, MapState, MemoryResource, ObjectState, Objects, PassMs,
-    PassResource, Profile, ProfileQuery, Resources, SavedViewState, StatsMs, TextureResource,
-    VramState,
+    CVarState, CVarValue, CategoryMemory, FrameState, MapEntry, MapList, MapLoadStatus, MapState,
+    MemoryResource, ObjectState, Objects, PassMs, PassResource, Profile, ProfileQuery, Resources,
+    SavedViewState, StatsMs, TextureResource, VramState,
 };
 use profiler::{FrameRecord, GpuFrame, PassMean, Profiler, Stats, Summary, Vram};
-use render::{DebugView, DirectionalLight, Lighting, MemoryCategory, ResourcesSnapshot};
+use render::{DebugView, MemoryCategory, ResourcesSnapshot};
 use world::World;
 
 use crate::{
-    lighting::LightingPatch,
     loading::{self, LoadPhase, MapStatus},
     settings::Settings,
     views::View,
@@ -49,6 +46,7 @@ pub fn cvar_states(registry: &Registry<Settings>) -> Vec<CVarState> {
                 Kind::Float => ("float", Vec::new(), None),
                 Kind::Choice(names) => ("choice", names, None),
                 Kind::Text(hint) => ("text", Vec::new(), Some(hint)),
+                Kind::Vec3 => ("vec3", Vec::new(), None),
             };
             CVarState {
                 name: entry.name,
@@ -61,6 +59,7 @@ pub fn cvar_states(registry: &Registry<Settings>) -> Vec<CVarState> {
                 value: mcp_value(entry.value),
                 source: match entry.source {
                     Source::Default => "default",
+                    Source::Map => "map",
                     Source::User => "user",
                     Source::Session => "session",
                 },
@@ -79,33 +78,7 @@ pub fn cvar_value(value: &CVarValue) -> Value {
         CVarValue::Int(value) => Value::Int(*value),
         CVarValue::Float(value) => Value::Float(*value),
         CVarValue::Text(value) => Value::Text(value.clone()),
-    }
-}
-
-pub fn lighting_state(lighting: &Lighting) -> LightingState {
-    LightingState {
-        ev100: lighting.ev100,
-        light: LightState {
-            direction: lighting.light.to_light.to_array(),
-            color: lighting.light.color.to_array(),
-            illuminance: lighting.light.illuminance,
-        },
-        sky_intensity: lighting.sky_intensity,
-        sky_rotation_degrees: lighting.sky_rotation_degrees,
-    }
-}
-
-pub fn lighting_patch(lighting: &Lighting, change: &LightingChange) -> LightingPatch {
-    let current = lighting.light;
-    LightingPatch {
-        ev100: change.ev100,
-        light: change.light.map(|light| DirectionalLight {
-            to_light: light.direction.map_or(current.to_light, Vec3::from_array),
-            color: light.color.map_or(current.color, Vec3::from_array),
-            illuminance: light.illuminance.unwrap_or(current.illuminance),
-        }),
-        sky_intensity: change.sky_intensity,
-        sky_rotation_degrees: change.sky_rotation_degrees,
+        CVarValue::Vec3(value) => Value::Vec3(*value),
     }
 }
 
@@ -345,6 +318,7 @@ fn mcp_value(value: Value) -> CVarValue {
         Value::Int(value) => CVarValue::Int(value),
         Value::Float(value) => CVarValue::Float(value),
         Value::Text(value) => CVarValue::Text(value),
+        Value::Vec3(value) => CVarValue::Vec3(value),
     }
 }
 

@@ -6,13 +6,15 @@ use egui::{
 };
 use glam::Vec3;
 use profiler::Profiler;
-use render::{DebugView, Lighting, RENDER_SIDE, RenderSize, SurfaceSize, ToneMapper};
+use render::{
+    DebugView, EV100, ILLUMINANCE, RENDER_SIDE, RenderSize, SKY_INTENSITY, SKY_ROTATION_DEGREES,
+    SUN_AZIMUTH_DEGREES, SUN_ELEVATION_DEGREES, SurfaceSize, ToneMapper,
+};
 use world::World;
 
 use super::maps::{self, MapPickerState, PanelAction};
 use crate::{
     environment::EnvironmentUiStatus,
-    lighting::{EV100, ILLUMINANCE, SKY_INTENSITY, SKY_ROTATION_DEGREES},
     loading::MapStatus,
     settings::{FOV_DEGREES, MAX_FPS, Settings},
     views::View,
@@ -35,26 +37,8 @@ const DEBUG_VIEWS: [(DebugView, &str); 11] = [
 ];
 const DEFAULT_FRAME_LIMIT: u32 = 60;
 
-#[derive(Clone, Copy)]
-struct SunAngles {
-    elevation: f32,
-    azimuth: f32,
-    to_light: Vec3,
-}
-
-impl SunAngles {
-    fn from_direction(to_light: Vec3) -> Self {
-        Self {
-            elevation: to_light.y.clamp(-1.0, 1.0).asin().to_degrees(),
-            azimuth: to_light.x.atan2(to_light.z).to_degrees(),
-            to_light,
-        }
-    }
-}
-
 pub struct Panels<'a> {
     pub settings: &'a Settings,
-    pub lighting: &'a Lighting,
     pub speed: f32,
     pub position: Vec3,
     pub draw_error: Option<&'a str>,
@@ -71,7 +55,6 @@ pub struct Panels<'a> {
 
 pub struct PanelOutput {
     pub settings: Settings,
-    pub lighting: Lighting,
     pub actions: Vec<PanelAction>,
 }
 
@@ -81,7 +64,6 @@ pub fn show_panels(
     picker: &mut MapPickerState,
 ) -> PanelOutput {
     let mut edited = *panels.settings;
-    let mut lighting = *panels.lighting;
     let mut actions = Vec::new();
     egui::Panel::left("tools").default_size(280.0).show(ui, |ui| {
         ScrollArea::vertical().show(ui, |ui| {
@@ -99,7 +81,6 @@ pub fn show_panels(
                 settings_editor(
                     ui,
                     &mut edited,
-                    &mut lighting,
                     panels.environment,
                     panels.benchmark_running,
                     &mut actions,
@@ -108,7 +89,7 @@ pub fn show_panels(
             CollapsingHeader::new("Objects").show(ui, |ui| objects(ui, panels.world));
         });
     });
-    PanelOutput { settings: edited, lighting, actions }
+    PanelOutput { settings: edited, actions }
 }
 
 fn status(ui: &mut egui::Ui, panels: &Panels<'_>) {
@@ -141,7 +122,6 @@ fn profiler(ui: &mut egui::Ui, panels: &Panels<'_>, open: &mut bool) {
 fn settings_editor(
     ui: &mut egui::Ui,
     edited: &mut Settings,
-    lighting: &mut Lighting,
     environment: EnvironmentUiStatus<'_>,
     benchmark_running: bool,
     actions: &mut Vec<PanelAction>,
@@ -149,7 +129,7 @@ fn settings_editor(
     let render = &mut edited.render;
     Grid::new("settings").num_columns(2).show(ui, |ui| {
         ui.label("EV100");
-        ui.add(Slider::new(&mut lighting.ev100, EV100).step_by(0.1));
+        ui.add(Slider::new(&mut edited.lighting.ev100, f32_range(&EV100)).step_by(0.1));
         ui.end_row();
 
         ui.label("Field of view");
@@ -191,18 +171,26 @@ fn settings_editor(
     });
     ui.separator();
     ui.label("Sun");
+    let sun = &mut edited.lighting.sun;
     Grid::new("sun").num_columns(2).show(ui, |ui| {
         ui.label("Illuminance");
         ui.add(
-            Slider::new(&mut lighting.light.illuminance, ILLUMINANCE)
+            Slider::new(&mut sun.illuminance, f32_range(&ILLUMINANCE))
                 .suffix(" lx")
                 .logarithmic(true),
         );
         ui.end_row();
         ui.label("Color");
-        color(ui, &mut lighting.light.color);
+        color(ui, &mut sun.color);
         ui.end_row();
-        direction(ui, &mut lighting.light.to_light);
+        ui.label("Elevation");
+        ui.add(
+            Slider::new(&mut sun.elevation_degrees, f32_range(&SUN_ELEVATION_DEGREES)).suffix("°"),
+        );
+        ui.end_row();
+        ui.label("Azimuth");
+        ui.add(Slider::new(&mut sun.azimuth_degrees, f32_range(&SUN_AZIMUTH_DEGREES)).suffix("°"));
+        ui.end_row();
     });
     ui.separator();
     ui.label("Environment");
@@ -224,12 +212,18 @@ fn settings_editor(
             });
             Grid::new("environment").num_columns(2).show(ui, |ui| {
                 ui.label("Sky intensity");
-                ui.add(Slider::new(&mut lighting.sky_intensity, SKY_INTENSITY).logarithmic(true));
+                ui.add(
+                    Slider::new(&mut edited.lighting.sky_intensity, f32_range(&SKY_INTENSITY))
+                        .logarithmic(true),
+                );
                 ui.end_row();
                 ui.label("Sky rotation");
                 ui.add(
-                    Slider::new(&mut lighting.sky_rotation_degrees, SKY_ROTATION_DEGREES)
-                        .suffix("°"),
+                    Slider::new(
+                        &mut edited.lighting.sky_rotation_degrees,
+                        f32_range(&SKY_ROTATION_DEGREES),
+                    )
+                    .suffix("°"),
                 );
                 ui.end_row();
             });
@@ -304,27 +298,6 @@ fn render_size(ui: &mut egui::Ui, size: &mut RenderSize) {
             }
         }
     });
-}
-
-fn direction(ui: &mut egui::Ui, to_light: &mut Vec3) {
-    let id = egui::Id::unique("sun direction");
-    let remembered = ui.data(|data| data.get_temp::<SunAngles>(id));
-    let SunAngles { mut elevation, mut azimuth, .. } = remembered
-        .filter(|angles| angles.to_light.abs_diff_eq(*to_light, 1e-5))
-        .unwrap_or_else(|| SunAngles::from_direction(*to_light));
-    ui.label("Elevation");
-    let elevation_changed = ui.add(Slider::new(&mut elevation, -90.0..=90.0).suffix("°")).changed();
-    ui.end_row();
-    ui.label("Azimuth");
-    let azimuth_changed = ui.add(Slider::new(&mut azimuth, -180.0..=180.0).suffix("°")).changed();
-    ui.end_row();
-    if elevation_changed || azimuth_changed {
-        let (elevation, azimuth) = (elevation.to_radians(), azimuth.to_radians());
-        let flat = elevation.cos().max(0.0);
-        *to_light = Vec3::new(flat * azimuth.sin(), elevation.sin(), flat * azimuth.cos());
-    }
-    let angles = SunAngles { elevation, azimuth, to_light: *to_light };
-    ui.data_mut(|data| data.insert_temp(id, angles));
 }
 
 fn color(ui: &mut egui::Ui, color: &mut Vec3) {

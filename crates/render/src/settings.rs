@@ -6,6 +6,12 @@ use glam::Vec3;
 use crate::frame::SurfaceSize;
 
 pub const RENDER_SIDE: RangeInclusive<u32> = 256..=4096;
+pub const EV100: RangeInclusive<f64> = -10.0..=24.0;
+pub const SUN_ELEVATION_DEGREES: RangeInclusive<f64> = -90.0..=90.0;
+pub const SUN_AZIMUTH_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
+pub const ILLUMINANCE: RangeInclusive<f64> = 0.0..=200_000.0;
+pub const SKY_INTENSITY: RangeInclusive<f64> = 0.0..=100_000.0;
+pub const SKY_ROTATION_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
 const SATURATION_EXPOSURE_SCALE: f32 = 1.2;
 
 pub const RENDER_CVARS: &[CVar<RenderSettings>] = &[
@@ -21,6 +27,32 @@ pub const RENDER_CVARS: &[CVar<RenderSettings>] = &[
     CVar::new("r.render_size", "Render resolution: window, or a fixed WIDTHxHEIGHT.", |s| {
         &mut s.render_size
     }),
+];
+
+pub const SCENE_CVARS: &[CVar<Lighting>] = &[
+    CVar::float("s.exposure.ev100", "Exposure as EV100.", EV100, |s| &mut s.ev100),
+    CVar::float(
+        "s.sun.elevation",
+        "Sun height above the horizon in degrees.",
+        SUN_ELEVATION_DEGREES,
+        |s| &mut s.sun.elevation_degrees,
+    ),
+    CVar::float("s.sun.azimuth", "Sun compass direction in degrees.", SUN_AZIMUTH_DEGREES, |s| {
+        &mut s.sun.azimuth_degrees
+    }),
+    CVar::float("s.sun.color", "Sun color, 0 to 1 per channel.", 0.0..=1.0, |s| &mut s.sun.color),
+    CVar::float("s.sun.illuminance", "Sun illuminance in lux.", ILLUMINANCE, |s| {
+        &mut s.sun.illuminance
+    }),
+    CVar::float("s.sky.intensity", "Environment map intensity multiplier.", SKY_INTENSITY, |s| {
+        &mut s.sky_intensity
+    }),
+    CVar::float(
+        "s.sky.rotation",
+        "Environment map rotation in degrees.",
+        SKY_ROTATION_DEGREES,
+        |s| &mut s.sky_rotation_degrees,
+    ),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,16 +161,25 @@ impl Field for RenderSize {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DirectionalLight {
-    pub to_light: Vec3,
+pub struct Sun {
+    pub elevation_degrees: f32,
+    pub azimuth_degrees: f32,
     pub color: Vec3,
     pub illuminance: f32,
+}
+
+impl Sun {
+    pub fn to_light(&self) -> Vec3 {
+        let (elevation, azimuth) =
+            (self.elevation_degrees.to_radians(), self.azimuth_degrees.to_radians());
+        Vec3::new(elevation.cos() * azimuth.sin(), elevation.sin(), elevation.cos() * azimuth.cos())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lighting {
     pub ev100: f32,
-    pub light: DirectionalLight,
+    pub sun: Sun,
     pub sky_intensity: f32,
     pub sky_rotation_degrees: f32,
 }
@@ -153,8 +194,9 @@ impl Default for Lighting {
     fn default() -> Self {
         Self {
             ev100: 15.0,
-            light: DirectionalLight {
-                to_light: Vec3::new(0.4, 1.0, 0.3).normalize(),
+            sun: Sun {
+                elevation_degrees: 63.4,
+                azimuth_degrees: 53.1,
                 color: Vec3::ONE,
                 illuminance: 100_000.0,
             },
@@ -242,5 +284,23 @@ mod tests {
         assert!(
             Registry::new(RenderSettings::default(), [Section::new(RENDER_CVARS, |s| s)]).is_ok()
         );
+    }
+
+    #[test]
+    fn scene_cvars_build_a_registry() {
+        assert!(Registry::new(Lighting::default(), [Section::new(SCENE_CVARS, |s| s)]).is_ok());
+    }
+
+    #[test]
+    fn sun_angles_point_toward_the_sun() {
+        let cases = [(90.0, 0.0, Vec3::Y), (0.0, 0.0, Vec3::Z), (0.0, 90.0, Vec3::X)];
+        for (elevation_degrees, azimuth_degrees, expected) in cases {
+            let sun = Sun { elevation_degrees, azimuth_degrees, ..Lighting::default().sun };
+            let to_light = sun.to_light();
+            assert!(
+                to_light.abs_diff_eq(expected, 1e-5),
+                "{elevation_degrees} {azimuth_degrees}: {to_light}"
+            );
+        }
     }
 }

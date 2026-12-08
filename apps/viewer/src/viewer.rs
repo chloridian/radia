@@ -17,10 +17,10 @@ use mcp::{
 };
 use profiler::Profiler;
 use render::{
-    AdapterSummary, Begin, Camera, Capabilities, CloseOutcome, DeviceGeneration, DirectionalLight,
-    EnvironmentMap, Frame, FrameDone, FrameId, FrameOutcome, FromRender, Lighting, NotReady,
-    Output, ProfilerWindowUpdate, Ready, RenderStart, RenderThread, ResourcesSnapshot, SendFailure,
-    SurfaceReply, SurfaceSize, ThreadExit, ToRender, WakeMain,
+    AdapterSummary, Begin, Camera, Capabilities, CloseOutcome, DeviceGeneration, EnvironmentMap,
+    Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output, ProfilerWindowUpdate,
+    Ready, RenderStart, RenderThread, ResourcesSnapshot, SendFailure, SurfaceReply, SurfaceSize,
+    ThreadExit, ToRender, WakeMain,
 };
 #[cfg(debug_assertions)]
 use render::{ShaderCheck, ShaderCheckError};
@@ -42,7 +42,6 @@ use crate::{
     environment::EnvironmentLoader,
     frames::FrameClock,
     input::{Command, Input},
-    lighting::{self, LightingPatch},
     loading::{
         self, FileEvent, Loader, MapTarget, OpenError, OpenId, OpenedMap, RequestError, Ticket,
     },
@@ -93,7 +92,6 @@ pub struct Viewer {
     navigation: Navigation,
     last_step: Option<Instant>,
     cvars: Registry<Settings>,
-    lighting: Lighting,
     profiler: Profiler,
     profiler_window: ProfilerWindow,
     profiler_error: Option<String>,
@@ -185,7 +183,6 @@ impl Viewer {
             navigation,
             last_step: None,
             cvars,
-            lighting: Lighting::default(),
             profiler: Profiler::default(),
             profiler_window: ProfilerWindow::default(),
             profiler_error: None,
@@ -508,7 +505,6 @@ impl Viewer {
                 render: &self.render,
                 navigation: &mut self.navigation,
                 cvars: &mut self.cvars,
-                lighting: &self.lighting,
                 frames: &mut self.frames,
                 last_step: &mut self.last_step,
                 needs_device_frame: &mut self.needs_device_frame,
@@ -587,7 +583,7 @@ impl Viewer {
             vsync: self.cvars.settings().vsync,
             camera,
             settings: self.cvars.settings().render,
-            lighting: self.lighting,
+            lighting: self.cvars.settings().lighting,
             scene,
             overlay,
             profiler_window,
@@ -604,7 +600,6 @@ impl Viewer {
         let views = self.loader.views();
         let panels = Panels {
             settings: self.cvars.settings(),
-            lighting: &self.lighting,
             speed: self.navigation.speed(),
             position: self.navigation.position(),
             draw_error: self.draw_error.as_deref(),
@@ -634,12 +629,6 @@ impl Viewer {
                 warn!(%error, "the settings weren't changed");
             }
             self.frames.limit(self.cvars.settings().frame_limit);
-            if output.lighting != self.lighting
-                && let Err(error) =
-                    lighting::apply(&mut self.lighting, &LightingPatch::from(output.lighting))
-            {
-                warn!(%error, "the lighting wasn't changed");
-            }
             for action in output.actions {
                 self.handle_panel_action(action);
             }
@@ -800,8 +789,7 @@ impl Viewer {
     }
 
     fn apply_mcp_changes(&mut self, frame: FrameId) {
-        let (navigation, cvars, lighting, loader) =
-            (&mut self.navigation, &mut self.cvars, &mut self.lighting, &self.loader);
+        let (navigation, cvars, loader) = (&mut self.navigation, &mut self.cvars, &self.loader);
         self.mcp.apply_changes(frame.get(), |change| match change {
             Change::Camera(camera) => move_camera(navigation, cvars, &loader.views(), camera),
             Change::SetCVars(values) => cvars
@@ -814,10 +802,6 @@ impl Viewer {
                 .clear(Layer::Session)
                 .and_then(|()| if user { cvars.clear(Layer::User) } else { Ok(()) })
                 .map_err(|error| error.to_string()),
-            Change::Lighting(change) => {
-                let patch = mcp_bridge::lighting_patch(lighting, change);
-                lighting::apply(lighting, &patch).map_err(|error| error.to_string())
-            }
         });
         self.frames.limit(self.cvars.settings().frame_limit);
     }
@@ -946,7 +930,6 @@ impl Viewer {
                 benchmark: &self.benchmark,
                 navigation: &self.navigation,
                 cvars: &self.cvars,
-                lighting: &self.lighting,
                 profiler: &self.profiler,
                 capabilities: self.capabilities,
                 draw_error: self.draw_error.as_deref(),
@@ -1142,7 +1125,7 @@ impl Viewer {
         let mut map_environment = None;
         let open = match map {
             OpenedMap::File(file) => {
-                apply_map_lighting(&mut self.lighting, Some(&file));
+                open_map_scene(&mut self.cvars, Some(&file));
                 map_environment = file.environment.as_ref().map(|env| env.path.clone());
                 self.loader.open_map(*file, &mut self.world)
             }
@@ -1154,7 +1137,7 @@ impl Viewer {
                         return None;
                     }
                 };
-                apply_map_lighting(&mut self.lighting, None);
+                open_map_scene(&mut self.cvars, None);
                 let scene_changes = scene::scene_changes(&test_scene.world, test_scene.assets);
                 self.world = test_scene.world;
                 self.loader.open_test(scene_changes, default::views())
@@ -1167,7 +1150,7 @@ impl Viewer {
                         return None;
                     }
                 };
-                apply_map_lighting(&mut self.lighting, None);
+                open_map_scene(&mut self.cvars, None);
                 let scene_changes = scene::scene_changes(&shadows.world, shadows.assets);
                 self.world = shadows.world;
                 self.loader.open_procedural("shadow_test", scene_changes, shadows::views())
@@ -1180,7 +1163,7 @@ impl Viewer {
                         return None;
                     }
                 };
-                apply_map_lighting(&mut self.lighting, None);
+                open_map_scene(&mut self.cvars, None);
                 let scene_changes = scene::scene_changes(&stress.world, stress.assets);
                 self.world = stress.world;
                 self.loader.open_procedural("culling_stress", scene_changes, culling::views())
@@ -1218,7 +1201,6 @@ struct McpHandler<'v> {
     render: &'v RenderThread<EguiOverlay>,
     navigation: &'v mut Navigation,
     cvars: &'v mut Registry<Settings>,
-    lighting: &'v Lighting,
     frames: &'v mut FrameClock,
     last_step: &'v mut Option<Instant>,
     needs_device_frame: &'v mut bool,
@@ -1407,7 +1389,6 @@ impl McpHandler<'_> {
             &views,
             self.navigation,
             self.cvars,
-            self.lighting,
             self.profiler.recording(),
             self.window_visible,
             device_ready,
@@ -1512,7 +1493,6 @@ impl McpHandler<'_> {
             benchmark: self.benchmark,
             navigation: self.navigation,
             cvars: self.cvars,
-            lighting: self.lighting,
             profiler: self.profiler,
             capabilities: self.capabilities,
             draw_error: self.draw_error,
@@ -1530,7 +1510,6 @@ struct StateInputs<'a> {
     benchmark: &'a Benchmark,
     navigation: &'a Navigation,
     cvars: &'a Registry<Settings>,
-    lighting: &'a Lighting,
     profiler: &'a Profiler,
     capabilities: Option<Capabilities>,
     draw_error: Option<&'a str>,
@@ -1559,7 +1538,6 @@ fn build_state(inputs: StateInputs<'_>) -> State {
         },
         saved_views: inputs.saved_views,
         cvars: mcp_bridge::cvar_values(inputs.cvars),
-        lighting: mcp_bridge::lighting_state(inputs.lighting),
         capabilities: inputs.capabilities.map(|capabilities| mcp::Capabilities {
             wireframe: capabilities.wireframe,
             timestamps: capabilities.timestamps,
@@ -1648,43 +1626,44 @@ fn open_test_scene(loader: &mut Loader, world: &mut World) -> anyhow::Result<Ope
     Ok(loader.open_test(scene_changes, default::views()))
 }
 
-fn apply_map_lighting(lighting: &mut Lighting, map: Option<&MapFile>) {
-    let defaults = Lighting::default();
-    let light = map
-        .and_then(|file| {
-            file.light.and_then(|light| {
-                let direction = Vec3::from_array(light.direction);
-                if !direction.is_finite() {
-                    warn!(map = %file.name, "skipped map light with non-finite direction");
-                    return None;
-                }
-                let Some(to_light) = (-direction).try_normalize() else {
-                    warn!(map = %file.name, "skipped map light with zero direction");
-                    return None;
-                };
-                Some(DirectionalLight {
-                    to_light,
-                    color: Vec3::from_array(light.color),
-                    illuminance: light.illuminance,
-                })
-            })
-        })
-        .unwrap_or(defaults.light);
-    let ev100 = map.and_then(|file| file.ev100).unwrap_or(defaults.ev100);
-    let sky_intensity = map
-        .and_then(|file| file.environment.as_ref().map(|env| env.intensity))
-        .unwrap_or(defaults.sky_intensity);
-    let sky_rotation_degrees = map
-        .and_then(|file| file.environment.as_ref().map(|env| env.rotation_degrees))
-        .unwrap_or(defaults.sky_rotation_degrees);
-    let patch = LightingPatch::from(Lighting { ev100, light, sky_intensity, sky_rotation_degrees });
-    if let Err(error) = lighting::apply(lighting, &patch) {
+fn open_map_scene(cvars: &mut Registry<Settings>, map: Option<&MapFile>) {
+    if let Err(error) = cvars.open_map(map_scene_values(map)) {
         let name = map.map_or("test", |file| file.name.as_str());
         warn!(map = %name, %error, "the map's lighting wasn't applied");
-        if let Err(fallback_error) = lighting::apply(lighting, &LightingPatch::from(defaults)) {
-            warn!(map = %name, error = %fallback_error, "the default lighting wasn't applied");
+        if let Err(error) = cvars.open_map::<&str>([]) {
+            warn!(map = %name, %error, "the default lighting wasn't applied");
         }
     }
+}
+
+fn map_scene_values(map: Option<&MapFile>) -> Vec<(&'static str, Value)> {
+    let Some(file) = map else {
+        return Vec::new();
+    };
+    let mut values = Vec::new();
+    if let Some(ev100) = file.ev100 {
+        values.push(("s.exposure.ev100", Value::Float(f64::from(ev100))));
+    }
+    if let Some(environment) = &file.environment {
+        values.push(("s.sky.intensity", Value::Float(f64::from(environment.intensity))));
+        values.push(("s.sky.rotation", Value::Float(f64::from(environment.rotation_degrees))));
+    }
+    if let Some(light) = file.light {
+        let direction = Vec3::from_array(light.direction);
+        if !direction.is_finite() {
+            warn!(map = %file.name, "skipped map light with non-finite direction");
+        } else if let Some(to_light) = (-direction).try_normalize() {
+            let elevation = to_light.y.clamp(-1.0, 1.0).asin().to_degrees();
+            let azimuth = to_light.x.atan2(to_light.z).to_degrees().rem_euclid(360.0);
+            values.push(("s.sun.elevation", Value::Float(f64::from(elevation))));
+            values.push(("s.sun.azimuth", Value::Float(f64::from(azimuth))));
+            values.push(("s.sun.color", Value::Vec3(light.color.map(f64::from))));
+            values.push(("s.sun.illuminance", Value::Float(f64::from(light.illuminance))));
+        } else {
+            warn!(map = %file.name, "skipped map light with zero direction");
+        }
+    }
+    values
 }
 
 fn open_in_file_manager(path: &Path) {
@@ -1697,5 +1676,45 @@ fn open_in_file_manager(path: &Path) {
     command.arg(path);
     if let Err(error) = command.spawn() {
         warn!(path = %path.display(), %error, "couldn't open library folder");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use assets::MapLight;
+
+    use super::*;
+
+    fn map_with_light(direction: [f32; 3]) -> MapFile {
+        MapFile {
+            name: "lit".to_owned(),
+            path: PathBuf::from("lit.map"),
+            folder: PathBuf::from("lit"),
+            models: Vec::new(),
+            light: Some(MapLight { illuminance: 50_000.0, direction, color: [1.0, 0.9, 0.8] }),
+            ev100: None,
+            start: None,
+            environment: None,
+        }
+    }
+
+    fn float(values: &[(&str, Value)], name: &str) -> Option<f64> {
+        values.iter().find_map(|(found, value)| match value {
+            Value::Float(number) if *found == name => Some(*number),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn map_scene_values_convert_the_light_to_sun_angles() {
+        let overhead = map_scene_values(Some(&map_with_light([0.0, -1.0, 0.0])));
+        let elevation = float(&overhead, "s.sun.elevation");
+        assert!(elevation.is_some_and(|degrees| (degrees - 90.0).abs() < 1e-4), "{elevation:?}");
+
+        let east = map_scene_values(Some(&map_with_light([-1.0, 0.0, 0.0])));
+        let elevation = float(&east, "s.sun.elevation");
+        let azimuth = float(&east, "s.sun.azimuth");
+        assert!(elevation.is_some_and(|degrees| degrees.abs() < 1e-4), "{elevation:?}");
+        assert!(azimuth.is_some_and(|degrees| (degrees - 90.0).abs() < 1e-4), "{azimuth:?}");
     }
 }

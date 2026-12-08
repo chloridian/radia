@@ -80,7 +80,6 @@ pub enum Change {
     Camera(CameraChange),
     SetCVars(BTreeMap<String, CVarValue>),
     ResetCVars { user: bool },
-    Lighting(LightingChange),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +127,7 @@ pub enum CVarValue {
     Int(i64),
     Float(f64),
     Text(String),
+    Vec3([f64; 3]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -222,29 +222,6 @@ pub struct CompareCapturesArgs {
     pub gain: Option<f32>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct LightChange {
-    #[schemars(description = "Direction toward the light. Normalized; can't be zero.")]
-    pub direction: Option<[f32; 3]>,
-    #[schemars(description = "Linear color, each channel from 0 to 1.")]
-    pub color: Option<[f32; 3]>,
-    #[schemars(description = "Illuminance in lux, from 0 to 200,000.")]
-    pub illuminance: Option<f32>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct LightingChange {
-    #[schemars(description = "Exposure as EV100, from -10 to 24.")]
-    pub ev100: Option<f32>,
-    pub light: Option<LightChange>,
-    #[schemars(description = "HDR environment intensity multiplier, from 0 to 100,000.")]
-    pub sky_intensity: Option<f32>,
-    #[schemars(description = "HDR environment azimuth rotation in degrees, from 0 to 360.")]
-    pub sky_rotation_degrees: Option<f32>,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
     State(Box<State>),
@@ -285,7 +262,6 @@ pub struct State {
     pub camera: CameraState,
     pub saved_views: Vec<SavedViewState>,
     pub cvars: BTreeMap<&'static str, CVarValue>,
-    pub lighting: LightingState,
     pub capabilities: Option<Capabilities>,
     pub draw_error: Option<String>,
     pub profiler_recording: bool,
@@ -373,21 +349,6 @@ pub struct CVarState {
     pub format: Option<&'static str>,
     pub value: CVarValue,
     pub source: &'static str,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct LightingState {
-    pub ev100: f32,
-    pub light: LightState,
-    pub sky_intensity: f32,
-    pub sky_rotation_degrees: f32,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct LightState {
-    pub direction: [f32; 3],
-    pub color: [f32; 3],
-    pub illuminance: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -632,7 +593,6 @@ pub struct BenchmarkReport {
     pub present_mode: String,
     pub resolution: [u32; 2],
     pub cvars: BTreeMap<&'static str, CVarValue>,
-    pub lighting: LightingState,
     pub build: &'static str,
 }
 
@@ -718,16 +678,6 @@ mod tests {
                 ("r.vsync", CVarValue::Bool(false)),
                 ("t.max_fps", CVarValue::Int(0)),
             ]),
-            lighting: LightingState {
-                ev100: 10.0,
-                light: LightState {
-                    direction: [0.0, 1.0, 0.0],
-                    color: [1.0, 1.0, 1.0],
-                    illuminance: 1000.0,
-                },
-                sky_intensity: 1.0,
-                sky_rotation_degrees: 0.0,
-            },
             build: "dev",
         };
         let finished = BenchmarkStatus::Finished(Box::new(report));
@@ -806,6 +756,7 @@ mod tests {
             ("2", CVarValue::Int(2)),
             ("2.5", CVarValue::Float(2.5)),
             (r#""agx""#, CVarValue::Text("agx".to_owned())),
+            ("[1.0,0.5,0.0]", CVarValue::Vec3([1.0, 0.5, 0.0])),
         ];
         for (json, expected) in cases {
             let parsed: CVarValue =

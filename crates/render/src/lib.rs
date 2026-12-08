@@ -58,8 +58,9 @@ pub use scene::{
     SceneUpdate, Texture, TextureFormat, TextureId, TextureLevel, VertexAttributes,
 };
 pub use settings::{
-    DebugView, DirectionalLight, Lighting, RENDER_CVARS, RENDER_SIDE, RenderSettings, RenderSize,
-    ToneMapper,
+    DebugView, EV100, ILLUMINANCE, Lighting, RENDER_CVARS, RENDER_SIDE, RenderSettings, RenderSize,
+    SCENE_CVARS, SKY_INTENSITY, SKY_ROTATION_DEGREES, SUN_AZIMUTH_DEGREES, SUN_ELEVATION_DEGREES,
+    Sun, ToneMapper,
 };
 pub use shader::{ShaderError, ShaderMessage};
 pub use thread::{CloseOutcome, RenderStart, RenderThread, SendFailure, ThreadExit, WakeMain};

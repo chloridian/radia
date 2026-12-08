@@ -6,6 +6,7 @@ use crate::field::{Field, Kind, Range, Value, ValueError};
 
 pub const MAX_NAME_BYTES: usize = 64;
 pub const MAX_HELP_BYTES: usize = 256;
+pub const SCENE_PREFIX: &str = "s.";
 
 type Access<T> = Box<dyn for<'a> Fn(&'a mut T) -> &'a mut dyn Field>;
 
@@ -75,6 +76,7 @@ pub enum Layer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Default,
+    Map,
     User,
     Session,
 }
@@ -110,6 +112,8 @@ pub enum SetError {
     UnknownName(String),
     #[error("{name} {error}")]
     Invalid { name: &'static str, error: ValueError },
+    #[error("{0} isn't a scene variable; only s.* variables come from the map")]
+    NotScene(String),
 }
 
 pub struct Registry<T> {
@@ -181,6 +185,35 @@ impl<T: Copy + 'static> Registry<T> {
         self.commit(layers)
     }
 
+    pub fn open_map<N: AsRef<str>>(
+        &mut self,
+        values: impl IntoIterator<Item = (N, Value)>,
+    ) -> Result<(), SetError> {
+        let mut layers = self.layers.clone();
+        for (var, layered) in self.vars.iter().zip(&mut layers) {
+            layered.map = None;
+            if var.name.starts_with(SCENE_PREFIX) {
+                layered.user = None;
+                layered.session = None;
+            }
+        }
+        for (name, value) in values {
+            let name = name.as_ref();
+            let index = self
+                .vars
+                .iter()
+                .position(|var| var.name == name)
+                .ok_or_else(|| SetError::UnknownName(name.to_owned()))?;
+            if !name.starts_with(SCENE_PREFIX) {
+                return Err(SetError::NotScene(name.to_owned()));
+            }
+            if let Some(layered) = layers.get_mut(index) {
+                layered.map = Some(value);
+            }
+        }
+        self.commit(layers)
+    }
+
     pub fn clear(&mut self, layer: Layer) -> Result<(), SetError> {
         let mut layers = self.layers.clone();
         for layered in &mut layers {
@@ -244,6 +277,7 @@ struct Var<T> {
 
 #[derive(Clone, Debug, Default)]
 struct Layers {
+    map: Option<Value>,
     user: Option<Value>,
     session: Option<Value>,
 }
@@ -271,14 +305,15 @@ impl Layers {
     }
 
     fn top(&self) -> Option<&Value> {
-        self.session.as_ref().or(self.user.as_ref())
+        self.session.as_ref().or(self.user.as_ref()).or(self.map.as_ref())
     }
 
     fn source(&self) -> Source {
-        match (&self.session, &self.user) {
-            (Some(_), _) => Source::Session,
-            (None, Some(_)) => Source::User,
-            (None, None) => Source::Default,
+        match (&self.session, &self.user, &self.map) {
+            (Some(_), _, _) => Source::Session,
+            (None, Some(_), _) => Source::User,
+            (None, None, Some(_)) => Source::Map,
+            (None, None, None) => Source::Default,
         }
     }
 }

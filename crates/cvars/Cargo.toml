@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+glam.workspace = true
 thiserror.workspace = true
 
 [lints]
