@@ -1907,6 +1907,8 @@ impl Drop for Renderer {
         self.atmosphere.release(&mut self.memory, last_submitted);
         self.ibl.release(&mut self.memory, last_submitted);
         self.gtao.release(&mut self.memory, last_submitted);
+        self.cached_shadow_map.release(&mut self.memory, last_submitted);
+        self.shadow_taa_history.release(&mut self.memory, last_submitted);
         self.gtao_taa_history.release(&mut self.memory, last_submitted);
     }
 }
