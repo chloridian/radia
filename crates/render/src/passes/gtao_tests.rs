@@ -460,9 +460,25 @@ return 0.05 / d;
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: pipelines::DEPTH_NORMALS,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    let camera_facing_normal: u32 = 512 | (512 << 10) | (1023 << 20) | (3 << 30);
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &depth_normals,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(&vec![camera_facing_normal; (WIDTH * HEIGHT) as usize]),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(WIDTH * 4),
+            rows_per_image: Some(HEIGHT),
+        },
+        wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+    );
     let depth_normals_view = depth_normals.create_view(&wgpu::TextureViewDescriptor::default());
     let main_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("gtao test main"),

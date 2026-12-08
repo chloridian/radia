@@ -52,36 +52,6 @@ fn xe_gtao_pack_edges(edges_lrtb: vec4f) -> u32 {
     return (q.x << 6u) | (q.y << 4u) | (q.z << 2u) | q.w;
 }
 
-fn xe_gtao_calculate_normal(
-    edges_lrtb: vec4f,
-    pix_center_pos: vec3f,
-    pix_l_pos: vec3f,
-    pix_r_pos: vec3f,
-    pix_t_pos: vec3f,
-    pix_b_pos: vec3f,
-    fallback: vec3f,
-) -> vec3f {
-    let accepted_normals = saturate(
-        vec4f(
-            edges_lrtb.x * edges_lrtb.z,
-            edges_lrtb.z * edges_lrtb.y,
-            edges_lrtb.y * edges_lrtb.w,
-            edges_lrtb.w * edges_lrtb.x,
-        ) + 0.01,
-    );
-
-    let l_dir = normalize(pix_l_pos - pix_center_pos);
-    let r_dir = normalize(pix_r_pos - pix_center_pos);
-    let t_dir = normalize(pix_t_pos - pix_center_pos);
-    let b_dir = normalize(pix_b_pos - pix_center_pos);
-
-    let pixel_normal = accepted_normals.x * cross(l_dir, t_dir)
-        + accepted_normals.y * cross(t_dir, r_dir)
-        + accepted_normals.z * cross(r_dir, b_dir)
-        + accepted_normals.w * cross(b_dir, l_dir);
-    return safe_normalize(pixel_normal, fallback);
-}
-
 fn prepass_viewspace_normal(encoded: vec3f, view_vec: vec3f) -> vec3f {
     let world_normal = safe_normalize(encoded * 2.0 - 1.0, vec3f(0.0, 1.0, 0.0));
     let normal = safe_normalize(
@@ -97,25 +67,6 @@ fn prepass_viewspace_normal(encoded: vec3f, view_vec: vec3f) -> vec3f {
         return safe_normalize(normal + view_vec * (MIN_VIEW_NORMAL_DOT - n_dot_v), view_vec);
     }
     return normal;
-}
-
-fn reconstructed_viewspace_normal(
-    screen_pos: vec2f,
-    center_z: f32,
-    neighbour_z_lrtb: vec4f,
-    edges_lrtb: vec4f,
-    view_vec: vec3f,
-) -> vec3f {
-    let pixel_size = params.viewport_pixel_size;
-    return xe_gtao_calculate_normal(
-        edges_lrtb,
-        xe_gtao_compute_viewspace_position(screen_pos, center_z),
-        xe_gtao_compute_viewspace_position(screen_pos - vec2f(pixel_size.x, 0.0), neighbour_z_lrtb.x),
-        xe_gtao_compute_viewspace_position(screen_pos + vec2f(pixel_size.x, 0.0), neighbour_z_lrtb.y),
-        xe_gtao_compute_viewspace_position(screen_pos - vec2f(0.0, pixel_size.y), neighbour_z_lrtb.z),
-        xe_gtao_compute_viewspace_position(screen_pos + vec2f(0.0, pixel_size.y), neighbour_z_lrtb.w),
-        view_vec,
-    );
 }
 
 fn xe_gtao_fast_sqrt(x: f32) -> f32 {
@@ -187,24 +138,12 @@ fn cs_gtao_main(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
 
-    let raw_viewspace_z = viewspace_z;
     viewspace_z *= FP32_DEPTH_BIAS_SCALE;
     let pix_center_pos = xe_gtao_compute_viewspace_position(normalized_screen_pos, viewspace_z);
     let view_vec = normalize(-pix_center_pos);
 
-    let encoded_normal = textureLoad(depth_normals, vec2i(pix_coord), 0);
-    var viewspace_normal: vec3f;
-    if encoded_normal.a >= 0.5 {
-        viewspace_normal = prepass_viewspace_normal(encoded_normal.rgb, view_vec);
-    } else {
-        viewspace_normal = reconstructed_viewspace_normal(
-            normalized_screen_pos,
-            raw_viewspace_z,
-            vec4f(pix_lz, pix_rz, pix_tz, pix_bz),
-            edges_lrtb,
-            view_vec,
-        );
-    }
+    let encoded_normal = textureLoad(depth_normals, vec2i(pix_coord), 0).rgb;
+    let viewspace_normal = prepass_viewspace_normal(encoded_normal, view_vec);
 
     let effect_radius = params.effect_radius * params.radius_multiplier;
     let sample_distribution_power = params.sample_distribution_power;
