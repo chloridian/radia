@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "apps/viewer",
     "crates/assets",
+    "crates/cvars",
     "crates/mcp",
     "crates/profiler",
     "crates/render",
@@ -15,6 +16,7 @@ edition = "2024"
 
 [workspace.dependencies]
 assets = { path = "crates/assets" }
+cvars = { path = "crates/cvars" }
 mcp = { path = "crates/mcp" }
 profiler = { path = "crates/profiler" }
 render = { path = "crates/render" }
