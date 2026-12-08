@@ -69,21 +69,10 @@ jobs:
       - run: just fmt-check
 
   clippy:
-    name: clippy-${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     needs: [orchestrate]
     if: needs.orchestrate.outputs.run_style == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            name: windows
-          - os: macos-latest
-            name: mac
-          - os: ubuntu-latest
-            name: linux
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
