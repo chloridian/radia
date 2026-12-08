@@ -138,21 +138,22 @@ fn cs_shadow_mask(@builtin(global_invocation_id) gid: vec3u) {
     let dims = vec2f(f32(mask_params.width), f32(mask_params.height));
     let world_pos = reconstruct_world_pos(coord, z, dims);
     let view_depth = dot(world_pos - mask_params.camera_position, shadows.camera_forward);
-    if view_depth <= 0.0 || view_depth >= shadows.cascade_splits[3] {
-        textureStore(dst_shadow, coord, vec4f(1.0, 0.0, 0.0, 0.0));
-        return;
-    }
-
+    let max_dist = shadows.cascade_splits[3];
     let to_light = safe_normalize(frame.to_light, vec3f(0.0, 1.0, 0.0));
     let normal = safe_normalize(textureLoad(depth_normals, coord, 0).rgb * 2.0 - 1.0, to_light);
 
-    let first_direction = first_sample_direction(coord);
-    let cascade = select_cascade(shadows.cascade_splits, view_depth);
-    let blend = cascade_blend_weight(shadows.cascade_splits, shadows.blend_fraction, view_depth, cascade);
-    var shadow = sample_cascade_pcss(world_pos, normal, to_light, cascade, first_direction);
-    if blend > 0.0 && cascade < 3u {
-        let next_shadow = sample_cascade_pcss(world_pos, normal, to_light, cascade + 1u, first_direction);
-        shadow = mix(shadow, next_shadow, blend);
+    var shadow = 1.0;
+    if view_depth > 0.0 && view_depth < max_dist {
+        let first_direction = first_sample_direction(coord);
+        let cascade = select_cascade(shadows.cascade_splits, view_depth);
+        let blend = cascade_blend_weight(shadows.cascade_splits, shadows.blend_fraction, view_depth, cascade);
+        var cascade_shadow = sample_cascade_pcss(world_pos, normal, to_light, cascade, first_direction);
+        if blend > 0.0 && cascade < 3u {
+            let next_shadow = sample_cascade_pcss(world_pos, normal, to_light, cascade + 1u, first_direction);
+            cascade_shadow = mix(cascade_shadow, next_shadow, blend);
+        }
+        let dist_fade = smoothstep(max_dist * 0.85, max_dist, view_depth);
+        shadow = mix(cascade_shadow, 1.0, dist_fade);
     }
 
     if shadows.contact_enabled != 0u {
@@ -163,8 +164,5 @@ fn cs_shadow_mask(@builtin(global_invocation_id) gid: vec3u) {
         shadow = min(shadow, contact);
     }
 
-    let max_dist = shadows.cascade_splits[3];
-    let dist_fade = smoothstep(max_dist * 0.85, max_dist, view_depth);
-    let final_shadow = mix(shadow, 1.0, dist_fade);
-    textureStore(dst_shadow, coord, vec4f(final_shadow, 0.0, 0.0, 0.0));
+    textureStore(dst_shadow, coord, vec4f(shadow, 0.0, 0.0, 0.0));
 }
