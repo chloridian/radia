@@ -24,9 +24,10 @@ Rules start with a keyword. ALWAYS and NEVER have no exceptions. PREFER and AVOI
 
 1. Find the concept that owns the change and extend the code that already does part of the job. If the structure gets in the way, fix the structure first.
 2. Treat anything hard to reverse or that other systems depend on as an architectural change, including a new crate or Cargo dependency. Compare alternatives and write a spec in `plans/`: data and ownership, interfaces, lifecycle, limits, failures and reasons. NEVER code it before the project owner approves the spec.
-3. Delete everything the change leaves unused. `just machete` finds unused dependencies.
-4. Report what changed, each check's result, any check you skipped and why, what you checked live, and what the project owner should try. For a simple feature, describe the approach in a few lines. Explain substantial test additions when their purpose or complexity is not obvious. List every new `pub` item another crate can use, with its reason.
-5. Call the feature "ready to try". NEVER call it done or finished; the project owner decides that after using it.
+3. Evaluate review feedback independently: fix real bugs, push back on speculative edge cases, and ALWAYS stop to ask the project owner if a change or review loop starts growing scope or touching unrelated subsystems.
+4. Delete everything the change leaves unused. `just machete` finds unused dependencies.
+5. Report what changed, each check's result, any check you skipped and why, what you checked live, and what the project owner should try. For a simple feature, describe the approach in a few lines. Explain substantial test additions when their purpose or complexity is not obvious. List every new `pub` item another crate can use, with its reason.
+6. Call the feature "ready to try". NEVER call it done or finished; the project owner decides that after using it.
 
 Git ignores `plans/`, so other worktrees don't have it. Put what a delegated task needs in its brief. Once a feature is built, move only lasting, non-obvious, actionable rules into this file ("traps to avoid, not maps to follow") and delete its spec. Give each rule or contract one authoritative home and link instead of duplicating it across docs.
 
@@ -49,6 +50,8 @@ Git ignores `plans/`, so other worktrees don't have it. Put what a delegated tas
 - NEVER run blocking or expensive work on the UI or render thread. Make long work cancelable.
 - ALWAYS bound queues and work in progress, and define what happens when they're full.
 - PREFER packed layouts for data that's used often or exists in large numbers, and measure the result. Keep other data simple.
+- PREFER the smallest coherent design whose behavior and ownership are obvious at the point of use. NEVER introduce abstractions, layers, configuration or defensive machinery without a concrete need.
+- NEVER preserve existing complexity when a simpler model is safe. Honor the developer's intended approach where it is sound instead of replacing it with a preferred architecture.
 
 ## Code
 
