@@ -32,7 +32,6 @@ pub struct SettingsPatch {
     pub vsync: Option<bool>,
     pub tone_mapper: Option<ToneMapper>,
     pub debug_view: Option<DebugView>,
-    pub show_ground: Option<bool>,
     pub shadows: Option<bool>,
     pub contact_shadows: Option<bool>,
     pub ambient_occlusion: Option<bool>,
@@ -92,9 +91,6 @@ impl Settings {
         if let Some(debug_view) = patch.debug_view {
             render.debug_view = debug_view;
         }
-        if let Some(show_ground) = patch.show_ground {
-            render.show_ground = show_ground;
-        }
         if let Some(shadows) = patch.shadows {
             render.shadows = shadows;
         }
@@ -142,7 +138,6 @@ impl Settings {
             vsync: changed(self.vsync, other.vsync),
             tone_mapper: changed(from.tone_mapper, to.tone_mapper),
             debug_view: changed(from.debug_view, to.debug_view),
-            show_ground: changed(from.show_ground, to.show_ground),
             shadows: changed(from.shadows, to.shadows),
             contact_shadows: changed(from.contact_shadows, to.contact_shadows),
             ambient_occlusion: changed(from.ambient_occlusion, to.ambient_occlusion),

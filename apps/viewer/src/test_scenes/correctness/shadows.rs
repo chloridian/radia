@@ -29,7 +29,6 @@ const MAT_ACCENT_C3: MaterialKey = MaterialKey::new(7);
 pub struct ShadowTestScene {
     pub world: World,
     pub assets: Assets,
-    pub ground: ObjectId,
 }
 
 #[derive(Debug, Error)]
@@ -71,7 +70,7 @@ pub fn build() -> Result<ShadowTestScene, ShadowTestError> {
     add_contact_shadow_cases(&mut world)?;
     let dynamic = add_cascade_accent_targets(&mut world)?;
 
-    let ground = world.spawn(
+    world.spawn(
         Transform::new(Vec3::ZERO, Quat::IDENTITY, Vec3::new(GROUND_SIZE, 1.0, GROUND_SIZE))?,
         Model { mesh: PLANE, material: MAT_GROUND },
     );
@@ -81,7 +80,7 @@ pub fn build() -> Result<ShadowTestScene, ShadowTestError> {
         cube().ok_or(ShadowTestError::ZeroNormal)?,
         plane().ok_or(ShadowTestError::ZeroNormal)?,
     ];
-    Ok(ShadowTestScene { world, assets: Assets { meshes, materials, dynamic }, ground })
+    Ok(ShadowTestScene { world, assets: Assets { meshes, materials, dynamic } })
 }
 
 fn add_grounded_cubes_and_spheres(world: &mut World) -> Result<(), ShadowTestError> {

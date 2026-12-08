@@ -23,7 +23,6 @@ const PLANE: MeshKey = MeshKey::new(2);
 pub struct TestScene {
     pub world: World,
     pub assets: Assets,
-    pub ground: ObjectId,
 }
 
 #[derive(Debug, Error)]
@@ -115,7 +114,7 @@ pub fn build() -> Result<TestScene, TestSceneError> {
         )?,
     );
     let ground_material = scene.material(Vec3::splat(0.35), 0.0, 0.85);
-    let ground = scene.object(
+    scene.object(
         PLANE,
         ground_material,
         Transform::new(Vec3::ZERO, Quat::IDENTITY, Vec3::new(GROUND_SIZE, 1.0, GROUND_SIZE))?,
@@ -128,7 +127,6 @@ pub fn build() -> Result<TestScene, TestSceneError> {
     Ok(TestScene {
         world: scene.world,
         assets: Assets { meshes, materials: scene.materials, dynamic: Vec::new() },
-        ground,
     })
 }
 

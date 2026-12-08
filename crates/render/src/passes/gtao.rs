@@ -108,8 +108,6 @@ pub(crate) struct GtaoTaaResetState<'a> {
     pub(crate) history_recreated: bool,
     pub(crate) history_needs_reset: bool,
     pub(crate) prev_active: bool,
-    pub(crate) prev_show_ground: bool,
-    pub(crate) show_ground: bool,
     pub(crate) prev_camera: Option<&'a Camera>,
     pub(crate) camera: &'a Camera,
 }
@@ -451,7 +449,6 @@ pub(crate) fn should_reset_gtao_taa(state: &GtaoTaaResetState<'_>) -> bool {
     state.history_recreated
         || state.history_needs_reset
         || !state.prev_active
-        || state.prev_show_ground != state.show_ground
         || state.prev_camera.is_none_or(|prev| camera_jumped(prev, state.camera))
 }
 

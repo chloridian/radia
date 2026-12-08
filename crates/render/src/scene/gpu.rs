@@ -20,10 +20,10 @@ use crate::{
     pass::PassEncoder,
     passes::{
         culling::{
-            CULL_MULTI_DRAW_COUNT, CULL_SHOW_GROUND, CULL_WORKGROUP_SIZE, CullFrameInput,
-            CullParams, DRAW_COUNTS_BYTES, FLAG_DYNAMIC, FLAG_GROUND, FLAG_MIRRORED, FLAG_RESIDENT,
-            GpuCullObject, GpuMeshSpan, INDIRECT_ARGS_SIZE, IndirectList, MAX_OBJECTS,
-            VISIBILITY_BYTES, indirect_buffer_bytes, world_bounding_sphere,
+            CULL_MULTI_DRAW_COUNT, CULL_WORKGROUP_SIZE, CullFrameInput, CullParams,
+            DRAW_COUNTS_BYTES, FLAG_DYNAMIC, FLAG_MIRRORED, FLAG_RESIDENT, GpuCullObject,
+            GpuMeshSpan, INDIRECT_ARGS_SIZE, IndirectList, MAX_OBJECTS, VISIBILITY_BYTES,
+            indirect_buffer_bytes, world_bounding_sphere,
         },
         shadows::{
             CascadeCullMode, SHADOW_CASCADES, SHADOW_DRAW_COUNTS_BYTES, ShadowCullParams,
@@ -235,7 +235,6 @@ struct ObjectBuffers {
 struct Draw {
     mesh: usize,
     instance: u32,
-    ground: bool,
 }
 
 struct PendingMesh {
@@ -602,9 +601,6 @@ impl GpuScene {
                 if is_mirrored {
                     flags |= FLAG_MIRRORED;
                 }
-                if object.ground {
-                    flags |= FLAG_GROUND;
-                }
                 if resident {
                     flags |= FLAG_RESIDENT;
                 }
@@ -622,7 +618,7 @@ impl GpuScene {
                     flags,
                     _pad: 0,
                 });
-                let draw = Draw { mesh, instance, ground: object.ground };
+                let draw = Draw { mesh, instance };
                 if is_mirrored {
                     mirrored.push(draw);
                 } else {
@@ -984,7 +980,6 @@ impl GpuScene {
         hiz_width: u32,
         hiz_height: u32,
         hiz_mips: u32,
-        show_ground: bool,
     ) {
         let count = self.object_count();
         if count == 0 {
@@ -999,7 +994,6 @@ impl GpuScene {
             hiz_mips,
             object_count: count,
             list_stride,
-            show_ground,
             multi_draw_count: gpu.capabilities.multi_draw_indirect_count,
         });
         gpu.queue.write_buffer(&self.cull.params_p1, 0, bytemuck::bytes_of(&phase1));
@@ -1044,7 +1038,6 @@ impl GpuScene {
         encoder: &mut wgpu::CommandEncoder,
         planes: &[[[f32; 4]; 6]; SHADOW_CASCADES],
         texel_sizes: [f32; SHADOW_CASCADES],
-        show_ground: bool,
         cascade_modes: [CascadeCullMode; SHADOW_CASCADES],
     ) {
         self.write_shadow_cull_params(
@@ -1053,7 +1046,6 @@ impl GpuScene {
             (&self.cull.shadow_params, cascade_modes),
             planes,
             texel_sizes,
-            show_ground,
         );
     }
 
@@ -1063,7 +1055,6 @@ impl GpuScene {
         encoder: &mut wgpu::CommandEncoder,
         planes: &[[[f32; 4]; 6]; SHADOW_CASCADES],
         texel_sizes: [f32; SHADOW_CASCADES],
-        show_ground: bool,
         cascade_modes: [CascadeCullMode; SHADOW_CASCADES],
     ) {
         self.write_shadow_cull_params(
@@ -1072,7 +1063,6 @@ impl GpuScene {
             (&self.cull.shadow_dynamic_params, cascade_modes),
             planes,
             texel_sizes,
-            show_ground,
         );
     }
 
@@ -1111,7 +1101,6 @@ impl GpuScene {
         (buffer, cascade_modes): (&wgpu::Buffer, [CascadeCullMode; SHADOW_CASCADES]),
         planes: &[[[f32; 4]; 6]; SHADOW_CASCADES],
         texel_sizes: [f32; SHADOW_CASCADES],
-        show_ground: bool,
     ) {
         let count = self.object_count();
         if count == 0 {
@@ -1119,9 +1108,6 @@ impl GpuScene {
         }
         let list_stride = u32::try_from(self.buffers.instance_capacity).unwrap_or(1);
         let mut flags = 0u32;
-        if show_ground {
-            flags |= CULL_SHOW_GROUND;
-        }
         if gpu.capabilities.multi_draw_indirect_count {
             flags |= CULL_MULTI_DRAW_COUNT;
         }
@@ -1234,18 +1220,13 @@ impl GpuScene {
         }
     }
 
-    pub(crate) fn draw(
-        &self,
-        pass: &mut PassEncoder<'_>,
-        pipelines: DrawPipelines<'_>,
-        show_ground: bool,
-    ) {
+    pub(crate) fn draw(&self, pass: &mut PassEncoder<'_>, pipelines: DrawPipelines<'_>) {
         pass.set_bind_group(1, &self.buffers.bind_group);
         pass.set_bind_group(2, &self.textures_group);
         pass.set_vertex_buffer(0, self.geometry.positions.slice(..));
         pass.set_vertex_buffer(1, self.geometry.attributes.slice(..));
         pass.set_index_buffer(self.geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
-        self.draw_groups(pass, pipelines, show_ground);
+        self.draw_groups(pass, pipelines);
     }
 
     fn draw_indirect_groups(
@@ -1280,18 +1261,13 @@ impl GpuScene {
         }
     }
 
-    fn draw_groups(
-        &self,
-        pass: &mut PassEncoder<'_>,
-        pipelines: DrawPipelines<'_>,
-        show_ground: bool,
-    ) {
+    fn draw_groups(&self, pass: &mut PassEncoder<'_>, pipelines: DrawPipelines<'_>) {
         let groups = [(pipelines.normal, &self.normal), (pipelines.mirrored, &self.mirrored)];
         for (pipeline, draws) in groups {
             pass.set_pipeline(pipeline);
-            for draw in draws.iter().filter(|draw| {
-                (show_ground || !draw.ground) && (draw.instance as usize) < self.written_instances
-            }) {
+            for draw in
+                draws.iter().filter(|draw| (draw.instance as usize) < self.written_instances)
+            {
                 let Some(span) = self.meshes.get(draw.mesh).filter(|span| span.resident) else {
                     continue;
                 };

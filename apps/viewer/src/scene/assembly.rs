@@ -169,7 +169,6 @@ impl SceneAssembly {
                             transform: matrix,
                             mesh,
                             material,
-                            ground: false,
                             mobility: Mobility::Static,
                         });
                     }
@@ -288,7 +287,6 @@ impl SceneAssembly {
                     transform: matrix,
                     mesh,
                     material,
-                    ground: false,
                     mobility: Mobility::Static,
                 });
             }

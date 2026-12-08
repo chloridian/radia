@@ -161,10 +161,6 @@ fn settings_editor(
         choice(ui, "debug view", &mut render.debug_view, &DEBUG_VIEWS);
         ui.end_row();
 
-        ui.label("Ground");
-        ui.checkbox(&mut render.show_ground, "");
-        ui.end_row();
-
         ui.label("Shadows");
         ui.checkbox(&mut render.shadows, "");
         ui.end_row();

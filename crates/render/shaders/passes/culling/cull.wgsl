@@ -118,11 +118,8 @@ fn cs_cull_phase1(@builtin(global_invocation_id) gid: vec3u) {
     let mesh = meshes[obj.mesh_index];
     let multi_draw = (params.flags & CULL_MULTI_DRAW_COUNT) != 0u;
     let mirrored = (obj.flags & FLAG_MIRRORED) != 0u;
-    let is_ground = (obj.flags & FLAG_GROUND) != 0u;
-    let show_ground = (params.flags & CULL_SHOW_GROUND) != 0u;
     let resident = (obj.flags & FLAG_RESIDENT) != 0u && mesh.resident != 0u;
     let visible = resident
-        && (show_ground || !is_ground)
         && was_visible(id)
         && in_frustum(params.planes, obj.world_bounds.xyz, obj.world_bounds.w);
 
@@ -163,11 +160,8 @@ fn cs_cull_phase2(@builtin(global_invocation_id) gid: vec3u) {
     let mesh = meshes[obj.mesh_index];
     let multi_draw = (params.flags & CULL_MULTI_DRAW_COUNT) != 0u;
     let mirrored = (obj.flags & FLAG_MIRRORED) != 0u;
-    let is_ground = (obj.flags & FLAG_GROUND) != 0u;
-    let show_ground = (params.flags & CULL_SHOW_GROUND) != 0u;
     let resident = (obj.flags & FLAG_RESIDENT) != 0u && mesh.resident != 0u;
     let candidate = resident
-        && (show_ground || !is_ground)
         && in_frustum(params.planes, obj.world_bounds.xyz, obj.world_bounds.w);
     let visible = candidate && hiz_visible(obj.world_bounds.xyz, obj.world_bounds.w);
     if visible {

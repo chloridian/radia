@@ -179,7 +179,6 @@ pub(crate) struct ShadowFrameInput<'a> {
     pub(crate) contact_enabled: bool,
     pub(crate) temporal_frame: u32,
     pub(crate) static_revision: u64,
-    pub(crate) show_ground: bool,
     pub(crate) has_dynamic: bool,
 }
 
@@ -214,7 +213,6 @@ struct CachedCascade {
 pub(crate) struct ShadowCache {
     cascades: [Option<CachedCascade>; CACHED_CASCADE_COUNT],
     last_static_revision: u64,
-    last_show_ground: bool,
     last_sun_dir: Vec3,
     prev_had_dynamic: [bool; CACHED_CASCADE_COUNT],
 }
@@ -262,7 +260,6 @@ impl ShadowCache {
         let tan_half_fov = (input.camera.fov_y * 0.5).tan();
 
         let global_invalid = input.static_revision != self.last_static_revision
-            || input.show_ground != self.last_show_ground
             || (sun_dir - self.last_sun_dir).length_squared() > SUN_DIR_EPSILON_SQ;
 
         let mut view_projections = [[[0.0; 4]; 4]; SHADOW_CASCADES];
@@ -359,7 +356,6 @@ impl ShadowCache {
         }
 
         self.last_static_revision = input.static_revision;
-        self.last_show_ground = input.show_ground;
         self.last_sun_dir = sun_dir;
 
         ShadowFrame {
@@ -622,7 +618,6 @@ mod tests {
             contact_enabled,
             temporal_frame,
             static_revision: 1,
-            show_ground: true,
             has_dynamic: false,
         })
     }
@@ -884,7 +879,6 @@ mod tests {
             contact_enabled: true,
             temporal_frame: 0,
             static_revision: 1,
-            show_ground: true,
             has_dynamic: false,
         }
     }
@@ -968,7 +962,7 @@ mod tests {
     }
 
     #[test]
-    fn shadow_cache_invalidates_on_revision_ground_and_sun_changes() {
+    fn shadow_cache_invalidates_on_revision_and_sun_changes() {
         let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
         let mut cache = ShadowCache::default();
         let base = cache_input(&camera);
@@ -980,13 +974,8 @@ mod tests {
         assert_eq!(frame.static_rebuild, [true, true]);
         assert_eq!(frame.copy_static, [true, true]);
 
-        let ground_toggled = ShadowFrameInput { show_ground: false, ..rev_bumped };
-        let frame = cache.compute(&ground_toggled);
-        assert_eq!(frame.static_rebuild, [true, true]);
-        assert_eq!(frame.copy_static, [true, true]);
-
         let sun_moved =
-            ShadowFrameInput { to_sun: Vec3::new(0.5, 1.0, 0.2).normalize(), ..ground_toggled };
+            ShadowFrameInput { to_sun: Vec3::new(0.5, 1.0, 0.2).normalize(), ..rev_bumped };
         let frame = cache.compute(&sun_moved);
         assert_eq!(frame.static_rebuild, [true, true]);
         assert_eq!(frame.copy_static, [true, true]);

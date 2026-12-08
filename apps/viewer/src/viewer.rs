@@ -1108,11 +1108,7 @@ impl Viewer {
                     }
                 };
                 apply_map_settings(&mut self.settings, None);
-                let scene_changes = scene::scene_changes(
-                    &test_scene.world,
-                    test_scene.assets,
-                    Some(test_scene.ground),
-                );
+                let scene_changes = scene::scene_changes(&test_scene.world, test_scene.assets);
                 self.world = test_scene.world;
                 self.loader.open_test(scene_changes, default::views())
             }
@@ -1125,8 +1121,7 @@ impl Viewer {
                     }
                 };
                 apply_map_settings(&mut self.settings, None);
-                let scene_changes =
-                    scene::scene_changes(&shadows.world, shadows.assets, Some(shadows.ground));
+                let scene_changes = scene::scene_changes(&shadows.world, shadows.assets);
                 self.world = shadows.world;
                 self.loader.open_procedural("shadow_test", scene_changes, shadows::views())
             }
@@ -1139,8 +1134,7 @@ impl Viewer {
                     }
                 };
                 apply_map_settings(&mut self.settings, None);
-                let scene_changes =
-                    scene::scene_changes(&stress.world, stress.assets, Some(stress.ground));
+                let scene_changes = scene::scene_changes(&stress.world, stress.assets);
                 self.world = stress.world;
                 self.loader.open_procedural("culling_stress", scene_changes, culling::views())
             }
@@ -1587,8 +1581,7 @@ fn initial_view(views: &[View], settings: &mut Settings) -> Navigation {
 
 fn open_test_scene(loader: &mut Loader, world: &mut World) -> anyhow::Result<OpenId> {
     let test_scene = default::build().context("building the test scene")?;
-    let scene_changes =
-        scene::scene_changes(&test_scene.world, test_scene.assets, Some(test_scene.ground));
+    let scene_changes = scene::scene_changes(&test_scene.world, test_scene.assets);
     *world = test_scene.world;
     Ok(loader.open_test(scene_changes, default::views()))
 }

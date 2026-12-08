@@ -198,14 +198,10 @@ fn cull_params_pair_sets_phase_and_hiz_flags() {
         hiz_mips: 11,
         object_count: 100,
         list_stride: 256,
-        show_ground: true,
         multi_draw_count: true,
     });
-    assert_eq!(p1.flags, CULL_SHOW_GROUND | CULL_MULTI_DRAW_COUNT);
-    assert_eq!(
-        p2.flags,
-        CULL_SHOW_GROUND | CULL_MULTI_DRAW_COUNT | CULL_PHASE_2 | CULL_HIZ_ENABLED
-    );
+    assert_eq!(p1.flags, CULL_MULTI_DRAW_COUNT);
+    assert_eq!(p2.flags, CULL_MULTI_DRAW_COUNT | CULL_PHASE_2 | CULL_HIZ_ENABLED);
     assert_eq!(Mat4::from_cols_array_2d(&p1.view_projection), camera.view_projection(16.0 / 9.0));
 }
 
@@ -396,7 +392,6 @@ impl OcclusionHarness {
             hiz_mips: hiz_mip_count(Self::WIDTH, Self::HEIGHT),
             object_count,
             list_stride: object_count,
-            show_ground: true,
             multi_draw_count: false,
         });
         let objects: Vec<GpuCullObject> = spheres

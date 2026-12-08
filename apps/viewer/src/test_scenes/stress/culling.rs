@@ -1,7 +1,7 @@
 use glam::{Quat, Vec3};
 use render::Material;
 use thiserror::Error;
-use world::{MaterialKey, MeshKey, Model, ObjectId, Transform, TransformError, World};
+use world::{MaterialKey, MeshKey, Model, Transform, TransformError, World};
 
 use crate::{
     scene::Assets,
@@ -26,7 +26,6 @@ const PLANE: MeshKey = MeshKey::new(2);
 pub struct CullingStressScene {
     pub world: World,
     pub assets: Assets,
-    pub ground: ObjectId,
 }
 
 #[derive(Debug, Error)]
@@ -109,7 +108,7 @@ pub fn build() -> Result<CullingStressScene, CullingStressError> {
         }
     }
 
-    let ground = world.spawn(
+    world.spawn(
         Transform::new(Vec3::ZERO, Quat::IDENTITY, Vec3::new(GROUND_SIZE, 1.0, GROUND_SIZE))?,
         Model { mesh: PLANE, material: ground_material },
     );
@@ -119,11 +118,7 @@ pub fn build() -> Result<CullingStressScene, CullingStressError> {
         cube().ok_or(CullingStressError::ZeroNormal)?,
         plane().ok_or(CullingStressError::ZeroNormal)?,
     ];
-    Ok(CullingStressScene {
-        world,
-        assets: Assets { meshes, materials, dynamic: Vec::new() },
-        ground,
-    })
+    Ok(CullingStressScene { world, assets: Assets { meshes, materials, dynamic: Vec::new() } })
 }
 
 fn palette() -> Vec<Material> {

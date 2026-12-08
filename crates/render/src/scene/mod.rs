@@ -84,7 +84,6 @@ pub struct SceneObject {
     pub transform: Affine3A,
     pub mesh: MeshId,
     pub material: MaterialId,
-    pub ground: bool,
     pub mobility: Mobility,
 }
 

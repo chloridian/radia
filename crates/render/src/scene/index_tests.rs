@@ -63,7 +63,6 @@ fn base() -> SceneChanges {
             transform: Affine3A::IDENTITY,
             mesh: MeshId(0),
             material: MaterialId(0),
-            ground: true,
             mobility: Mobility::Static,
         }],
     }
@@ -78,7 +77,6 @@ fn addition() -> SceneChanges {
             transform: Affine3A::IDENTITY,
             mesh: MeshId(1),
             material: MaterialId(1),
-            ground: false,
             mobility: Mobility::Static,
         }],
     }
@@ -232,7 +230,6 @@ fn later_changes_use_earlier_ones() {
             transform: Affine3A::IDENTITY,
             mesh: MeshId(0),
             material: MaterialId(0),
-            ground: false,
             mobility: Mobility::Static,
         }],
     };
@@ -283,7 +280,6 @@ fn bc4_occlusion_texture_and_gpu_material_layout_are_valid() {
             transform: Affine3A::IDENTITY,
             mesh: MeshId(0),
             material: MaterialId(0),
-            ground: false,
             mobility: Mobility::Static,
         }],
     };

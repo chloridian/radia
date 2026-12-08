@@ -34,11 +34,8 @@ fn cs_cull_shadows(@builtin(global_invocation_id) gid: vec3u) {
     let mesh = meshes[obj.mesh_index];
     let multi_draw = (params.flags & CULL_MULTI_DRAW_COUNT) != 0u;
     let mirrored = (obj.flags & FLAG_MIRRORED) != 0u;
-    let is_ground = (obj.flags & FLAG_GROUND) != 0u;
     let is_dynamic = (obj.flags & FLAG_DYNAMIC) != 0u;
-    let show_ground = (params.flags & CULL_SHOW_GROUND) != 0u;
     let resident = (obj.flags & FLAG_RESIDENT) != 0u && mesh.resident != 0u;
-    let eligible = resident && (show_ground || !is_ground);
     let draw = make_draw(mesh, obj.instance_index);
     let zero = empty_draw();
 
@@ -48,7 +45,7 @@ fn cs_cull_shadows(@builtin(global_invocation_id) gid: vec3u) {
             continue;
         }
         let mobility_ok = mode == 1u || (mode == 2u && !is_dynamic) || (mode == 3u && is_dynamic);
-        let visible = eligible
+        let visible = resident
             && mobility_ok
             && obj.world_bounds.w >= params.texel_sizes[cascade] * 1.5
             && in_frustum(params.planes[cascade], obj.world_bounds.xyz, obj.world_bounds.w);

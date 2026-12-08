@@ -186,8 +186,6 @@ fn gtao_taa_resets_on_camera_jump_resize_and_reenable() {
         history_recreated: false,
         history_needs_reset: false,
         prev_active: true,
-        prev_show_ground: true,
-        show_ground: true,
         prev_camera: Some(&base),
         camera: &small_move,
     };
@@ -197,7 +195,6 @@ fn gtao_taa_resets_on_camera_jump_resize_and_reenable() {
     assert!(should_reset_gtao_taa(&GtaoTaaResetState { history_recreated: true, ..steady }));
     assert!(should_reset_gtao_taa(&GtaoTaaResetState { history_needs_reset: true, ..steady }));
     assert!(should_reset_gtao_taa(&GtaoTaaResetState { prev_active: false, ..steady }));
-    assert!(should_reset_gtao_taa(&GtaoTaaResetState { show_ground: false, ..steady }));
     assert!(should_reset_gtao_taa(&GtaoTaaResetState { prev_camera: None, ..steady }));
     assert!(should_reset_gtao_taa(&GtaoTaaResetState { camera: &big_move, ..steady }));
     assert!(should_reset_gtao_taa(&GtaoTaaResetState { camera: &big_turn, ..steady }));

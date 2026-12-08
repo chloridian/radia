@@ -16,11 +16,9 @@ pub(crate) const CULL_WORKGROUP_SIZE: u32 = 64;
 pub(crate) const HIZ_WORKGROUP_SIZE: u32 = 8;
 
 pub(crate) const FLAG_MIRRORED: u32 = 1 << 0;
-pub(crate) const FLAG_GROUND: u32 = 1 << 1;
 pub(crate) const FLAG_RESIDENT: u32 = 1 << 2;
 pub(crate) const FLAG_DYNAMIC: u32 = 1 << 3;
 
-pub(crate) const CULL_SHOW_GROUND: u32 = 1 << 0;
 pub(crate) const CULL_MULTI_DRAW_COUNT: u32 = 1 << 1;
 pub(crate) const CULL_PHASE_2: u32 = 1 << 2;
 pub(crate) const CULL_HIZ_ENABLED: u32 = 1 << 3;
@@ -105,7 +103,6 @@ pub(crate) struct CullFrameInput<'c> {
     pub(crate) hiz_mips: u32,
     pub(crate) object_count: u32,
     pub(crate) list_stride: u32,
-    pub(crate) show_ground: bool,
     pub(crate) multi_draw_count: bool,
 }
 
@@ -118,9 +115,6 @@ impl CullParams {
         let view_projection = projection * view;
         let planes = extract_frustum_planes(view_projection);
         let mut base_flags = 0u32;
-        if input.show_ground {
-            base_flags |= CULL_SHOW_GROUND;
-        }
         if input.multi_draw_count {
             base_flags |= CULL_MULTI_DRAW_COUNT;
         }

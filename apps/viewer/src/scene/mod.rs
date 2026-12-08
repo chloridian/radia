@@ -12,7 +12,7 @@ pub struct Assets {
     pub dynamic: Vec<ObjectId>,
 }
 
-pub fn scene_changes(world: &World, assets: Assets, ground: Option<ObjectId>) -> SceneChanges {
+pub fn scene_changes(world: &World, assets: Assets) -> SceneChanges {
     let snapshot = world.snapshot();
     let meshes = assets
         .meshes
@@ -32,7 +32,6 @@ pub fn scene_changes(world: &World, assets: Assets, ground: Option<ObjectId>) ->
             transform: object.transform.matrix(),
             mesh: MeshId(object.model.mesh.get()),
             material: MaterialId(object.model.material.get()),
-            ground: Some(object.id) == ground,
             mobility: if assets.dynamic.contains(&object.id) {
                 Mobility::Dynamic
             } else {

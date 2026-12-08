@@ -249,7 +249,6 @@ struct ShadowRecordContext<'a> {
     cascade_groups: &'a [wgpu::BindGroup; SHADOW_CASCADES],
     targets: &'a ShadowMapTargets,
     frame: &'a ShadowFrame,
-    show_ground: bool,
     multi_draw_count: bool,
 }
 
@@ -372,7 +371,6 @@ pub(crate) struct Renderer {
     prev_shadows_active: bool,
     prev_contact_active: bool,
     prev_gtao_active: bool,
-    prev_show_ground: bool,
     memory: GpuMemory,
     submissions: Submissions,
     scene: Option<GpuScene>,
@@ -565,7 +563,6 @@ impl Renderer {
             prev_shadows_active: false,
             prev_contact_active: false,
             prev_gtao_active: false,
-            prev_show_ground: false,
             memory,
             submissions: Submissions::default(),
             scene: None,
@@ -985,7 +982,6 @@ impl Renderer {
                 || self.shadow_taa_history.take_reset()
                 || !self.prev_shadows_active
                 || self.prev_contact_active != contact_active
-                || self.prev_show_ground != settings.show_ground
                 || sun_changed
                 || self.prev_camera.is_none_or(|prev| camera_jumped(&prev, target.camera));
             let prev_view_projection = if shadow_taa_reset {
@@ -1017,7 +1013,6 @@ impl Renderer {
             contact_enabled: contact_active,
             temporal_frame,
             static_revision,
-            show_ground: settings.show_ground,
             has_dynamic,
         });
         gpu.queue.write_buffer(
@@ -1075,8 +1070,6 @@ impl Renderer {
                 history_recreated: gtao_history_recreated,
                 history_needs_reset: self.gtao_taa_history.take_reset(),
                 prev_active: self.prev_gtao_active,
-                prev_show_ground: self.prev_show_ground,
-                show_ground: settings.show_ground,
                 prev_camera: self.prev_camera.as_ref(),
                 camera: target.camera,
             });
@@ -1445,7 +1438,7 @@ impl Renderer {
                         if prepass {
                             scene.draw_opaque_indirect(pass, scene_pipelines, multi_draw_count);
                         } else {
-                            scene.draw(pass, scene_pipelines, settings.show_ground);
+                            scene.draw(pass, scene_pipelines);
                         }
                     }
                 },
@@ -1713,16 +1706,7 @@ impl Renderer {
             hiz_read_group.get_or_init(|| read_group);
         }
         if prepass && let Some(scene) = self.scene.as_ref() {
-            scene.prepare_cull(
-                gpu,
-                encoder,
-                target.camera,
-                aspect,
-                width,
-                height,
-                hiz_mips,
-                settings.show_ground,
-            );
+            scene.prepare_cull(gpu, encoder, target.camera, aspect, width, height, hiz_mips);
         }
         if let Some(pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot)) {
             let group = cached_tone_map_group(
@@ -1816,7 +1800,6 @@ impl Renderer {
                     cascade_groups: &self.shadow_cascade_groups,
                     targets: shadow_targets,
                     frame: &shadow_frame,
-                    show_ground: settings.show_ground,
                     multi_draw_count,
                 },
             );
@@ -1831,7 +1814,6 @@ impl Renderer {
         self.prev_shadows_active = shadows_active;
         self.prev_contact_active = contact_active;
         self.prev_gtao_active = gtao_active;
-        self.prev_show_ground = settings.show_ground;
         if shadows_active {
             self.shadow_taa_history.advance();
             self.shadow_frame_index = self.shadow_frame_index.wrapping_add(1);
@@ -2103,7 +2085,6 @@ fn record_shadow_passes(
             encoder,
             &ctx.frame.planes,
             ctx.frame.uniforms.texel_sizes,
-            ctx.show_ground,
             ctx.frame.primary_modes,
         );
         let marker = profiler::marker!("SunShadowCull", shadows_and_depth);
@@ -2186,7 +2167,6 @@ fn record_shadow_passes(
             encoder,
             &ctx.frame.planes,
             ctx.frame.uniforms.texel_sizes,
-            ctx.show_ground,
             ctx.frame.dynamic_modes,
         );
         let marker = profiler::marker!("SunShadowCullDynamic", shadows_and_depth);
