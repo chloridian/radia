@@ -30,12 +30,23 @@ const READ_COUNT: u32 = SAMPLE_COUNT / WAVE_SIZE + 2u;
 @group(0) @binding(2) var dst_mask: texture_storage_2d<r32float, write>;
 
 var<workgroup> depth_data: array<f32, READ_COUNT * WAVE_SIZE>;
+var<workgroup> group_has_shaded_pixel: atomic<u32>;
+
+fn is_inside(coord: vec2i) -> bool {
+    return all(coord >= vec2i(0)) && all(coord < vec2i(i32(params.width), i32(params.height)));
+}
 
 fn load_depth_border(coord: vec2i) -> f32 {
-    if coord.x < 0 || coord.y < 0 || coord.x >= i32(params.width) || coord.y >= i32(params.height) {
+    if !is_inside(coord) {
         return params.far_depth_value;
     }
     return textureLoad(depth_tex, coord, 0);
+}
+
+fn store_unshadowed(coord: vec2i) {
+    if is_inside(coord) {
+        textureStore(dst_mask, coord, vec4f(1.0, 0.0, 0.0, 0.0));
+    }
 }
 
 fn compute_wavefront_extents(wg: vec3i, tid: u32) -> WavefrontExtents {
@@ -123,6 +134,18 @@ fn cs_contact_shadows(
         pixel_xy += xy_delta * direction;
     }
 
+    let write_coord = vec2i(write_xy);
+    let skip_pixel = sampling_depth[0] <= params.far_depth_value
+        || sampling_depth[0] >= params.near_depth_value
+        || depth_thickness_scale[0] <= 1e-7;
+    if !skip_pixel {
+        atomicStore(&group_has_shaded_pixel, 1u);
+    }
+    if workgroupUniformLoad(&group_has_shaded_pixel) == 0u {
+        store_unshadowed(write_coord);
+        return;
+    }
+
     for (var i = 0u; i < READ_COUNT; i = i + 1u) {
         var stored_depth = (shadowing_depth[i] - params.light_coordinate.z) / sample_distance[i];
         if i != 0u {
@@ -134,20 +157,8 @@ fn cs_contact_shadows(
 
     workgroupBarrier();
 
-    let write_coord = vec2i(write_xy);
-    if write_coord.x < 0
-        || write_coord.y < 0
-        || write_coord.x >= i32(params.width)
-        || write_coord.y >= i32(params.height)
-    {
-        return;
-    }
-
-    if sampling_depth[0] <= params.far_depth_value
-        || sampling_depth[0] >= params.near_depth_value
-        || depth_thickness_scale[0] <= 1e-7
-    {
-        textureStore(dst_mask, write_coord, vec4f(1.0, 0.0, 0.0, 0.0));
+    if skip_pixel {
+        store_unshadowed(write_coord);
         return;
     }
 
