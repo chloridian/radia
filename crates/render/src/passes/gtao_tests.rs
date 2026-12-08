@@ -6,7 +6,7 @@ use glam::{Quat, Vec3};
 use super::*;
 use crate::{
     device::TEXTURE_SLOTS,
-    passes::taa::{ScalarTaaParams, TAA_WORKGROUP_SIZE},
+    passes::taa::{ScalarTaaParams, ScalarTaaViews, TAA_WORKGROUP_SIZE},
     pipelines::{self, DEPTH},
     shader::Sources,
 };
@@ -473,40 +473,20 @@ return 0.05 / d;
     });
     let taa_groups: [wgpu::BindGroup; 2] = array::from_fn(|write_index| {
         let prev_index = 1 - write_index;
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("gtao test taa"),
-            layout: &layouts.gtao_taa,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: taa_uniform_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&ao_denoised_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&depth_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&ao_history_views[prev_index]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&depth_history_views[prev_index]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&ao_history_views[write_index]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&depth_history_views[write_index]),
-                },
-            ],
-        })
+        ScalarTaaViews {
+            current: &ao_denoised_view,
+            depth: &depth_view,
+            prev_value: &ao_history_views[prev_index],
+            prev_depth: &depth_history_views[prev_index],
+            curr_value: &ao_history_views[write_index],
+            curr_depth: &depth_history_views[write_index],
+        }
+        .create_bind_group(
+            &device,
+            "gtao test taa",
+            &layouts.scalar_taa,
+            &taa_uniform_buffer,
+        )
     });
 
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
@@ -525,7 +505,7 @@ return 0.05 / d;
             WIDTH,
             HEIGHT,
             frame == 0,
-            DEFAULT_GTAO_BLEND_ALPHA,
+            GTAO_TEMPORAL_BLEND,
         );
         queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         queue.write_buffer(&taa_uniform_buffer, 0, bytemuck::bytes_of(&taa_params));
@@ -590,7 +570,7 @@ return 0.05 / d;
         }
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-            pass.set_pipeline(&pipelines.gtao_taa);
+            pass.set_pipeline(&pipelines.scalar_taa);
             pass.set_bind_group(0, &taa_groups[write_index], &[]);
             pass.dispatch_workgroups(
                 WIDTH.div_ceil(TAA_WORKGROUP_SIZE),

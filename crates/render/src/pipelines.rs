@@ -8,6 +8,7 @@ use crate::{
         ibl::IBL_LUT_FORMAT,
         shadows::ContactShadowParams,
         sky::ATMOSPHERE_LUT_FORMAT,
+        taa::TAA_HISTORY_FORMAT,
     },
     scene::VertexAttributes,
     shader::{self, Program, ShaderError, Sources},
@@ -33,7 +34,6 @@ pub(crate) struct Layouts {
     pub(crate) shadow_cull: wgpu::BindGroupLayout,
     pub(crate) contact_shadows: wgpu::BindGroupLayout,
     pub(crate) shadow_mask: wgpu::BindGroupLayout,
-    pub(crate) shadow_taa: wgpu::BindGroupLayout,
     pub(crate) tone_map: wgpu::BindGroupLayout,
     pub(crate) copy: wgpu::BindGroupLayout,
     pub(crate) cull: wgpu::BindGroupLayout,
@@ -44,7 +44,7 @@ pub(crate) struct Layouts {
     pub(crate) gtao_prefilter_mip4: wgpu::BindGroupLayout,
     pub(crate) gtao_main: wgpu::BindGroupLayout,
     pub(crate) gtao_denoise: wgpu::BindGroupLayout,
-    pub(crate) gtao_taa: wgpu::BindGroupLayout,
+    pub(crate) scalar_taa: wgpu::BindGroupLayout,
     pub(crate) sky_transmittance: wgpu::BindGroupLayout,
     pub(crate) sky_multiscatter: wgpu::BindGroupLayout,
     pub(crate) sky_view: wgpu::BindGroupLayout,
@@ -335,18 +335,6 @@ impl Layouts {
                     compute_storage_texture(7, SHADOW_MASK),
                 ],
             ),
-            shadow_taa: layout(
-                "shadow taa",
-                &[
-                    compute_uniform(0),
-                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: false }),
-                    compute_texture(2, wgpu::TextureSampleType::Depth),
-                    compute_texture(3, wgpu::TextureSampleType::Float { filterable: false }),
-                    compute_texture(4, wgpu::TextureSampleType::Float { filterable: false }),
-                    compute_storage_texture(5, SHADOW_MASK),
-                    compute_storage_texture(6, SHADOW_MASK),
-                ],
-            ),
             tone_map: layout("tone map", &[texture(false, None)]),
             copy: layout("copy", &[texture(true, None), sampler]),
             cull: layout(
@@ -419,16 +407,16 @@ impl Layouts {
                     compute_storage_texture(4, GTAO_AO_FORMAT),
                 ],
             ),
-            gtao_taa: layout(
-                "gtao taa",
+            scalar_taa: layout(
+                "scalar taa",
                 &[
                     compute_uniform(0),
                     compute_texture(1, wgpu::TextureSampleType::Float { filterable: false }),
                     compute_texture(2, wgpu::TextureSampleType::Depth),
                     compute_texture(3, wgpu::TextureSampleType::Float { filterable: false }),
                     compute_texture(4, wgpu::TextureSampleType::Float { filterable: false }),
-                    compute_storage_texture(5, GTAO_AO_FORMAT),
-                    compute_storage_texture(6, GTAO_DEPTH_FORMAT),
+                    compute_storage_texture(5, TAA_HISTORY_FORMAT),
+                    compute_storage_texture(6, TAA_HISTORY_FORMAT),
                 ],
             ),
             sky_transmittance: layout(
@@ -537,14 +525,13 @@ pub(crate) struct Pipelines {
     pub(crate) shadow_cull: wgpu::ComputePipeline,
     pub(crate) contact_shadows: wgpu::ComputePipeline,
     pub(crate) shadow_mask: wgpu::ComputePipeline,
-    pub(crate) shadow_taa: wgpu::ComputePipeline,
     pub(crate) hiz_copy: wgpu::ComputePipeline,
     pub(crate) hiz_downsample: wgpu::ComputePipeline,
     pub(crate) gtao_prefilter_0_to_3: wgpu::ComputePipeline,
     pub(crate) gtao_prefilter_mip4: wgpu::ComputePipeline,
     pub(crate) gtao_main: wgpu::ComputePipeline,
     pub(crate) gtao_denoise_final: wgpu::ComputePipeline,
-    pub(crate) gtao_taa: wgpu::ComputePipeline,
+    pub(crate) scalar_taa: wgpu::ComputePipeline,
     pub(crate) sky_transmittance: wgpu::ComputePipeline,
     pub(crate) sky_multiscatter: wgpu::ComputePipeline,
     pub(crate) sky_view: wgpu::ComputePipeline,
@@ -572,14 +559,13 @@ impl Pipelines {
             "shadow_cull",
             "contact_shadows",
             "shadow_mask",
-            "shadow_taa",
             "hiz_copy",
             "hiz_downsample",
             "gtao_prefilter_0_to_3",
             "gtao_prefilter_mip4",
             "gtao_main",
             "gtao_denoise_final",
-            "gtao_taa",
+            "scalar_taa",
             "sky_transmittance",
             "sky_multiscatter",
             "sky_view",
@@ -624,12 +610,11 @@ pub(crate) fn build(
     let gtao_prefilter_module = compile(device, sources, &shader::GTAO_PREFILTER_DEPTH)?;
     let gtao_main_module = compile(device, sources, &shader::GTAO_MAIN)?;
     let gtao_denoise_module = compile(device, sources, &shader::GTAO_DENOISE)?;
-    let gtao_taa_module = compile(device, sources, &shader::GTAO_TAA)?;
     let shadow_cull_module = compile(device, sources, &shader::SHADOW_CULL)?;
     let shadow_depth_module = compile(device, sources, &shader::SHADOW_DEPTH)?;
     let contact_shadows_module = compile(device, sources, &shader::CONTACT_SHADOWS)?;
     let shadow_mask_module = compile(device, sources, &shader::SHADOW_MASK)?;
-    let shadow_taa_module = compile(device, sources, &shader::SHADOW_TAA)?;
+    let scalar_taa_module = compile(device, sources, &shader::SCALAR_TAA)?;
     let sky_transmittance_module = compile(device, sources, &shader::SKY_TRANSMITTANCE)?;
     let sky_multiscatter_module = compile(device, sources, &shader::SKY_MULTISCATTER)?;
     let sky_view_module = compile(device, sources, &shader::SKY_VIEW)?;
@@ -669,7 +654,6 @@ pub(crate) fn build(
     let contact_shadows_layout =
         pipeline_layout(device, "contact shadows", &[Some(&layouts.contact_shadows)]);
     let shadow_mask_layout = pipeline_layout(device, "shadow mask", &[Some(&layouts.shadow_mask)]);
-    let shadow_taa_layout = pipeline_layout(device, "shadow taa", &[Some(&layouts.shadow_taa)]);
     let hiz_copy_layout = pipeline_layout(device, "hiz copy", &[Some(&layouts.hiz_copy)]);
     let hiz_downsample_layout =
         pipeline_layout(device, "hiz downsample", &[Some(&layouts.hiz_downsample)]);
@@ -680,7 +664,7 @@ pub(crate) fn build(
     let gtao_main_layout = pipeline_layout(device, "gtao main", &[Some(&layouts.gtao_main)]);
     let gtao_denoise_layout =
         pipeline_layout(device, "gtao denoise", &[Some(&layouts.gtao_denoise)]);
-    let gtao_taa_layout = pipeline_layout(device, "gtao taa", &[Some(&layouts.gtao_taa)]);
+    let scalar_taa_layout = pipeline_layout(device, "scalar taa", &[Some(&layouts.scalar_taa)]);
     let sky_transmittance_layout =
         pipeline_layout(device, "sky transmittance", &[Some(&layouts.sky_transmittance)]);
     let sky_multiscatter_layout =
@@ -928,7 +912,6 @@ pub(crate) fn build(
             &shadow_mask_module,
             "cs_shadow_mask",
         ),
-        shadow_taa: compute("shadow taa", &shadow_taa_layout, &shadow_taa_module, "cs_shadow_taa"),
         hiz_copy: compute("hiz copy", &hiz_copy_layout, &hiz, "cs_copy_depth"),
         hiz_downsample: compute("hiz downsample", &hiz_downsample_layout, &hiz, "cs_downsample"),
         gtao_prefilter_0_to_3: compute(
@@ -950,7 +933,7 @@ pub(crate) fn build(
             &gtao_denoise_module,
             "cs_gtao_denoise_final",
         ),
-        gtao_taa: compute("gtao taa", &gtao_taa_layout, &gtao_taa_module, "cs_gtao_taa"),
+        scalar_taa: compute("scalar taa", &scalar_taa_layout, &scalar_taa_module, "cs_scalar_taa"),
         sky_transmittance: compute(
             "sky transmittance",
             &sky_transmittance_layout,

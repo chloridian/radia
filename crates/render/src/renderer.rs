@@ -36,7 +36,7 @@ use crate::{
     passes::{
         culling::{HiZBuild, IndirectList, hiz_mip_count},
         gtao::{
-            DEFAULT_GTAO_BLEND_ALPHA, GTAO_DENOISE_TILE_WIDTH, GTAO_PREFILTER_TILE_SIZE,
+            GTAO_DENOISE_TILE_WIDTH, GTAO_PREFILTER_TILE_SIZE, GTAO_TEMPORAL_BLEND,
             GTAO_WORKGROUP_SIZE, GtaoError, GtaoResources, GtaoTaaResetState, GtaoUniforms,
             should_reset_gtao_taa,
         },
@@ -47,7 +47,7 @@ use crate::{
         },
         shadows::{
             CACHED_CASCADE_COUNT, CACHED_CASCADE_START, CascadeCullMode, ContactShadowParams,
-            DEFAULT_SHADOW_BLEND_ALPHA, MAX_BEND_DISPATCHES, SHADOW_CASCADES, SHADOW_RESOLUTION,
+            MAX_BEND_DISPATCHES, SHADOW_CASCADES, SHADOW_RESOLUTION, SHADOW_TEMPORAL_BLEND,
             ShadowCache, ShadowCascadeUniform, ShadowFrame, ShadowFrameInput, ShadowMaskParams,
             ShadowUniforms, build_bend_dispatches, subtexel_jitter,
         },
@@ -287,26 +287,6 @@ struct ShadowMaskBindings<'a> {
     contact_id: Option<PooledTextureId>,
     contact_view: &'a wgpu::TextureView,
     raw_shadow: &'a PooledView,
-}
-
-struct ShadowTaaViews<'a> {
-    raw_shadow: &'a PooledView,
-    depth: &'a PooledView,
-    prev_shadow: &'a wgpu::TextureView,
-    prev_depth: &'a wgpu::TextureView,
-    curr_shadow: &'a wgpu::TextureView,
-    curr_depth: &'a wgpu::TextureView,
-    write_index: usize,
-}
-
-struct GtaoTaaViews<'a> {
-    current_ao: &'a wgpu::TextureView,
-    depth: &'a PooledView,
-    prev_ao: &'a wgpu::TextureView,
-    prev_depth: &'a wgpu::TextureView,
-    curr_ao: &'a wgpu::TextureView,
-    curr_depth: &'a wgpu::TextureView,
-    write_index: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -1014,7 +994,7 @@ impl Renderer {
                 width,
                 height,
                 shadow_taa_reset,
-                DEFAULT_SHADOW_BLEND_ALPHA,
+                SHADOW_TEMPORAL_BLEND,
             );
             gpu.queue.write_buffer(&self.shadow_mask_uniforms, 0, bytemuck::bytes_of(&mask_params));
             gpu.queue.write_buffer(&self.shadow_taa_uniforms, 0, bytemuck::bytes_of(&taa_params));
@@ -1105,7 +1085,7 @@ impl Renderer {
                 width,
                 height,
                 gtao_taa_reset,
-                DEFAULT_GTAO_BLEND_ALPHA,
+                GTAO_TEMPORAL_BLEND,
             );
             gpu.queue.write_buffer(&self.gtao_uniforms, 0, bytemuck::bytes_of(&gtao_params));
             gpu.queue.write_buffer(
@@ -1346,7 +1326,7 @@ impl Renderer {
                         let Some(group) = gtao_taa_cell.get() else {
                             return;
                         };
-                        pass.set_pipeline(&pipelines.gtao_taa);
+                        pass.set_pipeline(&pipelines.scalar_taa);
                         pass.set_bind_group(0, group, &[]);
                         pass.dispatch_workgroups(
                             width.div_ceil(TAA_WORKGROUP_SIZE),
@@ -1417,7 +1397,7 @@ impl Renderer {
                         let Some(group) = shadow_taa_cell.get() else {
                             return;
                         };
-                        pass.set_pipeline(&pipelines.shadow_taa);
+                        pass.set_pipeline(&pipelines.scalar_taa);
                         pass.set_bind_group(0, group, &[]);
                         pass.dispatch_workgroups(
                             width.div_ceil(TAA_WORKGROUP_SIZE),
@@ -1549,31 +1529,25 @@ impl Renderer {
             );
             gtao_prefilter_group.get_or_init(|| group);
 
-            if let (Some(prev_ao), Some(prev_depth), Some(curr_ao), Some(curr_depth)) = (
-                self.gtao_taa_history.prev_value_view(),
-                self.gtao_taa_history.prev_depth_view(),
-                self.gtao_taa_history.curr_value_view(),
-                self.gtao_taa_history.curr_depth_view(),
-            ) {
+            if let Some(taa_views) =
+                self.gtao_taa_history.views(targets.ao_denoised_view(), &depth_pooled.view)
+            {
                 let write_index = self.gtao_taa_history.write_index();
-                let taa_group = cached_gtao_taa_group(
-                    &mut self.gtao_taa_groups,
-                    &gpu.device,
-                    &self.layouts.gtao_taa,
-                    &self.gtao_taa_uniforms,
-                    GtaoTaaViews {
-                        current_ao: targets.ao_denoised_view(),
-                        depth: depth_pooled,
-                        prev_ao,
-                        prev_depth,
-                        curr_ao,
-                        curr_depth,
-                        write_index,
-                    },
-                );
+                let taa_group = self
+                    .gtao_taa_groups
+                    .entry((depth_pooled.id, write_index))
+                    .or_insert_with(|| {
+                        taa_views.create_bind_group(
+                            &gpu.device,
+                            "gtao taa",
+                            &self.layouts.scalar_taa,
+                            &self.gtao_taa_uniforms,
+                        )
+                    })
+                    .clone();
                 gtao_taa_group.get_or_init(|| taa_group);
                 gtao_key = Some(write_index);
-                gtao_view = curr_ao;
+                gtao_view = taa_views.curr_value;
             }
         }
         let contact_pooled =
@@ -1601,12 +1575,8 @@ impl Renderer {
                 .and_then(|texture| plan.slot(texture))
                 .and_then(|slot| views.get(slot))
             && let Some(depth_pooled) = depth_pooled
-            && let (Some(prev_shadow), Some(prev_depth), Some(curr_shadow), Some(curr_depth)) = (
-                self.shadow_taa_history.prev_value_view(),
-                self.shadow_taa_history.prev_depth_view(),
-                self.shadow_taa_history.curr_value_view(),
-                self.shadow_taa_history.curr_depth_view(),
-            )
+            && let Some(taa_views) =
+                self.shadow_taa_history.views(&raw_shadow_pooled.view, &depth_pooled.view)
         {
             let contact_id = contact_pooled.map(|view| view.id);
             let contact_view =
@@ -1630,25 +1600,22 @@ impl Renderer {
             shadow_mask_group.get_or_init(|| mask_group);
 
             let write_index = self.shadow_taa_history.write_index();
-            let taa_group = cached_shadow_taa_group(
-                &mut self.shadow_taa_groups,
-                &gpu.device,
-                &self.layouts.shadow_taa,
-                &self.shadow_taa_uniforms,
-                ShadowTaaViews {
-                    raw_shadow: raw_shadow_pooled,
-                    depth: depth_pooled,
-                    prev_shadow,
-                    prev_depth,
-                    curr_shadow,
-                    curr_depth,
-                    write_index,
-                },
-            );
+            let taa_group = self
+                .shadow_taa_groups
+                .entry((raw_shadow_pooled.id, depth_pooled.id, write_index))
+                .or_insert_with(|| {
+                    taa_views.create_bind_group(
+                        &gpu.device,
+                        "shadow taa",
+                        &self.layouts.scalar_taa,
+                        &self.shadow_taa_uniforms,
+                    )
+                })
+                .clone();
             shadow_taa_group.get_or_init(|| taa_group);
 
             shadow_mask_key = Some(write_index);
-            shadow_mask_view = curr_shadow;
+            shadow_mask_view = taa_views.curr_value;
             shadow_contact_id = contact_id;
             shadow_contact_view = contact_view;
         }
@@ -2442,96 +2409,6 @@ fn cached_shadow_mask_group(
                     wgpu::BindGroupEntry {
                         binding: 7,
                         resource: wgpu::BindingResource::TextureView(&bindings.raw_shadow.view),
-                    },
-                ],
-            })
-        })
-        .clone()
-}
-
-fn cached_gtao_taa_group(
-    groups: &mut HashMap<(PooledTextureId, usize), wgpu::BindGroup>,
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    uniforms: &wgpu::Buffer,
-    views: GtaoTaaViews<'_>,
-) -> wgpu::BindGroup {
-    groups
-        .entry((views.depth.id, views.write_index))
-        .or_insert_with(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("gtao taa"),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(views.current_ao),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&views.depth.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(views.prev_ao),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(views.prev_depth),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(views.curr_ao),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(views.curr_depth),
-                    },
-                ],
-            })
-        })
-        .clone()
-}
-
-fn cached_shadow_taa_group(
-    groups: &mut HashMap<(PooledTextureId, PooledTextureId, usize), wgpu::BindGroup>,
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    uniforms: &wgpu::Buffer,
-    views: ShadowTaaViews<'_>,
-) -> wgpu::BindGroup {
-    groups
-        .entry((views.raw_shadow.id, views.depth.id, views.write_index))
-        .or_insert_with(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("shadow taa"),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&views.raw_shadow.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&views.depth.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(views.prev_shadow),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(views.prev_depth),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(views.curr_shadow),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(views.curr_depth),
                     },
                 ],
             })

@@ -15,7 +15,7 @@ use thiserror::Error;
 use crate::device::ErrorScope;
 
 #[cfg(debug_assertions)]
-const FILES: [&str; 30] = [
+const FILES: [&str; 29] = [
     "lib/common.wgsl",
     "lib/brdf.wgsl",
     "lib/fullscreen.wgsl",
@@ -27,12 +27,11 @@ const FILES: [&str; 30] = [
     "passes/gtao/prefilter_depth.wgsl",
     "passes/gtao/main.wgsl",
     "passes/gtao/denoise.wgsl",
-    "passes/gtao/taa.wgsl",
     "passes/shadows/cull.wgsl",
     "passes/shadows/depth.wgsl",
     "passes/shadows/contact.wgsl",
     "passes/shadows/mask.wgsl",
-    "passes/shadows/taa.wgsl",
+    "passes/taa.wgsl",
     "passes/sky/transmittance.wgsl",
     "passes/sky/multiscatter.wgsl",
     "passes/sky/view.wgsl",
@@ -48,7 +47,7 @@ const FILES: [&str; 30] = [
     "passes/post/copy.wgsl",
 ];
 #[cfg(not(debug_assertions))]
-const BUILT_IN: [(&str, &str); 30] = [
+const BUILT_IN: [(&str, &str); 29] = [
     ("lib/common.wgsl", include_str!("../../shaders/lib/common.wgsl")),
     ("lib/brdf.wgsl", include_str!("../../shaders/lib/brdf.wgsl")),
     ("lib/fullscreen.wgsl", include_str!("../../shaders/lib/fullscreen.wgsl")),
@@ -63,12 +62,11 @@ const BUILT_IN: [(&str, &str); 30] = [
     ),
     ("passes/gtao/main.wgsl", include_str!("../../shaders/passes/gtao/main.wgsl")),
     ("passes/gtao/denoise.wgsl", include_str!("../../shaders/passes/gtao/denoise.wgsl")),
-    ("passes/gtao/taa.wgsl", include_str!("../../shaders/passes/gtao/taa.wgsl")),
     ("passes/shadows/cull.wgsl", include_str!("../../shaders/passes/shadows/cull.wgsl")),
     ("passes/shadows/depth.wgsl", include_str!("../../shaders/passes/shadows/depth.wgsl")),
     ("passes/shadows/contact.wgsl", include_str!("../../shaders/passes/shadows/contact.wgsl")),
     ("passes/shadows/mask.wgsl", include_str!("../../shaders/passes/shadows/mask.wgsl")),
-    ("passes/shadows/taa.wgsl", include_str!("../../shaders/passes/shadows/taa.wgsl")),
+    ("passes/taa.wgsl", include_str!("../../shaders/passes/taa.wgsl")),
     ("passes/sky/transmittance.wgsl", include_str!("../../shaders/passes/sky/transmittance.wgsl")),
     ("passes/sky/multiscatter.wgsl", include_str!("../../shaders/passes/sky/multiscatter.wgsl")),
     ("passes/sky/view.wgsl", include_str!("../../shaders/passes/sky/view.wgsl")),
@@ -111,7 +109,6 @@ pub(crate) const GTAO_MAIN: Program =
     Program { name: "gtao main", files: &["passes/gtao/main.wgsl"] };
 pub(crate) const GTAO_DENOISE: Program =
     Program { name: "gtao denoise", files: &["passes/gtao/denoise.wgsl"] };
-pub(crate) const GTAO_TAA: Program = Program { name: "gtao taa", files: &["passes/gtao/taa.wgsl"] };
 pub(crate) const SHADOW_CULL: Program =
     Program { name: "shadow cull", files: &["lib/cull_common.wgsl", "passes/shadows/cull.wgsl"] };
 pub(crate) const SHADOW_DEPTH: Program =
@@ -122,8 +119,7 @@ pub(crate) const SHADOW_MASK: Program = Program {
     name: "shadow mask",
     files: &["lib/common.wgsl", "lib/shadows.wgsl", "passes/shadows/mask.wgsl"],
 };
-pub(crate) const SHADOW_TAA: Program =
-    Program { name: "shadow taa", files: &["passes/shadows/taa.wgsl"] };
+pub(crate) const SCALAR_TAA: Program = Program { name: "scalar taa", files: &["passes/taa.wgsl"] };
 pub(crate) const SKY_TRANSMITTANCE: Program = Program {
     name: "sky transmittance",
     files: &["lib/atmosphere.wgsl", "passes/sky/transmittance.wgsl"],

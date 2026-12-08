@@ -17,6 +17,12 @@ pub(crate) const DEFAULT_DISOCCLUSION_THRESHOLD: f32 = 0.02;
 const CAMERA_JUMP_DISTANCE_SQ: f32 = 4.0;
 const CAMERA_JUMP_ROTATION_DOT: f32 = 0.95;
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TemporalBlend {
+    pub(crate) alpha: f32,
+    pub(crate) variance_gamma: f32,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub(crate) struct ScalarTaaParams {
@@ -28,7 +34,8 @@ pub(crate) struct ScalarTaaParams {
     pub(crate) blend_alpha: f32,
     pub(crate) near: f32,
     pub(crate) disocclusion_threshold: f32,
-    pub(crate) _pad: [u32; 2],
+    pub(crate) variance_gamma: f32,
+    pub(crate) _pad: u32,
 }
 
 impl ScalarTaaParams {
@@ -39,7 +46,7 @@ impl ScalarTaaParams {
         width: u32,
         height: u32,
         reset: bool,
-        blend_alpha: f32,
+        blend: TemporalBlend,
     ) -> Self {
         Self {
             inv_view_projection: inv_view_projection.to_cols_array_2d(),
@@ -47,11 +54,50 @@ impl ScalarTaaParams {
             width,
             height,
             reset: u32::from(reset),
-            blend_alpha,
+            blend_alpha: blend.alpha,
             near: Camera::NEAR,
             disocclusion_threshold: DEFAULT_DISOCCLUSION_THRESHOLD,
-            _pad: [0; 2],
+            variance_gamma: blend.variance_gamma,
+            _pad: 0,
         }
+    }
+}
+
+pub(crate) struct ScalarTaaViews<'a> {
+    pub(crate) current: &'a wgpu::TextureView,
+    pub(crate) depth: &'a wgpu::TextureView,
+    pub(crate) prev_value: &'a wgpu::TextureView,
+    pub(crate) prev_depth: &'a wgpu::TextureView,
+    pub(crate) curr_value: &'a wgpu::TextureView,
+    pub(crate) curr_depth: &'a wgpu::TextureView,
+}
+
+impl ScalarTaaViews<'_> {
+    #[must_use]
+    pub(crate) fn create_bind_group(
+        &self,
+        device: &wgpu::Device,
+        label: &str,
+        layout: &wgpu::BindGroupLayout,
+        uniforms: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        let texture = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                texture(1, self.current),
+                texture(2, self.depth),
+                texture(3, self.prev_value),
+                texture(4, self.prev_depth),
+                texture(5, self.curr_value),
+                texture(6, self.curr_depth),
+            ],
+        })
     }
 }
 
@@ -182,23 +228,21 @@ impl ScalarTaaHistory {
     }
 
     #[must_use]
-    pub(crate) fn prev_value_view(&self) -> Option<&wgpu::TextureView> {
-        self.targets.as_ref().map(|targets| &targets.value_views[self.read_index()])
-    }
-
-    #[must_use]
-    pub(crate) fn prev_depth_view(&self) -> Option<&wgpu::TextureView> {
-        self.targets.as_ref().map(|targets| &targets.depth_views[self.read_index()])
-    }
-
-    #[must_use]
-    pub(crate) fn curr_value_view(&self) -> Option<&wgpu::TextureView> {
-        self.targets.as_ref().map(|targets| &targets.value_views[self.write_index])
-    }
-
-    #[must_use]
-    pub(crate) fn curr_depth_view(&self) -> Option<&wgpu::TextureView> {
-        self.targets.as_ref().map(|targets| &targets.depth_views[self.write_index])
+    pub(crate) fn views<'a>(
+        &'a self,
+        current: &'a wgpu::TextureView,
+        depth: &'a wgpu::TextureView,
+    ) -> Option<ScalarTaaViews<'a>> {
+        let targets = self.targets.as_ref()?;
+        let read_index = self.read_index();
+        Some(ScalarTaaViews {
+            current,
+            depth,
+            prev_value: targets.value_views.get(read_index)?,
+            prev_depth: targets.depth_views.get(read_index)?,
+            curr_value: targets.value_views.get(self.write_index)?,
+            curr_depth: targets.depth_views.get(self.write_index)?,
+        })
     }
 }
 
@@ -239,19 +283,20 @@ mod tests {
         assert_eq!(size_of::<ScalarTaaParams>() % 16, 0);
         assert_eq!(size_of::<ScalarTaaParams>(), 160);
 
+        let blend = TemporalBlend { alpha: 0.12, variance_gamma: 1.5 };
         let reset_params =
-            ScalarTaaParams::new(Mat4::IDENTITY, Mat4::IDENTITY, 1920, 1080, true, 0.12);
+            ScalarTaaParams::new(Mat4::IDENTITY, Mat4::IDENTITY, 1920, 1080, true, blend);
         assert_eq!(reset_params.width, 1920);
         assert_eq!(reset_params.height, 1080);
         assert_eq!(reset_params.reset, 1);
         assert_eq!(reset_params.blend_alpha, 0.12);
+        assert_eq!(reset_params.variance_gamma, 1.5);
         assert_eq!(reset_params.near, Camera::NEAR);
         assert_eq!(reset_params.disocclusion_threshold, DEFAULT_DISOCCLUSION_THRESHOLD);
 
         let steady_params =
-            ScalarTaaParams::new(Mat4::IDENTITY, Mat4::IDENTITY, 1920, 1080, false, 0.1);
+            ScalarTaaParams::new(Mat4::IDENTITY, Mat4::IDENTITY, 1920, 1080, false, blend);
         assert_eq!(steady_params.reset, 0);
-        assert_eq!(steady_params.blend_alpha, 0.1);
     }
 
     #[test]
