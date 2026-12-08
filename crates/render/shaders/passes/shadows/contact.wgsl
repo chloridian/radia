@@ -122,11 +122,15 @@ fn cs_contact_shadows(
 
         depth_thickness_scale[i] = abs(params.far_depth_value - depth_x);
 
-        let use_point_filter =
-            abs(depth_x - depth_y) > depth_thickness_scale[i] * params.bilinear_threshold;
+        let depth_opposite = load_depth_border(read_coord - offset_xy);
+        let step_toward = depth_y - depth_x;
+        let step_away = depth_opposite - depth_x;
+        let surface_step = min(abs(step_toward), abs(step_away));
+        let use_point_filter = step_toward * step_away > 0.0
+            && surface_step > depth_thickness_scale[i] * params.bilinear_threshold;
 
         sampling_depth[i] = depth_x;
-        let shadow_depth = depth_x + abs(depth_x - depth_y) * z_sign;
+        let shadow_depth = depth_x + surface_step * z_sign;
         shadowing_depth[i] = select(shadow_depth, depth_x, use_point_filter);
 
         sample_distance[i] = pixel_distance + f32(WAVE_SIZE * i) * direction;
