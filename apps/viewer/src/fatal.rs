@@ -1,6 +1,6 @@
+use std::io;
 #[cfg(target_os = "windows")]
-use std::ptr;
-use std::{io, thread};
+use std::{ptr, thread};
 
 use tracing::error;
 #[cfg(target_os = "windows")]
