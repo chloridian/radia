@@ -15,13 +15,14 @@ use thiserror::Error;
 use crate::device::ErrorScope;
 
 #[cfg(debug_assertions)]
-const FILES: [&str; 29] = [
+const FILES: [&str; 30] = [
     "lib/common.wgsl",
     "lib/brdf.wgsl",
     "lib/fullscreen.wgsl",
     "lib/cull_common.wgsl",
     "lib/shadows.wgsl",
     "lib/atmosphere.wgsl",
+    "lib/gtao.wgsl",
     "passes/culling/cull.wgsl",
     "passes/culling/hiz.wgsl",
     "passes/gtao/prefilter_depth.wgsl",
@@ -47,13 +48,14 @@ const FILES: [&str; 29] = [
     "passes/post/copy.wgsl",
 ];
 #[cfg(not(debug_assertions))]
-const BUILT_IN: [(&str, &str); 29] = [
+const BUILT_IN: [(&str, &str); 30] = [
     ("lib/common.wgsl", include_str!("../../shaders/lib/common.wgsl")),
     ("lib/brdf.wgsl", include_str!("../../shaders/lib/brdf.wgsl")),
     ("lib/fullscreen.wgsl", include_str!("../../shaders/lib/fullscreen.wgsl")),
     ("lib/cull_common.wgsl", include_str!("../../shaders/lib/cull_common.wgsl")),
     ("lib/shadows.wgsl", include_str!("../../shaders/lib/shadows.wgsl")),
     ("lib/atmosphere.wgsl", include_str!("../../shaders/lib/atmosphere.wgsl")),
+    ("lib/gtao.wgsl", include_str!("../../shaders/lib/gtao.wgsl")),
     ("passes/culling/cull.wgsl", include_str!("../../shaders/passes/culling/cull.wgsl")),
     ("passes/culling/hiz.wgsl", include_str!("../../shaders/passes/culling/hiz.wgsl")),
     (
@@ -103,12 +105,14 @@ pub(crate) const COPY: Program =
 pub(crate) const CULL: Program =
     Program { name: "cull", files: &["lib/cull_common.wgsl", "passes/culling/cull.wgsl"] };
 pub(crate) const HIZ: Program = Program { name: "hiz", files: &["passes/culling/hiz.wgsl"] };
-pub(crate) const GTAO_PREFILTER_DEPTH: Program =
-    Program { name: "gtao prefilter depth", files: &["passes/gtao/prefilter_depth.wgsl"] };
+pub(crate) const GTAO_PREFILTER_DEPTH: Program = Program {
+    name: "gtao prefilter depth",
+    files: &["lib/gtao.wgsl", "passes/gtao/prefilter_depth.wgsl"],
+};
 pub(crate) const GTAO_MAIN: Program =
-    Program { name: "gtao main", files: &["passes/gtao/main.wgsl"] };
+    Program { name: "gtao main", files: &["lib/gtao.wgsl", "passes/gtao/main.wgsl"] };
 pub(crate) const GTAO_DENOISE: Program =
-    Program { name: "gtao denoise", files: &["passes/gtao/denoise.wgsl"] };
+    Program { name: "gtao denoise", files: &["lib/gtao.wgsl", "passes/gtao/denoise.wgsl"] };
 pub(crate) const SHADOW_CULL: Program =
     Program { name: "shadow cull", files: &["lib/cull_common.wgsl", "passes/shadows/cull.wgsl"] };
 pub(crate) const SHADOW_DEPTH: Program =

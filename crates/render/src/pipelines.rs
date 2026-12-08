@@ -17,12 +17,29 @@ use crate::{
 pub(crate) const SCENE_COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const BRIGHTNESS: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_NORMALS: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 pub(crate) const HIZ: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const CONTACT_SHADOWS: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const SHADOW_MASK: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const DISPLAY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub(crate) const WINDOW_FORMATS: [wgpu::TextureFormat; 2] =
     [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm];
+
+const POSITION_BUFFER: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: size_of::<[f32; 3]>() as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+};
+const FRAME_BUFFER: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: size_of::<VertexAttributes>() as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![1 => Uint32],
+};
+const SURFACE_BUFFER: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: size_of::<VertexAttributes>() as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![1 => Uint32, 2 => Float32x2],
+};
 
 #[derive(Clone)]
 pub(crate) struct Layouts {
@@ -333,6 +350,7 @@ impl Layouts {
                     compute_comparison_sampler(5),
                     compute_texture(6, wgpu::TextureSampleType::Float { filterable: false }),
                     compute_storage_texture(7, SHADOW_MASK),
+                    compute_texture(8, wgpu::TextureSampleType::Float { filterable: false }),
                 ],
             ),
             tone_map: layout("tone map", &[texture(false, None)]),
@@ -395,6 +413,7 @@ impl Layouts {
                     compute_non_filtering_sampler(2),
                     compute_storage_texture(3, GTAO_AO_FORMAT),
                     compute_storage_texture(4, GTAO_EDGES_FORMAT),
+                    compute_texture(5, wgpu::TextureSampleType::Float { filterable: false }),
                 ],
             ),
             gtao_denoise: layout(
@@ -691,11 +710,7 @@ pub(crate) fn build(
                     module: &opaque,
                     entry_point: Some("vs_depth"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<[f32; 3]>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-                    })],
+                    buffers: &[Some(POSITION_BUFFER), Some(FRAME_BUFFER)],
                 },
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
@@ -714,7 +729,12 @@ pub(crate) fn build(
                     bias: wgpu::DepthBiasState::default(),
                 }),
                 multisample: wgpu::MultisampleState::default(),
-                fragment: None,
+                fragment: Some(wgpu::FragmentState {
+                    module: &opaque,
+                    entry_point: Some("fs_depth_normal"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(DEPTH_NORMALS.into())],
+                }),
                 multiview_mask: None,
                 cache,
             },
@@ -740,18 +760,7 @@ pub(crate) fn build(
                     module: &opaque,
                     entry_point: Some("vs_opaque"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[
-                        Some(wgpu::VertexBufferLayout {
-                            array_stride: size_of::<[f32; 3]>() as u64,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-                        }),
-                        Some(wgpu::VertexBufferLayout {
-                            array_stride: size_of::<VertexAttributes>() as u64,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &wgpu::vertex_attr_array![1 => Uint32, 2 => Float32x2],
-                        }),
-                    ],
+                    buffers: &[Some(POSITION_BUFFER), Some(SURFACE_BUFFER)],
                 },
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
@@ -827,11 +836,7 @@ pub(crate) fn build(
                     module: &shadow_depth_module,
                     entry_point: Some("vs_shadow"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<[f32; 3]>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-                    })],
+                    buffers: &[Some(POSITION_BUFFER)],
                 },
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,

@@ -22,6 +22,22 @@ struct Material {
     reserved0: u32,
 }
 
+struct DepthVertexIn {
+    @location(0) position: vec3f,
+    @location(1) frame: u32,
+}
+
+struct DepthVertexOut {
+    @invariant @builtin(position) clip: vec4f,
+    @location(0) normal: vec3f,
+}
+
+struct InstanceVertex {
+    world: vec3f,
+    normal: vec3f,
+    tangent: vec4f,
+}
+
 struct VertexIn {
     @location(0) position: vec3f,
     @location(1) frame: u32,
@@ -57,31 +73,45 @@ const SPECULAR_AA_THRESHOLD: f32 = 0.2;
 @group(3) @binding(8) var<uniform> atmosphere: AtmosphereUniforms;
 @group(3) @binding(9) var gtao_map: texture_2d<f32>;
 
-@vertex
-fn vs_depth(@location(0) position: vec3f, @builtin(instance_index) index: u32) -> @invariant @builtin(position) vec4f {
-    let instance = instances[index];
+fn instance_vertex(instance: Instance, position: vec3f, frame_bits: u32) -> InstanceVertex {
     let local = vec4f(position, 1.0);
-    let world = vec3f(dot(instance.row0, local), dot(instance.row1, local), dot(instance.row2, local));
-    return frame.view_projection * vec4f(world, 1.0);
+    let col0 = vec3f(instance.row0.x, instance.row1.x, instance.row2.x);
+    let col1 = vec3f(instance.row0.y, instance.row1.y, instance.row2.y);
+    let col2 = vec3f(instance.row0.z, instance.row1.z, instance.row2.z);
+    let cofactor = mat3x3f(cross(col1, col2), cross(col2, col0), cross(col0, col1));
+    let mirror_sign = select(1.0, -1.0, dot(col0, cross(col1, col2)) < 0.0);
+    let tangent_frame = decode_tangent_frame(frame_bits);
+    var out: InstanceVertex;
+    out.world = vec3f(dot(instance.row0, local), dot(instance.row1, local), dot(instance.row2, local));
+    out.normal = cofactor * tangent_frame.normal * mirror_sign;
+    out.tangent = vec4f(mat3x3f(col0, col1, col2) * tangent_frame.tangent, tangent_frame.handedness * mirror_sign);
+    return out;
+}
+
+@vertex
+fn vs_depth(vertex: DepthVertexIn, @builtin(instance_index) index: u32) -> DepthVertexOut {
+    let transformed = instance_vertex(instances[index], vertex.position, vertex.frame);
+    var out: DepthVertexOut;
+    out.clip = frame.view_projection * vec4f(transformed.world, 1.0);
+    out.normal = transformed.normal;
+    return out;
+}
+
+@fragment
+fn fs_depth_normal(in: DepthVertexOut) -> @location(0) vec4f {
+    let normal = safe_normalize(in.normal, vec3f(0.0, 1.0, 0.0));
+    return vec4f(normal * 0.5 + 0.5, 1.0);
 }
 
 @vertex
 fn vs_opaque(vertex: VertexIn, @builtin(instance_index) index: u32) -> VertexOut {
     let instance = instances[index];
-    let position = vec4f(vertex.position, 1.0);
-    let world = vec3f(dot(instance.row0, position), dot(instance.row1, position), dot(instance.row2, position));
-    let col0 = vec3f(instance.row0.x, instance.row1.x, instance.row2.x);
-    let col1 = vec3f(instance.row0.y, instance.row1.y, instance.row2.y);
-    let col2 = vec3f(instance.row0.z, instance.row1.z, instance.row2.z);
-    let cofactor = mat3x3f(cross(col1, col2), cross(col2, col0), cross(col0, col1));
-    let mirrored = dot(col0, cross(col1, col2)) < 0.0;
-    let tangent_frame = decode_tangent_frame(vertex.frame);
-    let mirror_sign = select(1.0, -1.0, mirrored);
+    let transformed = instance_vertex(instance, vertex.position, vertex.frame);
     var out: VertexOut;
-    out.clip = frame.view_projection * vec4f(world, 1.0);
-    out.world = world;
-    out.normal = cofactor * tangent_frame.normal * mirror_sign;
-    out.tangent = vec4f(mat3x3f(col0, col1, col2) * tangent_frame.tangent, tangent_frame.handedness * mirror_sign);
+    out.clip = frame.view_projection * vec4f(transformed.world, 1.0);
+    out.world = transformed.world;
+    out.normal = transformed.normal;
+    out.tangent = transformed.tangent;
     out.uv = vertex.uv;
     out.material = instance.material;
     return out;

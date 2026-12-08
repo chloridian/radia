@@ -1191,6 +1191,7 @@ impl GpuScene {
         }
         pass.set_bind_group(1, &self.buffers.bind_group);
         pass.set_vertex_buffer(0, self.geometry.positions.slice(..));
+        pass.set_vertex_buffer(1, self.geometry.attributes.slice(..));
         pass.set_index_buffer(self.geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
         self.draw_indirect_groups(
             pass,

@@ -1,31 +1,5 @@
-struct GtaoUniforms {
-    viewport_size: vec2u,
-    viewport_pixel_size: vec2f,
-
-    depth_unpack_consts: vec2f,
-    camera_tan_half_fov: vec2f,
-
-    ndc_to_view_mul: vec2f,
-    ndc_to_view_add: vec2f,
-
-    ndc_to_view_mul_x_pixel_size: vec2f,
-    effect_radius: f32,
-    effect_falloff_range: f32,
-
-    radius_multiplier: f32,
-    max_mip: u32,
-    final_value_power: f32,
-    denoise_blur_beta: f32,
-
-    sample_distribution_power: f32,
-    thin_occluder_compensation: f32,
-    depth_mip_sampling_offset: f32,
-    noise_index: u32,
-}
-
 const XE_GTAO_PI: f32 = 3.14159265358979323846;
 const XE_GTAO_PI_HALF: f32 = 1.57079632679489661923;
-const XE_GTAO_OCCLUSION_TERM_SCALE: f32 = 1.5;
 const XE_HILBERT_WIDTH: u32 = 64u;
 const SKY_DEPTH_THRESHOLD: f32 = 65500.0;
 const SLICE_COUNT: f32 = 3.0;
@@ -34,12 +8,21 @@ const PIXEL_TOO_CLOSE_THRESHOLD: f32 = 1.3;
 const FP32_DEPTH_BIAS_SCALE: f32 = 0.99999;
 const GOLDEN_RATIO_CONJUGATE: f32 = 0.6180339887498948482;
 const R2_ALPHA: vec2f = vec2f(0.75487766624669276, 0.56984029099805327);
+const MIN_VIEW_NORMAL_DOT: f32 = 0.05;
 
-@group(0) @binding(0) var<uniform> params: GtaoUniforms;
 @group(0) @binding(1) var view_depth: texture_2d<f32>;
 @group(0) @binding(2) var point_sampler: sampler;
 @group(0) @binding(3) var dst_ao: texture_storage_2d<r32float, write>;
 @group(0) @binding(4) var dst_edges: texture_storage_2d<r32uint, write>;
+@group(0) @binding(5) var depth_normals: texture_2d<f32>;
+
+fn safe_normalize(v: vec3f, fallback: vec3f) -> vec3f {
+    let len_sq = dot(v, v);
+    if len_sq > 1e-20 {
+        return v * inverseSqrt(len_sq);
+    }
+    return fallback;
+}
 
 // Intel XeGTAO uses positive-Z forward view space (+X right, +Y up, +Z forward) internally.
 fn xe_gtao_compute_viewspace_position(screen_pos: vec2f, viewspace_depth: f32) -> vec3f {
@@ -96,11 +79,43 @@ fn xe_gtao_calculate_normal(
         + accepted_normals.y * cross(t_dir, r_dir)
         + accepted_normals.z * cross(r_dir, b_dir)
         + accepted_normals.w * cross(b_dir, l_dir);
-    let len_sq = dot(pixel_normal, pixel_normal);
-    if len_sq > 1e-20 {
-        return pixel_normal * inverseSqrt(len_sq);
+    return safe_normalize(pixel_normal, fallback);
+}
+
+fn prepass_viewspace_normal(encoded: vec3f, view_vec: vec3f) -> vec3f {
+    let world_normal = safe_normalize(encoded * 2.0 - 1.0, vec3f(0.0, 1.0, 0.0));
+    let normal = safe_normalize(
+        vec3f(
+            dot(params.view_row0.xyz, world_normal),
+            dot(params.view_row1.xyz, world_normal),
+            dot(params.view_row2.xyz, world_normal),
+        ),
+        view_vec,
+    );
+    let n_dot_v = dot(normal, view_vec);
+    if n_dot_v < MIN_VIEW_NORMAL_DOT {
+        return safe_normalize(normal + view_vec * (MIN_VIEW_NORMAL_DOT - n_dot_v), view_vec);
     }
-    return fallback;
+    return normal;
+}
+
+fn reconstructed_viewspace_normal(
+    screen_pos: vec2f,
+    center_z: f32,
+    neighbour_z_lrtb: vec4f,
+    edges_lrtb: vec4f,
+    view_vec: vec3f,
+) -> vec3f {
+    let pixel_size = params.viewport_pixel_size;
+    return xe_gtao_calculate_normal(
+        edges_lrtb,
+        xe_gtao_compute_viewspace_position(screen_pos, center_z),
+        xe_gtao_compute_viewspace_position(screen_pos - vec2f(pixel_size.x, 0.0), neighbour_z_lrtb.x),
+        xe_gtao_compute_viewspace_position(screen_pos + vec2f(pixel_size.x, 0.0), neighbour_z_lrtb.y),
+        xe_gtao_compute_viewspace_position(screen_pos - vec2f(0.0, pixel_size.y), neighbour_z_lrtb.z),
+        xe_gtao_compute_viewspace_position(screen_pos + vec2f(0.0, pixel_size.y), neighbour_z_lrtb.w),
+        view_vec,
+    );
 }
 
 fn xe_gtao_fast_sqrt(x: f32) -> f32 {
@@ -172,36 +187,24 @@ fn cs_gtao_main(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
 
-    let center_pos_raw = xe_gtao_compute_viewspace_position(normalized_screen_pos, viewspace_z);
-    let left_pos = xe_gtao_compute_viewspace_position(
-        normalized_screen_pos + vec2f(-1.0, 0.0) * params.viewport_pixel_size,
-        pix_lz,
-    );
-    let right_pos = xe_gtao_compute_viewspace_position(
-        normalized_screen_pos + vec2f(1.0, 0.0) * params.viewport_pixel_size,
-        pix_rz,
-    );
-    let top_pos = xe_gtao_compute_viewspace_position(
-        normalized_screen_pos + vec2f(0.0, -1.0) * params.viewport_pixel_size,
-        pix_tz,
-    );
-    let bottom_pos = xe_gtao_compute_viewspace_position(
-        normalized_screen_pos + vec2f(0.0, 1.0) * params.viewport_pixel_size,
-        pix_bz,
-    );
-
+    let raw_viewspace_z = viewspace_z;
     viewspace_z *= FP32_DEPTH_BIAS_SCALE;
     let pix_center_pos = xe_gtao_compute_viewspace_position(normalized_screen_pos, viewspace_z);
     let view_vec = normalize(-pix_center_pos);
-    let viewspace_normal = xe_gtao_calculate_normal(
-        edges_lrtb,
-        center_pos_raw,
-        left_pos,
-        right_pos,
-        top_pos,
-        bottom_pos,
-        view_vec,
-    );
+
+    let encoded_normal = textureLoad(depth_normals, vec2i(pix_coord), 0);
+    var viewspace_normal: vec3f;
+    if encoded_normal.a >= 0.5 {
+        viewspace_normal = prepass_viewspace_normal(encoded_normal.rgb, view_vec);
+    } else {
+        viewspace_normal = reconstructed_viewspace_normal(
+            normalized_screen_pos,
+            raw_viewspace_z,
+            vec4f(pix_lz, pix_rz, pix_tz, pix_bz),
+            edges_lrtb,
+            view_vec,
+        );
+    }
 
     let effect_radius = params.effect_radius * params.radius_multiplier;
     let sample_distribution_power = params.sample_distribution_power;

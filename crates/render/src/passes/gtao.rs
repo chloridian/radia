@@ -1,7 +1,7 @@
 use std::array;
 
 use bytemuck::{Pod, Zeroable};
-use glam::camera::rh::proj::directx;
+use glam::{Quat, Vec3, camera::rh::proj::directx};
 use thiserror::Error;
 
 use crate::{
@@ -20,7 +20,7 @@ pub(crate) const GTAO_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R
 pub(crate) const GTAO_AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const GTAO_EDGES_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 pub(crate) const GTAO_TEMPORAL_BLEND: TemporalBlend =
-    TemporalBlend { alpha: 0.1, variance_gamma: 1.25 };
+    TemporalBlend { alpha: 0.05, variance_gamma: 2.0 };
 
 const GTAO_NAME: &str = "gtao targets";
 const GTAO_FALLBACK_NAME: &str = "gtao fallback";
@@ -57,6 +57,7 @@ pub(crate) struct GtaoUniforms {
     pub(crate) thin_occluder_compensation: f32,
     pub(crate) depth_mip_sampling_offset: f32,
     pub(crate) noise_index: u32,
+    pub(crate) view_rows: [[f32; 4]; 3],
 }
 
 impl GtaoUniforms {
@@ -98,6 +99,7 @@ impl GtaoUniforms {
             thin_occluder_compensation: THIN_OCCLUDER_COMPENSATION,
             depth_mip_sampling_offset: DEPTH_MIP_SAMPLING_OFFSET,
             noise_index: frame_index % NOISE_INDEX_PERIOD,
+            view_rows: xe_gtao_view_rows(camera.rotation),
         }
     }
 }
@@ -124,12 +126,14 @@ pub(crate) struct GtaoTargets {
     _view_depth: wgpu::Texture,
     _dummy_mips: Vec<wgpu::Texture>,
     prefilter_mip_views: [wgpu::TextureView; PREFILTER_FIRST_PASS_MIPS],
+    view_depth_full: wgpu::TextureView,
     _ao_term: wgpu::Texture,
+    ao_term_view: wgpu::TextureView,
     _ao_denoised: wgpu::Texture,
     ao_denoised_view: wgpu::TextureView,
     _edges: wgpu::Texture,
+    edges_view: wgpu::TextureView,
     mip4_group: Option<(wgpu::BindGroup, u32, u32)>,
-    main_group: wgpu::BindGroup,
     denoise_group: wgpu::BindGroup,
     width: u32,
     height: u32,
@@ -148,8 +152,41 @@ impl GtaoTargets {
     }
 
     #[must_use]
-    pub(crate) fn main_group(&self) -> &wgpu::BindGroup {
-        &self.main_group
+    pub(crate) fn create_main_group(
+        &self,
+        device: &wgpu::Device,
+        layouts: &Layouts,
+        uniforms: &wgpu::Buffer,
+        point_sampler: &wgpu::Sampler,
+        depth_normals: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("gtao main"),
+            layout: &layouts.gtao_main,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.view_depth_full),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(point_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&self.ao_term_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&self.edges_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(depth_normals),
+                },
+            ],
+        })
     }
 
     #[must_use]
@@ -332,30 +369,6 @@ impl GtaoResources {
         let ao_denoised_view = ao_denoised.create_view(&wgpu::TextureViewDescriptor::default());
         let edges_view = edges.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let main_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("gtao main"),
-            layout: &layouts.gtao_main,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view_depth_full),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.point_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&ao_term_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&edges_view),
-                },
-            ],
-        });
-
         let denoise_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("gtao denoise"),
             layout: &layouts.gtao_denoise,
@@ -389,12 +402,14 @@ impl GtaoResources {
             _view_depth: view_depth,
             _dummy_mips: dummy_mips,
             prefilter_mip_views,
+            view_depth_full,
             _ao_term: ao_term,
+            ao_term_view,
             _ao_denoised: ao_denoised,
             ao_denoised_view,
             _edges: edges,
+            edges_view,
             mip4_group,
-            main_group,
             denoise_group,
             width,
             height,
@@ -438,6 +453,14 @@ pub(crate) fn should_reset_gtao_taa(state: &GtaoTaaResetState<'_>) -> bool {
         || !state.prev_active
         || state.prev_show_ground != state.show_ground
         || state.prev_camera.is_none_or(|prev| camera_jumped(prev, state.camera))
+}
+
+#[must_use]
+pub(crate) fn xe_gtao_view_rows(rotation: Quat) -> [[f32; 4]; 3] {
+    let right = rotation * Vec3::X;
+    let up = rotation * Vec3::Y;
+    let forward = rotation * Vec3::NEG_Z;
+    [right.extend(0.0).to_array(), up.extend(0.0).to_array(), forward.extend(0.0).to_array()]
 }
 
 #[must_use]

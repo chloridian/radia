@@ -64,8 +64,8 @@ use crate::{
     },
     pipeline_cache::PipelineCache,
     pipelines::{
-        self, BRIGHTNESS, CONTACT_SHADOWS, DEPTH, DISPLAY, DrawPipelines, HIZ, Layouts, Pipelines,
-        SCENE_COLOR, SHADOW_MASK,
+        self, BRIGHTNESS, CONTACT_SHADOWS, DEPTH, DEPTH_NORMALS, DISPLAY, DrawPipelines, HIZ,
+        Layouts, Pipelines, SCENE_COLOR, SHADOW_MASK,
     },
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
@@ -80,6 +80,7 @@ const FULLSCREEN_VERTICES: u32 = 3;
 const VIEWER_LOOP: &str = "ViewerLoop";
 const SHADOW_MAP_NAME: &str = "cached shadow map";
 const SUN_DIR_CHANGE_EPSILON_SQ: f32 = 1e-8;
+const DEPTH_NORMALS_CLEAR: wgpu::Color = wgpu::Color { r: 0.5, g: 0.5, b: 0.5, a: 0.0 };
 const SUN_SHADOW_DYNAMIC_MARKERS: [GpuMarker; CACHED_CASCADE_START] = [
     profiler::marker!("SunShadowCascade0", shadows_and_depth),
     profiler::marker!("SunShadowCascade1", shadows_and_depth),
@@ -283,10 +284,19 @@ struct ShadowMaskBindings<'a> {
     mask_uniforms: &'a wgpu::Buffer,
     shadow_sampler: &'a wgpu::Sampler,
     depth: &'a PooledView,
+    depth_normals: &'a PooledView,
     shadow_array: &'a wgpu::TextureView,
     contact_id: Option<PooledTextureId>,
     contact_view: &'a wgpu::TextureView,
     raw_shadow: &'a PooledView,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ShadowMaskGroupKey {
+    depth: PooledTextureId,
+    depth_normals: PooledTextureId,
+    contact: Option<PooledTextureId>,
+    raw_shadow: PooledTextureId,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -344,10 +354,10 @@ pub(crate) struct Renderer {
     hiz_builds: HashMap<(PooledTextureId, PooledTextureId), HiZBuild>,
     hiz_read_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     gtao_prefilter_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    gtao_main_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     gtao_taa_groups: HashMap<(PooledTextureId, usize), wgpu::BindGroup>,
     contact_shadow_build_groups: HashMap<(PooledTextureId, PooledTextureId), wgpu::BindGroup>,
-    shadow_mask_groups:
-        HashMap<(PooledTextureId, Option<PooledTextureId>, PooledTextureId), wgpu::BindGroup>,
+    shadow_mask_groups: HashMap<ShadowMaskGroupKey, wgpu::BindGroup>,
     shadow_taa_groups: HashMap<(PooledTextureId, PooledTextureId, usize), wgpu::BindGroup>,
     shadow_groups: HashMap<ShadowGroupKey, wgpu::BindGroup>,
     cached_shadow_map: CachedShadowMap,
@@ -537,6 +547,7 @@ impl Renderer {
             hiz_builds: HashMap::new(),
             hiz_read_groups: HashMap::new(),
             gtao_prefilter_groups: HashMap::new(),
+            gtao_main_groups: HashMap::new(),
             gtao_taa_groups: HashMap::new(),
             contact_shadow_build_groups: HashMap::new(),
             shadow_mask_groups: HashMap::new(),
@@ -720,6 +731,7 @@ impl Renderer {
         self.gtao.release(&mut self.memory, last_submitted);
         self.shadow_cache.invalidate();
         self.gtao_prefilter_groups.clear();
+        self.gtao_main_groups.clear();
         self.gtao_taa_groups.clear();
         self.shadow_mask_groups.clear();
         self.shadow_taa_groups.clear();
@@ -1058,6 +1070,7 @@ impl Renderer {
             )?;
             if gtao_recreated {
                 self.gtao_prefilter_groups.clear();
+                self.gtao_main_groups.clear();
             }
             if gtao_recreated || gtao_history_recreated {
                 self.gtao_taa_groups.clear();
@@ -1100,6 +1113,7 @@ impl Renderer {
         let hiz_build: OnceCell<HiZBuild> = OnceCell::new();
         let hiz_read_group = OnceCell::new();
         let gtao_prefilter_group = OnceCell::new();
+        let gtao_main_group = OnceCell::new();
         let gtao_taa_group = OnceCell::new();
         let contact_shadow_build_group = OnceCell::new();
         let shadow_mask_group = OnceCell::new();
@@ -1123,6 +1137,8 @@ impl Renderer {
             if debug_view == DebugView::Brightness { BRIGHTNESS } else { SCENE_COLOR };
         let scene_color = graph.texture("scene color", desc(scene_format, width, height));
         let depth = graph.texture("depth", desc(DEPTH, width, height));
+        let depth_normals =
+            prepass.then(|| graph.texture("depth normals", desc(DEPTH_NORMALS, width, height)));
         let hiz = prepass.then(|| {
             graph.texture(
                 "hiz",
@@ -1159,6 +1175,7 @@ impl Renderer {
         let hiz_build_cell = &hiz_build;
         let hiz_read_cell = &hiz_read_group;
         let gtao_prefilter_cell = &gtao_prefilter_group;
+        let gtao_main_cell = &gtao_main_group;
         let gtao_taa_cell = &gtao_taa_group;
         let contact_shadow_build_cell = &contact_shadow_build_group;
         let shadow_mask_cell = &shadow_mask_group;
@@ -1166,10 +1183,13 @@ impl Renderer {
         let shadow_cell = &shadow_group;
         let viewport = letterbox(size, window);
         let opaque_reads: Vec<_> = contact_shadows.into_iter().collect();
+        let depth_normals_reads: Vec<_> = depth_normals.into_iter().collect();
         let opaque_colors =
             [ColorTarget { texture: scene_color, load: ColorLoad::Clear(wgpu::Color::BLACK) }];
         graph.group(VIEWER_LOOP, |graph| {
-            if let Some(hiz) = hiz {
+            if let Some(hiz) = hiz
+                && let Some(depth_normals) = depth_normals
+            {
                 graph.compute(
                     ComputePassDesc {
                         marker: profiler::marker!("FrustumCull", shadows_and_depth),
@@ -1185,7 +1205,10 @@ impl Renderer {
                 graph.render(
                     RenderPassDesc {
                         marker: profiler::marker!("OccluderDepthPrepass", shadows_and_depth),
-                        color: &[],
+                        color: &[ColorTarget {
+                            texture: depth_normals,
+                            load: ColorLoad::Clear(DEPTH_NORMALS_CLEAR),
+                        }],
                         depth: Some(DepthTarget {
                             texture: depth,
                             load: DepthLoad::Clear(0.0),
@@ -1235,7 +1258,7 @@ impl Renderer {
                 graph.render(
                     RenderPassDesc {
                         marker: profiler::marker!("VisibleDepthPrepass", shadows_and_depth),
-                        color: &[],
+                        color: &[ColorTarget { texture: depth_normals, load: ColorLoad::Load }],
                         depth: Some(DepthTarget {
                             texture: depth,
                             load: DepthLoad::Load,
@@ -1289,12 +1312,15 @@ impl Renderer {
                 graph.compute(
                     ComputePassDesc {
                         marker: profiler::marker!("GtaoMain", global_illumination),
-                        reads: &[],
+                        reads: &depth_normals_reads,
                         writes: &[],
                     },
                     move |pass, _| {
+                        let Some(main_group) = gtao_main_cell.get() else {
+                            return;
+                        };
                         pass.set_pipeline(&pipelines.gtao_main);
-                        pass.set_bind_group(0, targets.main_group(), &[]);
+                        pass.set_bind_group(0, main_group, &[]);
                         pass.dispatch_workgroups(
                             width.div_ceil(GTAO_WORKGROUP_SIZE),
                             height.div_ceil(GTAO_WORKGROUP_SIZE),
@@ -1365,6 +1391,7 @@ impl Renderer {
             }
             if let Some(raw_shadow_mask) = raw_shadow_mask {
                 let mut mask_reads = vec![depth];
+                mask_reads.extend(depth_normals);
                 if let Some(contact_shadows) = contact_shadows {
                     mask_reads.push(contact_shadows);
                 }
@@ -1501,11 +1528,15 @@ impl Renderer {
             self.hiz_builds.retain(|&(depth_id, hiz_id), _| depth_id != id && hiz_id != id);
             self.hiz_read_groups.remove(&id);
             self.gtao_prefilter_groups.remove(&id);
+            self.gtao_main_groups.remove(&id);
             self.gtao_taa_groups.retain(|&(depth_id, _), _| depth_id != id);
             self.contact_shadow_build_groups
                 .retain(|&(depth_id, contact_id), _| depth_id != id && contact_id != id);
-            self.shadow_mask_groups.retain(|&(depth_id, contact_id, raw_id), _| {
-                depth_id != id && contact_id != Some(id) && raw_id != id
+            self.shadow_mask_groups.retain(|key, _| {
+                key.depth != id
+                    && key.depth_normals != id
+                    && key.contact != Some(id)
+                    && key.raw_shadow != id
             });
             self.shadow_taa_groups
                 .retain(|&(raw_id, depth_id, _), _| raw_id != id && depth_id != id);
@@ -1513,11 +1544,29 @@ impl Renderer {
         }
         let views = acquired?;
         let depth_pooled = plan.slot(depth).and_then(|slot| views.get(slot));
+        let depth_normals_pooled =
+            depth_normals.and_then(|texture| plan.slot(texture)).and_then(|slot| views.get(slot));
         let mut gtao_key = None;
         let mut gtao_view = self.gtao.fallback_view();
         if let Some(depth_pooled) = depth_pooled
             && let Some(targets) = gtao_targets
         {
+            if let Some(depth_normals_pooled) = depth_normals_pooled {
+                let main_group = self
+                    .gtao_main_groups
+                    .entry(depth_normals_pooled.id)
+                    .or_insert_with(|| {
+                        targets.create_main_group(
+                            &gpu.device,
+                            &self.layouts,
+                            &self.gtao_uniforms,
+                            self.gtao.point_sampler(),
+                            &depth_normals_pooled.view,
+                        )
+                    })
+                    .clone();
+                gtao_main_group.get_or_init(|| main_group);
+            }
             let group = cached_gtao_prefilter_group(
                 &mut self.gtao_prefilter_groups,
                 &gpu.device,
@@ -1575,6 +1624,7 @@ impl Renderer {
                 .and_then(|texture| plan.slot(texture))
                 .and_then(|slot| views.get(slot))
             && let Some(depth_pooled) = depth_pooled
+            && let Some(depth_normals_pooled) = depth_normals_pooled
             && let Some(taa_views) =
                 self.shadow_taa_history.views(&raw_shadow_pooled.view, &depth_pooled.view)
         {
@@ -1591,6 +1641,7 @@ impl Renderer {
                     mask_uniforms: &self.shadow_mask_uniforms,
                     shadow_sampler: &self.shadow_sampler,
                     depth: depth_pooled,
+                    depth_normals: depth_normals_pooled,
                     shadow_array: &shadow_targets.array_view,
                     contact_id,
                     contact_view,
@@ -2363,16 +2414,19 @@ fn cached_gtao_prefilter_group(
 }
 
 fn cached_shadow_mask_group(
-    groups: &mut HashMap<
-        (PooledTextureId, Option<PooledTextureId>, PooledTextureId),
-        wgpu::BindGroup,
-    >,
+    groups: &mut HashMap<ShadowMaskGroupKey, wgpu::BindGroup>,
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     bindings: ShadowMaskBindings<'_>,
 ) -> wgpu::BindGroup {
+    let key = ShadowMaskGroupKey {
+        depth: bindings.depth.id,
+        depth_normals: bindings.depth_normals.id,
+        contact: bindings.contact_id,
+        raw_shadow: bindings.raw_shadow.id,
+    };
     groups
-        .entry((bindings.depth.id, bindings.contact_id, bindings.raw_shadow.id))
+        .entry(key)
         .or_insert_with(|| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("shadow mask"),
@@ -2409,6 +2463,10 @@ fn cached_shadow_mask_group(
                     wgpu::BindGroupEntry {
                         binding: 7,
                         resource: wgpu::BindingResource::TextureView(&bindings.raw_shadow.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::TextureView(&bindings.depth_normals.view),
                     },
                 ],
             })

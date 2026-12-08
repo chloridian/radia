@@ -40,7 +40,7 @@ fn spatio_temporal_noise(x: u32, y: u32, noise_index: u32) -> [f32; 2] {
 #[test]
 fn gtao_uniforms_matches_intel_xegtao_constants_and_projection() {
     assert_eq!(size_of::<GtaoUniforms>() % 16, 0);
-    assert_eq!(size_of::<GtaoUniforms>(), 96);
+    assert_eq!(size_of::<GtaoUniforms>(), 144);
 
     let camera =
         Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: 60.0_f32.to_radians() };
@@ -88,6 +88,34 @@ fn gtao_uniforms_matches_intel_xegtao_constants_and_projection() {
     let expected_px_y = uniforms.ndc_to_view_mul[1] * uniforms.viewport_pixel_size[1];
     assert!((uniforms.ndc_to_view_mul_x_pixel_size[0] - expected_px_x).abs() < 1e-8);
     assert!((uniforms.ndc_to_view_mul_x_pixel_size[1] - expected_px_y).abs() < 1e-8);
+}
+
+#[test]
+fn xe_gtao_view_rows_map_world_normals_into_positive_z_forward_view_space() {
+    let to_view = |rotation: Quat, normal: Vec3| {
+        let rows = xe_gtao_view_rows(rotation);
+        Vec3::new(
+            Vec3::from_slice(&rows[0]).dot(normal),
+            Vec3::from_slice(&rows[1]).dot(normal),
+            Vec3::from_slice(&rows[2]).dot(normal),
+        )
+    };
+    let identity = Quat::IDENTITY;
+    assert!(to_view(identity, Vec3::X).abs_diff_eq(Vec3::X, 1e-6));
+    assert!(to_view(identity, Vec3::Y).abs_diff_eq(Vec3::Y, 1e-6));
+    assert!(to_view(identity, Vec3::Z).abs_diff_eq(Vec3::NEG_Z, 1e-6));
+
+    let rotation = Quat::from_euler(glam::EulerRot::YXZ, 0.9, -0.3, 0.1);
+    let forward = rotation * Vec3::NEG_Z;
+    let facing = to_view(rotation, -forward);
+    assert!(facing.abs_diff_eq(Vec3::NEG_Z, 1e-5), "facing = {facing}");
+
+    let up = to_view(rotation, rotation * Vec3::Y);
+    assert!(up.abs_diff_eq(Vec3::Y, 1e-5), "up = {up}");
+    for row in xe_gtao_view_rows(rotation) {
+        assert_eq!(row[3], 0.0);
+        assert!((Vec3::from_slice(&row).length() - 1.0).abs() < 1e-5);
+    }
 }
 
 #[test]
@@ -425,6 +453,17 @@ return 0.05 / d;
     let ao_term_view = ao_term.create_view(&wgpu::TextureViewDescriptor::default());
     let ao_denoised_view = ao_denoised.create_view(&wgpu::TextureViewDescriptor::default());
     let edges_view = edges.create_view(&wgpu::TextureViewDescriptor::default());
+    let depth_normals = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("gtao test depth normals"),
+        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: pipelines::DEPTH_NORMALS,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let depth_normals_view = depth_normals.create_view(&wgpu::TextureViewDescriptor::default());
     let main_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("gtao test main"),
         layout: &layouts.gtao_main,
@@ -445,6 +484,10 @@ return 0.05 / d;
             wgpu::BindGroupEntry {
                 binding: 4,
                 resource: wgpu::BindingResource::TextureView(&edges_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&depth_normals_view),
             },
         ],
     });
