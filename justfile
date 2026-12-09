@@ -51,8 +51,11 @@ slang:
     $archive = ".tools/slang/$($entry[0])"; \
     New-Item -ItemType Directory -Force .tools/slang | Out-Null; \
     Invoke-WebRequest "https://github.com/shader-slang/slang/releases/download/v$version/$($entry[0])" -OutFile $archive; \
-    if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $entry[1]) { Remove-Item $archive; throw "SHA-256 mismatch for $($entry[0])" }; \
-    Expand-Archive $archive -DestinationPath $directory -Force; \
+    $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes([IO.Path]::GetFullPath($archive)))).Replace('-', ''); \
+    if ($hash -ine $entry[1]) { Remove-Item $archive; throw "SHA-256 mismatch for $($entry[0])" }; \
+    New-Item -ItemType Directory -Force $directory | Out-Null; \
+    & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $directory; \
+    if ($LASTEXITCODE -ne 0) { throw "failed to extract $($entry[0])" }; \
     Remove-Item $archive; \
     Write-Host "Installed Slang $version"
 
