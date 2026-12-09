@@ -1,3 +1,5 @@
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     env,
     fs::{self, File},
@@ -73,6 +75,8 @@ struct Shared {
     slot: Mutex<Slot>,
     wake: Condvar,
     retry_delay: Duration,
+    #[cfg(test)]
+    failed_writes: AtomicU64,
 }
 
 enum Next {
@@ -93,7 +97,13 @@ impl Saver {
     }
 
     fn with_retry_delay(dir: PathBuf, retry_delay: Duration) -> io::Result<Self> {
-        let shared = Arc::new(Shared { slot: Mutex::default(), wake: Condvar::new(), retry_delay });
+        let shared = Arc::new(Shared {
+            slot: Mutex::default(),
+            wake: Condvar::new(),
+            retry_delay,
+            #[cfg(test)]
+            failed_writes: AtomicU64::new(0),
+        });
         let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
         let thread = thread::Builder::new().name("settings".to_owned()).spawn({
             let shared = Arc::clone(&shared);
@@ -127,6 +137,13 @@ impl Saver {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl Saver {
+    fn failed_writes(&self) -> u64 {
+        self.shared.failed_writes.load(Ordering::Acquire)
     }
 }
 
@@ -195,6 +212,8 @@ impl Shared {
                     }
                     last_failure = Some(error.kind());
                     failed = Some(text);
+                    #[cfg(test)]
+                    self.failed_writes.fetch_add(1, Ordering::Release);
                 }
             }
             if stopping {

@@ -101,15 +101,34 @@ fn wait_for_content(dir: &TempDir, expected: &str) {
     panic!("the settings file never held {expected:?}");
 }
 
+fn wait_for_failed_writes(saver: &Saver, count: u64) {
+    let deadline = Instant::now() + CLOSE_LIMIT;
+    while Instant::now() < deadline {
+        if saver.failed_writes() >= count {
+            return;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the saver never failed {count} writes");
+}
+
 #[test]
 fn saver_retries_a_failed_write() {
     let dir = TempDir::new();
     let blocker = block(&dir);
     let saver = Saver::with_retry_delay(dir.0.clone(), Duration::from_millis(10))
         .expect("starting the saver failed");
-    saver.submit("a 1\n".to_owned());
+    saver.submit(
+        "a 1
+"
+        .to_owned(),
+    );
+    wait_for_failed_writes(&saver, 1);
     fs::remove_dir(&blocker).expect("removing the blocker failed");
-    wait_for_content(&dir, "a 1\n");
+    wait_for_content(
+        &dir, "a 1
+",
+    );
     saver.close(Instant::now() + CLOSE_LIMIT);
 }
 
@@ -117,14 +136,27 @@ fn saver_retries_a_failed_write() {
 fn newer_submit_replaces_a_failed_text() {
     let dir = TempDir::new();
     let blocker = block(&dir);
-    let saver = Saver::with_retry_delay(dir.0.clone(), Duration::from_millis(10))
+    let saver = Saver::with_retry_delay(dir.0.clone(), Duration::from_secs(3600))
         .expect("starting the saver failed");
-    saver.submit("old 1\n".to_owned());
-    saver.submit("new 1\n".to_owned());
+    saver.submit(
+        "old 1
+"
+        .to_owned(),
+    );
+    wait_for_failed_writes(&saver, 1);
+    saver.submit(
+        "new 1
+"
+        .to_owned(),
+    );
+    wait_for_failed_writes(&saver, 2);
     fs::remove_dir(&blocker).expect("removing the blocker failed");
-    wait_for_content(&dir, "new 1\n");
     saver.close(Instant::now() + CLOSE_LIMIT);
-    assert_eq!(fs::read_to_string(dir.0.join(FILE_NAME)).expect("reading failed"), "new 1\n");
+    assert_eq!(
+        fs::read_to_string(dir.0.join(FILE_NAME)).expect("reading failed"),
+        "new 1
+"
+    );
 }
 
 #[test]
@@ -133,8 +165,17 @@ fn close_makes_a_last_attempt_with_the_failed_text() {
     let blocker = block(&dir);
     let saver = Saver::with_retry_delay(dir.0.clone(), Duration::from_secs(3600))
         .expect("starting the saver failed");
-    saver.submit("a 1\n".to_owned());
+    saver.submit(
+        "a 1
+"
+        .to_owned(),
+    );
+    wait_for_failed_writes(&saver, 1);
     fs::remove_dir(&blocker).expect("removing the blocker failed");
     saver.close(Instant::now() + CLOSE_LIMIT);
-    assert_eq!(fs::read_to_string(dir.0.join(FILE_NAME)).expect("reading failed"), "a 1\n");
+    assert_eq!(
+        fs::read_to_string(dir.0.join(FILE_NAME)).expect("reading failed"),
+        "a 1
+"
+    );
 }
