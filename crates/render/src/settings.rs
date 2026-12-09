@@ -24,6 +24,12 @@ pub const RENDER_CVARS: &[CVar<RenderSettings>] = &[
     CVar::new("r.shadow.contact.enabled", "Screen-space contact shadows.", |s| {
         &mut s.contact_shadows
     }),
+    CVar::int(
+        "r.shadow.csm.resolution",
+        "Cascade shadow map resolution in texels.",
+        512..=8192,
+        |s| &mut s.shadow_resolution,
+    ),
     CVar::new("r.ao.enabled", "Ground-truth ambient occlusion.", |s| &mut s.ambient_occlusion),
     CVar::new("r.render_size", "Render resolution: window, or a fixed WIDTHxHEIGHT.", |s| {
         &mut s.render_size
@@ -225,6 +231,7 @@ pub struct RenderSettings {
     pub view_mode: ViewMode,
     pub shadows: bool,
     pub contact_shadows: bool,
+    pub shadow_resolution: u32,
     pub ambient_occlusion: bool,
     pub render_size: RenderSize,
 }
@@ -243,6 +250,7 @@ impl Default for RenderSettings {
             view_mode: ViewMode::Lit,
             shadows: true,
             contact_shadows: true,
+            shadow_resolution: 2048,
             ambient_occlusion: true,
             render_size: RenderSize::Window,
         }

@@ -47,9 +47,9 @@ use crate::{
         },
         shadows::{
             CACHED_CASCADE_COUNT, CACHED_CASCADE_START, CascadeCullMode, ContactShadowParams,
-            MAX_BEND_DISPATCHES, SHADOW_CASCADES, SHADOW_RESOLUTION, SHADOW_TEMPORAL_BLEND,
-            ShadowCache, ShadowCascadeUniform, ShadowFrame, ShadowFrameInput, ShadowMaskParams,
-            ShadowUniforms, build_bend_dispatches,
+            MAX_BEND_DISPATCHES, SHADOW_CASCADES, SHADOW_TEMPORAL_BLEND, ShadowCache,
+            ShadowCascadeUniform, ShadowFrame, ShadowFrameInput, ShadowMaskParams, ShadowUniforms,
+            build_bend_dispatches,
         },
         sky::{
             AERIAL_SIZE, AERIAL_WORKGROUP_SIZE, AtmosphereDirty, AtmosphereError,
@@ -140,22 +140,15 @@ struct ShadowMapTargets {
     active_layers: [wgpu::TextureView; SHADOW_CASCADES],
     static_cache: wgpu::Texture,
     static_layers: [wgpu::TextureView; CACHED_CASCADE_COUNT],
+    resolution: u32,
     reservation: Reservation,
 }
 
-#[derive(Default)]
-struct CachedShadowMap {
-    targets: Option<ShadowMapTargets>,
-}
-
-impl CachedShadowMap {
-    fn ensure(&mut self, gpu: &Gpu, memory: &mut GpuMemory) -> Result<bool, ShadowMapError> {
-        if self.targets.is_some() {
-            return Ok(false);
-        }
+impl ShadowMapTargets {
+    fn new(gpu: &Gpu, memory: &mut GpuMemory, resolution: u32) -> Result<Self, ShadowMapError> {
         let texel =
             u64::from(DEPTH.block_copy_size(Some(wgpu::TextureAspect::DepthOnly)).unwrap_or(4));
-        let layer_bytes = u64::from(SHADOW_RESOLUTION) * u64::from(SHADOW_RESOLUTION) * texel;
+        let layer_bytes = u64::from(resolution) * u64::from(resolution) * texel;
         let total_bytes = layer_bytes * (SHADOW_CASCADES + CACHED_CASCADE_COUNT) as u64;
         let reservation =
             memory.reserve(SHADOW_MAP_NAME, MemoryCategory::RenderTargets, total_bytes)?;
@@ -163,8 +156,8 @@ impl CachedShadowMap {
         let active = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sun shadow active"),
             size: wgpu::Extent3d {
-                width: SHADOW_RESOLUTION,
-                height: SHADOW_RESOLUTION,
+                width: resolution,
+                height: resolution,
                 depth_or_array_layers: SHADOW_CASCADES as u32,
             },
             mip_level_count: 1,
@@ -179,8 +172,8 @@ impl CachedShadowMap {
         let static_cache = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sun shadow static cache"),
             size: wgpu::Extent3d {
-                width: SHADOW_RESOLUTION,
-                height: SHADOW_RESOLUTION,
+                width: resolution,
+                height: resolution,
                 depth_or_array_layers: CACHED_CASCADE_COUNT as u32,
             },
             mip_level_count: 1,
@@ -221,25 +214,73 @@ impl CachedShadowMap {
             memory.release_unused(reservation);
             return Err(ShadowMapError::Create(error.to_string()));
         }
-        self.targets = Some(ShadowMapTargets {
+        Ok(Self {
             active,
             array_view,
             active_layers,
             static_cache,
             static_layers,
+            resolution,
             reservation,
-        });
-        Ok(true)
+        })
+    }
+}
+
+#[derive(Default)]
+struct CachedShadowMap {
+    targets: Option<ShadowMapTargets>,
+    failed: Option<(u32, String)>,
+}
+
+impl CachedShadowMap {
+    fn ensure(
+        &mut self,
+        gpu: &Gpu,
+        memory: &mut GpuMemory,
+        resolution: u32,
+        after: GpuSerial,
+    ) -> Result<bool, ShadowMapError> {
+        if self.targets.as_ref().is_some_and(|targets| targets.resolution == resolution) {
+            self.failed = None;
+            return Ok(false);
+        }
+        if self.failed.as_ref().is_some_and(|(failed, _)| *failed == resolution) {
+            return Ok(false);
+        }
+        match ShadowMapTargets::new(gpu, memory, resolution) {
+            Ok(created) => {
+                if let Some(old) = self.targets.replace(created) {
+                    memory.release_after(old.reservation, after);
+                }
+                self.failed = None;
+                Ok(true)
+            }
+            Err(error) => {
+                let Some(current) = self.targets.as_ref().map(|targets| targets.resolution) else {
+                    return Err(error);
+                };
+                let message =
+                    format!("shadow map resize to {resolution} failed, keeping {current}: {error}");
+                error!(reason = %message, "shadow map resize failed");
+                self.failed = Some((resolution, message));
+                Ok(false)
+            }
+        }
     }
 
     fn release(&mut self, memory: &mut GpuMemory, after: GpuSerial) {
         if let Some(old) = self.targets.take() {
             memory.release_after(old.reservation, after);
         }
+        self.failed = None;
     }
 
     fn targets(&self) -> Option<&ShadowMapTargets> {
         self.targets.as_ref()
+    }
+
+    fn resize_error(&self) -> Option<&str> {
+        self.failed.as_ref().map(|(_, message)| message.as_str())
     }
 }
 
@@ -618,7 +659,10 @@ impl Renderer {
     }
 
     pub(crate) fn error(&self) -> Option<&str> {
-        self.draw_error.as_deref().or(self.shader_error.as_deref())
+        self.draw_error
+            .as_deref()
+            .or(self.shader_error.as_deref())
+            .or_else(|| self.cached_shadow_map.resize_error())
     }
 
     pub(crate) fn memory_mut(&mut self) -> (&mut GpuMemory, GpuSerial) {
@@ -963,7 +1007,13 @@ impl Renderer {
         );
         let temporal_frame = self.shadow_frame_index % 64;
         if shadows_active {
-            if self.cached_shadow_map.ensure(gpu, &mut self.memory)? {
+            let shadow_map_rebuilt = self.cached_shadow_map.ensure(
+                gpu,
+                &mut self.memory,
+                settings.shadow_resolution,
+                self.submissions.last_submitted(),
+            )?;
+            if shadow_map_rebuilt {
                 self.shadow_mask_groups.clear();
                 self.shadow_cache.invalidate();
             }
@@ -981,7 +1031,8 @@ impl Renderer {
             let sun_changed = self
                 .prev_sun_dir
                 .is_none_or(|prev| (sun_dir - prev).length_squared() > SUN_DIR_CHANGE_EPSILON_SQ);
-            let shadow_taa_reset = history_recreated
+            let shadow_taa_reset = shadow_map_rebuilt
+                || history_recreated
                 || self.shadow_taa_history.take_reset()
                 || !self.prev_shadows_active
                 || self.prev_contact_active != contact_active
@@ -1017,6 +1068,10 @@ impl Renderer {
             temporal_frame,
             static_revision,
             has_dynamic,
+            resolution: self
+                .cached_shadow_map
+                .targets()
+                .map_or(settings.shadow_resolution, |targets| targets.resolution),
         });
         gpu.queue.write_buffer(
             &self.shadow_uniforms,
@@ -2153,8 +2208,8 @@ fn record_shadow_passes(
                     aspect: wgpu::TextureAspect::All,
                 },
                 wgpu::Extent3d {
-                    width: SHADOW_RESOLUTION,
-                    height: SHADOW_RESOLUTION,
+                    width: ctx.targets.resolution,
+                    height: ctx.targets.resolution,
                     depth_or_array_layers: 1,
                 },
             );

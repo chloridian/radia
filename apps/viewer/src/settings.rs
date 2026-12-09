@@ -65,6 +65,6 @@ mod tests {
     #[test]
     fn registry_builds_from_every_table() {
         let registry = registry();
-        assert_eq!(registry.map(|registry| registry.entries().len()), Ok(18));
+        assert_eq!(registry.map(|registry| registry.entries().len()), Ok(19));
     }
 }

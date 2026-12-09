@@ -16,7 +16,6 @@ pub(crate) const SHADOW_CASCADES: usize = 4;
 pub(crate) const CACHED_CASCADE_START: usize = 2;
 pub(crate) const CACHED_CASCADE_COUNT: usize = SHADOW_CASCADES - CACHED_CASCADE_START;
 pub(crate) const CACHED_CASCADE_MARGIN: f32 = 1.20;
-pub(crate) const SHADOW_RESOLUTION: u32 = 2048;
 pub(crate) const SHADOW_MAX_DISTANCE: f32 = 160.0;
 pub(crate) const SHADOW_SPLIT_LAMBDA: f32 = 0.85;
 pub(crate) const SHADOW_BLEND_FRACTION: f32 = 0.15;
@@ -180,6 +179,7 @@ pub(crate) struct ShadowFrameInput<'a> {
     pub(crate) temporal_frame: u32,
     pub(crate) static_revision: u64,
     pub(crate) has_dynamic: bool,
+    pub(crate) resolution: u32,
 }
 
 pub(crate) struct ShadowFrame {
@@ -237,7 +237,7 @@ impl ShadowCache {
                     depth_ranges: [1.0; SHADOW_CASCADES],
                     camera_forward: forward.to_array(),
                     enabled: 0,
-                    resolution: SHADOW_RESOLUTION,
+                    resolution: input.resolution,
                     sun_angular_radius: SUN_ANGULAR_RADIUS,
                     blend_fraction: SHADOW_BLEND_FRACTION,
                     contact_enabled: 0,
@@ -288,7 +288,15 @@ impl ShadowCache {
 
             let built = if c < CACHED_CASCADE_START {
                 primary_modes[c] = CascadeCullMode::All;
-                build_cascade(world_center, fresh_radius, light_right, light_up, sun_dir, up)
+                build_cascade(
+                    world_center,
+                    fresh_radius,
+                    light_right,
+                    light_up,
+                    sun_dir,
+                    up,
+                    input.resolution,
+                )
             } else {
                 let slot = c - CACHED_CASCADE_START;
                 let existing = self.cascades[slot];
@@ -320,6 +328,7 @@ impl ShadowCache {
                         light_up,
                         sun_dir,
                         up,
+                        input.resolution,
                     );
                     self.cascades[slot] = Some(rebuilt);
                     primary_modes[c] = CascadeCullMode::StaticOnly;
@@ -337,6 +346,7 @@ impl ShadowCache {
                             light_up,
                             sun_dir,
                             up,
+                            input.resolution,
                         )
                     });
                     if input.has_dynamic || self.prev_had_dynamic[slot] {
@@ -366,7 +376,7 @@ impl ShadowCache {
                 depth_ranges,
                 camera_forward: forward.to_array(),
                 enabled: 1,
-                resolution: SHADOW_RESOLUTION,
+                resolution: input.resolution,
                 sun_angular_radius: SUN_ANGULAR_RADIUS,
                 blend_fraction: SHADOW_BLEND_FRACTION,
                 contact_enabled: u32::from(input.contact_enabled),
@@ -413,8 +423,9 @@ fn build_cascade(
     light_up: Vec3,
     sun_dir: Vec3,
     up: Vec3,
+    resolution: u32,
 ) -> CachedCascade {
-    let texel_size = (2.0 * radius) / SHADOW_RESOLUTION as f32;
+    let texel_size = (2.0 * radius) / resolution as f32;
     let ls_x = light_right.dot(world_center);
     let ls_y = light_up.dot(world_center);
     let ls_z = sun_dir.dot(world_center);
@@ -601,6 +612,8 @@ mod tests {
 
     use super::*;
 
+    const RESOLUTION: u32 = 2048;
+
     fn compute_cascades(
         camera: &Camera,
         aspect: f32,
@@ -619,6 +632,7 @@ mod tests {
             temporal_frame,
             static_revision: 1,
             has_dynamic: false,
+            resolution: RESOLUTION,
         })
     }
 
@@ -660,7 +674,7 @@ mod tests {
         };
         let shifted = compute_cascades(&shifted_camera, aspect, sun, true, true, 0);
         let world_point = Vec4::new(1.5, 0.25, -4.0, 1.0);
-        let res = SHADOW_RESOLUTION as f32;
+        let res = RESOLUTION as f32;
         for c in 0..SHADOW_CASCADES {
             let vp_a = Mat4::from_cols_array_2d(&base.uniforms.view_projections[c]);
             let vp_b = Mat4::from_cols_array_2d(&shifted.uniforms.view_projections[c]);
@@ -880,6 +894,7 @@ mod tests {
             temporal_frame: 0,
             static_revision: 1,
             has_dynamic: false,
+            resolution: RESOLUTION,
         }
     }
 
