@@ -145,10 +145,16 @@ fn cs_shadow_mask(@builtin(global_invocation_id) gid: vec3u) {
     var shadow = 1.0;
     if view_depth > 0.0 && view_depth < max_dist {
         let first_direction = first_sample_direction(coord);
-        let cascade = select_cascade(shadows.cascade_splits, view_depth);
-        let blend = cascade_blend_weight(shadows.cascade_splits, shadows.blend_fraction, view_depth, cascade);
+        let cascade = select_cascade(shadows.cascade_splits, shadows.max_cascades, view_depth);
+        let blend = cascade_blend_weight(
+            shadows.cascade_splits,
+            shadows.max_cascades,
+            shadows.blend_fraction,
+            view_depth,
+            cascade,
+        );
         var cascade_shadow = sample_cascade_pcss(world_pos, normal, to_light, cascade, first_direction);
-        if blend > 0.0 && cascade < 3u {
+        if blend > 0.0 {
             let next_shadow = sample_cascade_pcss(world_pos, normal, to_light, cascade + 1u, first_direction);
             cascade_shadow = mix(cascade_shadow, next_shadow, blend);
         }

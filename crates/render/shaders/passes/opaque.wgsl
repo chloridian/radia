@@ -202,6 +202,7 @@ fn fs_lit(in: VertexOut) -> @location(0) vec4f {
             );
             let tint = cascade_debug_color(
                 shadows.cascade_splits,
+                shadows.max_cascades,
                 shadows.blend_fraction,
                 shadows.enabled,
                 mask_shadow,

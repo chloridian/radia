@@ -26,7 +26,7 @@ use crate::{
             indirect_buffer_bytes, world_bounding_sphere,
         },
         shadows::{
-            CascadeCullMode, SHADOW_CASCADES, SHADOW_DRAW_COUNTS_BYTES, ShadowCullParams,
+            CascadeCullMode, MAX_SHADOW_CASCADES, SHADOW_DRAW_COUNTS_BYTES, ShadowCullParams,
             pack_cascade_modes, shadow_indirect_buffer_bytes,
         },
     },
@@ -1036,9 +1036,9 @@ impl GpuScene {
         &self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
-        planes: &[[[f32; 4]; 6]; SHADOW_CASCADES],
-        texel_sizes: [f32; SHADOW_CASCADES],
-        cascade_modes: [CascadeCullMode; SHADOW_CASCADES],
+        planes: &[[[f32; 4]; 6]; MAX_SHADOW_CASCADES],
+        texel_sizes: [f32; MAX_SHADOW_CASCADES],
+        cascade_modes: [CascadeCullMode; MAX_SHADOW_CASCADES],
     ) {
         self.write_shadow_cull_params(
             gpu,
@@ -1053,9 +1053,9 @@ impl GpuScene {
         &self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
-        planes: &[[[f32; 4]; 6]; SHADOW_CASCADES],
-        texel_sizes: [f32; SHADOW_CASCADES],
-        cascade_modes: [CascadeCullMode; SHADOW_CASCADES],
+        planes: &[[[f32; 4]; 6]; MAX_SHADOW_CASCADES],
+        texel_sizes: [f32; MAX_SHADOW_CASCADES],
+        cascade_modes: [CascadeCullMode; MAX_SHADOW_CASCADES],
     ) {
         self.write_shadow_cull_params(
             gpu,
@@ -1098,9 +1098,9 @@ impl GpuScene {
         &self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
-        (buffer, cascade_modes): (&wgpu::Buffer, [CascadeCullMode; SHADOW_CASCADES]),
-        planes: &[[[f32; 4]; 6]; SHADOW_CASCADES],
-        texel_sizes: [f32; SHADOW_CASCADES],
+        (buffer, cascade_modes): (&wgpu::Buffer, [CascadeCullMode; MAX_SHADOW_CASCADES]),
+        planes: &[[[f32; 4]; 6]; MAX_SHADOW_CASCADES],
+        texel_sizes: [f32; MAX_SHADOW_CASCADES],
     ) {
         let count = self.object_count();
         if count == 0 {

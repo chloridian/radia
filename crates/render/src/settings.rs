@@ -66,6 +66,30 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
             512..=8192,
             |s| &mut s.shadow.csm.resolution,
         ),
+        CVar::int(
+            "r.shadow.csm.max_cascades",
+            "Maximum number of sun shadow cascades.",
+            1..=4,
+            |s| &mut s.shadow.csm.max_cascades,
+        ),
+        CVar::float(
+            "r.shadow.csm.distance",
+            "Distance in meters that cascade shadows cover.",
+            20.0..=1000.0,
+            |s| &mut s.shadow.csm.distance,
+        ),
+        CVar::float(
+            "r.shadow.csm.split_lambda",
+            "Cascade split distribution: 0 is uniform, 1 is logarithmic.",
+            0.0..=1.0,
+            |s| &mut s.shadow.csm.split_lambda,
+        ),
+        CVar::float(
+            "r.shadow.csm.blend_fraction",
+            "Fraction of each cascade blended into the next.",
+            0.0..=0.5,
+            |s| &mut s.shadow.csm.blend_fraction,
+        ),
         CVar::bool("r.ao.enabled", "Ground-truth ambient occlusion.", |s| &mut s.ao.enabled),
         CVar::float(
             "r.render_scale",
@@ -246,6 +270,10 @@ pub struct ContactShadowSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CascadeSettings {
     pub resolution: u32,
+    pub max_cascades: u32,
+    pub distance: f32,
+    pub split_lambda: f32,
+    pub blend_fraction: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

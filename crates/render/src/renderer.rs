@@ -47,7 +47,7 @@ use crate::{
         },
         shadows::{
             CACHED_CASCADE_COUNT, CACHED_CASCADE_START, CascadeCullMode, ContactShadowParams,
-            MAX_BEND_DISPATCHES, SHADOW_CASCADES, SHADOW_TEMPORAL_BLEND, ShadowCache,
+            MAX_BEND_DISPATCHES, MAX_SHADOW_CASCADES, SHADOW_TEMPORAL_BLEND, ShadowCache,
             ShadowCascadeUniform, ShadowFrame, ShadowFrameInput, ShadowMaskParams, ShadowUniforms,
             build_bend_dispatches,
         },
@@ -69,7 +69,7 @@ use crate::{
     },
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
-    settings::{Environment, RenderSettings, RenderSize, ViewMode},
+    settings::{CascadeSettings, Environment, RenderSettings, RenderSize, ViewMode},
     shader::{ShaderError, Sources},
     timing::FrameQueries,
 };
@@ -137,7 +137,7 @@ enum DrawError {
 struct ShadowMapTargets {
     active: wgpu::Texture,
     array_view: wgpu::TextureView,
-    active_layers: [wgpu::TextureView; SHADOW_CASCADES],
+    active_layers: [wgpu::TextureView; MAX_SHADOW_CASCADES],
     static_cache: wgpu::Texture,
     static_layers: [wgpu::TextureView; CACHED_CASCADE_COUNT],
     resolution: u32,
@@ -149,7 +149,7 @@ impl ShadowMapTargets {
         let texel =
             u64::from(DEPTH.block_copy_size(Some(wgpu::TextureAspect::DepthOnly)).unwrap_or(4));
         let layer_bytes = u64::from(resolution) * u64::from(resolution) * texel;
-        let total_bytes = layer_bytes * (SHADOW_CASCADES + CACHED_CASCADE_COUNT) as u64;
+        let total_bytes = layer_bytes * (MAX_SHADOW_CASCADES + CACHED_CASCADE_COUNT) as u64;
         let reservation =
             memory.reserve(SHADOW_MAP_NAME, MemoryCategory::RenderTargets, total_bytes)?;
         let scope = ErrorScope::push(&gpu.device);
@@ -158,7 +158,7 @@ impl ShadowMapTargets {
             size: wgpu::Extent3d {
                 width: resolution,
                 height: resolution,
-                depth_or_array_layers: SHADOW_CASCADES as u32,
+                depth_or_array_layers: MAX_SHADOW_CASCADES as u32,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -190,7 +190,7 @@ impl ShadowMapTargets {
             base_mip_level: 0,
             mip_level_count: Some(1),
             base_array_layer: 0,
-            array_layer_count: Some(SHADOW_CASCADES as u32),
+            array_layer_count: Some(MAX_SHADOW_CASCADES as u32),
             ..wgpu::TextureViewDescriptor::default()
         });
         let layer_view = |texture: &wgpu::Texture, layer: u32, label| {
@@ -205,7 +205,7 @@ impl ShadowMapTargets {
                 ..wgpu::TextureViewDescriptor::default()
             })
         };
-        let active_layers: [wgpu::TextureView; SHADOW_CASCADES] =
+        let active_layers: [wgpu::TextureView; MAX_SHADOW_CASCADES] =
             array::from_fn(|layer| layer_view(&active, layer as u32, "sun shadow active layer"));
         let static_layers: [wgpu::TextureView; CACHED_CASCADE_COUNT] = array::from_fn(|layer| {
             layer_view(&static_cache, layer as u32, "sun shadow static layer")
@@ -287,7 +287,7 @@ impl CachedShadowMap {
 struct ShadowRecordContext<'a> {
     scene: Option<&'a GpuScene>,
     pipelines: &'a Pipelines,
-    cascade_groups: &'a [wgpu::BindGroup; SHADOW_CASCADES],
+    cascade_groups: &'a [wgpu::BindGroup; MAX_SHADOW_CASCADES],
     targets: &'a ShadowMapTargets,
     frame: &'a ShadowFrame,
     multi_draw_count: bool,
@@ -379,8 +379,8 @@ pub(crate) struct Renderer {
     contact_shadow_uniform_stride: u32,
     shadow_mask_uniforms: wgpu::Buffer,
     shadow_taa_uniforms: wgpu::Buffer,
-    shadow_cascade_uniforms: [wgpu::Buffer; SHADOW_CASCADES],
-    shadow_cascade_groups: [wgpu::BindGroup; SHADOW_CASCADES],
+    shadow_cascade_uniforms: [wgpu::Buffer; MAX_SHADOW_CASCADES],
+    shadow_cascade_groups: [wgpu::BindGroup; MAX_SHADOW_CASCADES],
     atmosphere_uniforms: wgpu::Buffer,
     atmosphere: AtmosphereResources,
     ibl: SkyIblResources,
@@ -505,7 +505,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let shadow_cascade_uniforms: [wgpu::Buffer; SHADOW_CASCADES] = array::from_fn(|_| {
+        let shadow_cascade_uniforms: [wgpu::Buffer; MAX_SHADOW_CASCADES] = array::from_fn(|_| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow cascade uniforms"),
                 size: size_of::<ShadowCascadeUniform>() as u64,
@@ -513,16 +513,17 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         });
-        let shadow_cascade_groups: [wgpu::BindGroup; SHADOW_CASCADES] = array::from_fn(|index| {
-            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("shadow cascade"),
-                layout: &layouts.shadow_cascade,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: shadow_cascade_uniforms[index].as_entire_binding(),
-                }],
-            })
-        });
+        let shadow_cascade_groups: [wgpu::BindGroup; MAX_SHADOW_CASCADES] =
+            array::from_fn(|index| {
+                gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("shadow cascade"),
+                    layout: &layouts.shadow_cascade,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: shadow_cascade_uniforms[index].as_entire_binding(),
+                    }],
+                })
+            });
         let atmosphere_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("atmosphere uniforms"),
             size: size_of::<AtmosphereUniforms>() as u64,
@@ -1070,10 +1071,13 @@ impl Renderer {
             temporal_frame,
             static_revision,
             has_dynamic,
-            resolution: self
-                .cached_shadow_map
-                .targets()
-                .map_or(settings.shadow.csm.resolution, |targets| targets.resolution),
+            csm: CascadeSettings {
+                resolution: self
+                    .cached_shadow_map
+                    .targets()
+                    .map_or(settings.shadow.csm.resolution, |targets| targets.resolution),
+                ..settings.shadow.csm
+            },
         });
         gpu.queue.write_buffer(
             &self.shadow_uniforms,
@@ -2168,6 +2172,9 @@ fn record_shadow_passes(
     }
 
     for (cascade, marker) in SUN_SHADOW_DYNAMIC_MARKERS.into_iter().enumerate() {
+        if ctx.frame.primary_modes[cascade] == CascadeCullMode::Skip {
+            continue;
+        }
         record_shadow_depth_pass(
             encoder,
             queries.as_deref_mut(),

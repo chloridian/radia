@@ -95,7 +95,7 @@ mod tests {
     #[test]
     fn registry_builds_from_every_table() {
         let registry = registry().expect("building the registry failed");
-        assert_eq!(registry.entries().len(), 27);
+        assert_eq!(registry.entries().len(), 31);
     }
 
     #[test]
@@ -111,28 +111,34 @@ mod tests {
     #[test]
     fn graphics_preset_sets_each_group_level() {
         let cases = [
-            (Level::Low, 1024, 32, false, false),
-            (Level::Medium, 2048, 60, true, true),
-            (Level::High, 3072, 96, true, true),
-            (Level::Ultra, 4096, 160, true, true),
+            (Level::Low, 1024, 2, 100.0, 32, false, false),
+            (Level::Medium, 2048, 4, 160.0, 60, true, true),
+            (Level::High, 3072, 4, 200.0, 96, true, true),
+            (Level::Ultra, 4096, 4, 250.0, 160, true, true),
         ];
-        for (level, resolution, steps, contact, ao) in cases {
+        for (level, resolution, cascades, distance, steps, contact, ao) in cases {
             let mut registry = registry().expect("building the registry failed");
             let preset = [("sg.preset", Value::Text(level.name().to_owned()))];
             assert_eq!(registry.set(Layer::Session, preset), Ok(()));
             let render = registry.settings().render;
             let actual = (
                 render.shadow.csm.resolution,
+                render.shadow.csm.max_cascades,
+                render.shadow.csm.distance,
                 render.shadow.contact.step_count,
                 render.shadow.contact.enabled,
                 render.ao.enabled,
             );
-            assert_eq!(actual, (resolution, steps, contact, ao), "{level:?}");
+            assert_eq!(actual, (resolution, cascades, distance, steps, contact, ao), "{level:?}");
             assert_eq!(registry.settings().scalability.shadow, level, "{level:?}");
         }
         let registry = registry().expect("building the registry failed");
         let defaults = registry.defaults().render;
         assert_eq!(defaults.shadow.csm.resolution, 2048);
+        assert_eq!(defaults.shadow.csm.max_cascades, 4);
+        assert_eq!(defaults.shadow.csm.distance, 160.0);
+        assert_eq!(defaults.shadow.csm.split_lambda, 0.85);
+        assert_eq!(defaults.shadow.csm.blend_fraction, 0.15);
         assert_eq!(defaults.shadow.contact.step_count, 60);
         assert!(defaults.shadow.contact.enabled);
         assert!(defaults.ao.enabled);
