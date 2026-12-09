@@ -49,7 +49,7 @@ use crate::{
     mcp_bridge::{self, MapRequests, McpBridge},
     navigation::Navigation,
     scene,
-    settings::{self, Settings},
+    settings::{self, Saver, Settings},
     test_scenes::{
         correctness::{default, shadows},
         stress::culling,
@@ -92,6 +92,9 @@ pub struct Viewer {
     navigation: Navigation,
     last_step: Option<Instant>,
     cvars: Registry<Settings>,
+    saver: Option<Saver>,
+    saved_revision: u64,
+    overrides: Vec<String>,
     render_size: RenderSize,
     profiler: Profiler,
     profiler_window: ProfilerWindow,
@@ -144,6 +147,7 @@ impl Viewer {
         let library = launch.library.clone().unwrap_or_else(loading::default_library);
         let mut loader = Loader::start(Arc::clone(&wake), library)?;
         let mut cvars = settings::registry().context("building the console variables")?;
+        let saver = if launch.headless { None } else { settings::open_user_file(&mut cvars) };
         let mut world = World::default();
         let mut launch_open = None;
         if let Some(value) = launch.map.as_deref() {
@@ -158,6 +162,7 @@ impl Viewer {
             open_test_scene(&mut loader, &mut world)?;
         }
         let navigation = initial_view(&loader.views(), &mut cvars);
+        settings::apply_overrides(&mut cvars, &launch.set)?;
         let pipeline_cache_dir = assets::default_root().map(|root| root.join("pipelines"));
         let render = RenderThread::spawn(
             RenderStart { instance: instance.clone(), surface, pipeline_cache_dir },
@@ -183,7 +188,10 @@ impl Viewer {
             input: Input::default(),
             navigation,
             last_step: None,
+            saved_revision: cvars.user_revision(),
             cvars,
+            saver,
+            overrides: launch.set.clone(),
             render_size: RenderSize::Window,
             profiler: Profiler::default(),
             profiler_window: ProfilerWindow::default(),
@@ -221,6 +229,10 @@ impl Viewer {
 
     pub fn close(mut self, limit: Duration) -> (CloseOutcome, Arc<Window>) {
         let deadline = Instant::now() + limit;
+        self.save_user_settings();
+        if let Some(saver) = self.saver.take() {
+            saver.close(deadline);
+        }
         if let Some((_, pending)) = self.pending_device_loss.take() {
             pending.reply(Err(ToolError::Closed));
         }
@@ -572,6 +584,7 @@ impl Viewer {
             let overlay = self.run_ui(size);
             (overlay, self.update_profiler(ready.frame, now))
         };
+        self.save_user_settings();
         let capture = if self.benchmark.is_running() {
             None
         } else {
@@ -813,6 +826,17 @@ impl Viewer {
             }
         });
         self.frames.limit(self.cvars.settings().frame_limit());
+    }
+
+    fn save_user_settings(&mut self) {
+        let revision = self.cvars.user_revision();
+        if revision == self.saved_revision {
+            return;
+        }
+        self.saved_revision = revision;
+        if let Some(saver) = &self.saver {
+            saver.submit(self.cvars.user_cfg());
+        }
     }
 
     fn set_user(&mut self, name: &str, value: Value) {
@@ -1188,6 +1212,9 @@ impl Viewer {
             warn!(path = %env_path.display(), %error, "failed to queue map environment load");
         }
         self.navigation = initial_view(&self.loader.views(), &mut self.cvars);
+        if let Err(error) = settings::apply_overrides(&mut self.cvars, &self.overrides) {
+            warn!(error = %format!("{error:#}"), "the --set entries weren't re-applied");
+        }
         self.last_step = None;
         Some(open)
     }

@@ -1,21 +1,25 @@
+mod file;
+
 use std::ops::RangeInclusive;
 
 use anyhow::Context;
-use cvars::{CVar, Config, Level, Registry, ScalabilityConfig, Section};
+use cvars::{CVar, Config, Layer, Level, Registry, ScalabilityConfig, Section};
+pub use file::Saver;
 use render::{Environment, RenderSettings};
+use tracing::warn;
 
 pub const FOV_DEGREES: RangeInclusive<f64> = 30.0..=100.0;
 pub const MAX_FPS: RangeInclusive<i64> = 0..=1000;
 
 const CONFIG: Config<'static> = Config {
-    defaults: include_str!("../config/defaults.cfg"),
+    defaults: include_str!("../../config/defaults.cfg"),
     scalability: Some(ScalabilityConfig {
-        groups: include_str!("../config/scalability.cfg"),
+        groups: include_str!("../../config/scalability.cfg"),
         presets: [
-            include_str!("../config/presets/low.cfg"),
-            include_str!("../config/presets/medium.cfg"),
-            include_str!("../config/presets/high.cfg"),
-            include_str!("../config/presets/ultra.cfg"),
+            include_str!("../../config/presets/low.cfg"),
+            include_str!("../../config/presets/medium.cfg"),
+            include_str!("../../config/presets/high.cfg"),
+            include_str!("../../config/presets/ultra.cfg"),
         ],
     }),
 };
@@ -86,9 +90,40 @@ pub fn registry() -> anyhow::Result<Registry<Settings>> {
     .context("registering the variables")
 }
 
+pub fn open_user_file(cvars: &mut Registry<Settings>) -> Option<Saver> {
+    let Some(dir) = file::config_dir() else {
+        warn!("no usable config folder, so settings won't be saved");
+        return None;
+    };
+    if let Some(text) = file::read(&dir) {
+        for issue in cvars.load_user(&text) {
+            warn!(line = issue.line, reason = %issue.reason, "skipped an entry in the settings file");
+        }
+    }
+    match Saver::start(dir) {
+        Ok(saver) => Some(saver),
+        Err(error) => {
+            warn!(%error, "couldn't start saving settings");
+            None
+        }
+    }
+}
+
+pub fn apply_overrides(cvars: &mut Registry<Settings>, entries: &[String]) -> anyhow::Result<()> {
+    for entry in entries {
+        let (name, value) = entry
+            .split_once('=')
+            .with_context(|| format!("--set entry {entry:?} must be name=value"))?;
+        cvars
+            .set_text(Layer::Session, [(name, value)])
+            .with_context(|| format!("--set {entry}"))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use cvars::{Enumeration, Layer, Value};
+    use cvars::{Enumeration, Source, Value};
     use render::{
         AoSettings, AoTemporalSettings, ShadowBiasSettings, ShadowFilterSettings,
         ShadowTemporalSettings,
@@ -99,6 +134,51 @@ mod tests {
     #[test]
     fn registry_builds_from_every_table() {
         registry().expect("building the registry failed");
+    }
+
+    #[test]
+    fn overrides_set_the_session_layer() {
+        let mut cvars = registry().expect("building the registry failed");
+        let entries = ["r.vsync=false".to_owned(), "camera.fov=90".to_owned()];
+        assert!(apply_overrides(&mut cvars, &entries).is_ok());
+        assert!(!cvars.settings().vsync);
+        assert_eq!(cvars.settings().fov_degrees, 90.0);
+        let entries = cvars.entries();
+        let source = entries.iter().find(|entry| entry.name == "r.vsync").map(|e| e.source);
+        assert_eq!(source, Some(Source::Session));
+        assert_eq!(cvars.user_revision(), 0);
+    }
+
+    #[test]
+    fn overrides_split_on_the_first_equals_sign() {
+        let mut cvars = registry().expect("building the registry failed");
+        let entries = ["sg.preset=high=low".to_owned()];
+        let error = apply_overrides(&mut cvars, &entries).expect_err("the entry was accepted");
+        let message = format!("{error:#}");
+        assert!(message.contains("sg.preset=high=low"), "{message}");
+        assert!(message.contains("must be one of"), "{message}");
+    }
+
+    #[test]
+    fn bad_override_fails_and_names_the_entry() {
+        let cases = [
+            ("r.vsync", "must be name=value"),
+            ("", "must be name=value"),
+            ("r.vsync=", "r.vsync"),
+            ("r.vsync=maybe", "r.vsync=maybe"),
+            ("camera.fov=500", "camera.fov=500"),
+            ("camera.nope=1", "camera.nope=1"),
+        ];
+        for (entry, detail) in cases {
+            let mut cvars = registry().expect("building the registry failed");
+            let defaults = *cvars.settings();
+            let error = apply_overrides(&mut cvars, &[entry.to_owned()])
+                .expect_err("the entry was accepted");
+            let message = format!("{error:#}");
+            assert!(message.contains(detail), "{entry:?}: {message}");
+            assert!(message.contains("--set"), "{entry:?}: {message}");
+            assert_eq!(*cvars.settings(), defaults, "{entry:?}");
+        }
     }
 
     #[test]

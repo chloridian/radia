@@ -1,4 +1,4 @@
-A console variable (cvar) is a named, typed engine setting with help text and a valid range. The `cvars` crate owns the registry, the cfg parser and the layers. Crates declare their cvars; `apps/viewer/src/settings.rs` builds one `Registry` at startup from those declarations and the cfg files in `apps/viewer/config/`, which are embedded in the binary.
+A console variable (cvar) is a named, typed engine setting with help text and a valid range. The `cvars` crate owns the registry, the cfg parser and the layers. Crates declare their cvars; `apps/viewer/src/settings/` builds one `Registry` at startup from those declarations and the cfg files in `apps/viewer/config/`, which are embedded in the binary.
 
 ## Names
 
@@ -35,13 +35,33 @@ Each cvar resolves to the highest layer that sets it.
 
 | Layer | Set by |
 | --- | --- |
-| Session | MCP `set_cvars` and benchmarks; `reset_cvars` clears it |
-| User | The settings panel; `reset_cvars` with `user: true` clears it |
+| Session | `--set`, MCP `set_cvars` and benchmarks; `reset_cvars` clears it |
+| User | The settings panel, saved in `settings.cfg`; `reset_cvars` with `user: true` clears it |
 | Map | The open map, for scene cvars only |
 | Scalability | The current level of the cvar's group |
 | Default | `defaults.cfg` |
 
 A group's level comes from its own Session or User value, else from the `sg.preset` file, else from its default. Writing a User value clears that cvar's Session value. Opening a map replaces the Map layer and clears the User and Session values of scene cvars. `get_cvars` reports which layer each value comes from.
+
+## User file
+
+The viewer saves the User layer to `settings.cfg` in the platform config folder, separate from the cache:
+
+| Platform | Folder |
+| --- | --- |
+| Windows | `%APPDATA%\Radia` |
+| Linux | `$XDG_CONFIG_HOME/radia`, else `~/.config/radia` |
+| macOS | `~/Library/Application Support/Radia` |
+
+Only absolute environment paths count. With no usable folder the viewer logs once and runs without saving.
+
+The file uses the cfg format of the embedded files: one `name value` line per cvar, with `#` comments, in declaration order. Scene cvars are never written. It is untrusted input, loaded once at startup before the first map view. A file over 64 KiB is rejected whole. After 1,024 entries loading stops. A malformed line, a section header, an unknown name, a scene cvar or an invalid value is logged with its line number and skipped, and the rest still apply.
+
+Whenever a saved User value changes, the viewer serializes the layer and hands the text to a saver thread. The hand-off holds one pending text, and the newest replaces it. The saver writes `settings.cfg.tmp` and renames it over `settings.cfg`. `Viewer::close` flushes the pending text within the close limit.
+
+`--set name=value` is repeatable and writes the Session layer after the user file and the initial view. A bad entry fails startup with the entry named. Values parse like cfg values: `--set "env.sun.color=1 0.9 0.8"`. The viewer applies the entries again after every map switch, so they hold for the whole run.
+
+`--headless` neither loads nor saves `settings.cfg`, so live checks stay reproducible and `reset_cvars` with `user: true` can't wipe the owner's settings. `--set` works headless.
 
 ## Adding a cvar
 

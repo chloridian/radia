@@ -43,3 +43,18 @@ fn cfg_parse_reads_valid_files_and_reports_bad_lines() {
     }
     assert_eq!(parse(&many_sections).map(|lines| lines.len()), Ok(MAX_LINES));
 }
+
+#[test]
+fn cfg_lines_keep_going_after_a_bad_line() {
+    let text = "a.b 1\n[a\nc.d 2\nbad\n";
+    let lines: Vec<_> = lines(text).collect();
+    assert_eq!(
+        lines,
+        [
+            Ok(CfgLine::Entry { name: "a.b", value: "1", line: 1 }),
+            Err(CfgError { line: 2, reason: CfgReason::MalformedSection }),
+            Ok(CfgLine::Entry { name: "c.d", value: "2", line: 3 }),
+            Err(CfgError { line: 4, reason: CfgReason::MissingValue }),
+        ]
+    );
+}

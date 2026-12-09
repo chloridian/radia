@@ -1,4 +1,7 @@
-use std::ops::RangeInclusive;
+use std::{
+    fmt::{self, Display, Formatter},
+    ops::RangeInclusive,
+};
 
 use glam::{Vec2, Vec3, Vec4};
 use thiserror::Error;
@@ -12,6 +15,20 @@ pub enum Value {
     Vec2([f64; 2]),
     Vec3([f64; 3]),
     Vec4([f64; 4]),
+}
+
+impl Display for Value {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bool(value) => write!(f, "{value}"),
+            Self::Int(value) => write!(f, "{value}"),
+            Self::Float(value) => write_float(f, *value),
+            Self::Text(name) => f.write_str(name),
+            Self::Vec2(components) => write_components(f, components),
+            Self::Vec3(components) => write_components(f, components),
+            Self::Vec4(components) => write_components(f, components),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -270,6 +287,21 @@ pub(crate) fn parse_value(kind: &Kind, text: &str) -> Result<Value, ValueError> 
         Kind::Vec3 | Kind::Color => numbers(text, "three numbers").map(Value::Vec3),
         Kind::Vec4 => numbers(text, "four numbers").map(Value::Vec4),
     }
+}
+
+fn write_components(f: &mut Formatter<'_>, components: &[f64]) -> fmt::Result {
+    for (index, component) in components.iter().enumerate() {
+        if index > 0 {
+            f.write_str(" ")?;
+        }
+        write_float(f, *component)?;
+    }
+    Ok(())
+}
+
+fn write_float(f: &mut Formatter<'_>, value: f64) -> fmt::Result {
+    let narrow = value as f32;
+    if f64::from(narrow) == value { write!(f, "{narrow}") } else { write!(f, "{value}") }
 }
 
 fn numbers<const N: usize>(text: &str, expected: &'static str) -> Result<[f64; N], ValueError> {

@@ -720,3 +720,201 @@ fn config_rejects_bad_files() {
         assert_eq!(files.build().err(), Some(RegistryError::Config(expected)), "{name}");
     }
 }
+
+#[test]
+fn set_text_parses_values_for_the_layer() {
+    let mut registry = registry();
+    let batch = [("a.count", "3"), ("a.tint", " 1  0.5 0 "), ("a.mode", "slow")];
+    assert_eq!(registry.set_text(Layer::Session, batch), Ok(()));
+    assert_eq!(registry.settings().count, 3);
+    assert_eq!(registry.settings().tint, Vec3::new(1.0, 0.5, 0.0));
+    assert_eq!(registry.settings().mode, Mode::Slow);
+    assert_eq!(source(&registry, "a.count"), Some(Source::Session));
+
+    assert_eq!(registry.set_text(Layer::User, [("a.scale", String::from("0.5"))]), Ok(()));
+    assert_eq!(source(&registry, "a.scale"), Some(Source::User));
+}
+
+#[test]
+fn invalid_text_batch_applies_nothing() {
+    let cases = [
+        ("a.nope", "1", SetError::UnknownName("a.nope".to_owned())),
+        (
+            "a.enabled",
+            "maybe",
+            SetError::Invalid { name: "a.enabled", error: ValueError::WrongType("true or false") },
+        ),
+        (
+            "a.count",
+            "9",
+            SetError::Invalid {
+                name: "a.count",
+                error: ValueError::OutOfRange { min: 1.0, max: 8.0 },
+            },
+        ),
+        (
+            "a.mode",
+            "warp",
+            SetError::Invalid {
+                name: "a.mode",
+                error: ValueError::UnknownName(vec!["fast", "slow"]),
+            },
+        ),
+        (
+            "a.tint",
+            "1 0.5",
+            SetError::Invalid { name: "a.tint", error: ValueError::WrongType("three numbers") },
+        ),
+    ];
+    for (name, text, expected) in cases {
+        let mut registry = registry();
+        let entries = registry.entries();
+        let revision = registry.user_revision();
+        let batch = [("a.scale", "0.5"), (name, text)];
+        assert_eq!(registry.set_text(Layer::User, batch), Err(expected), "{name}");
+        assert_eq!(registry.entries(), entries, "{name}");
+        assert_eq!(registry.user_revision(), revision, "{name}");
+    }
+}
+
+#[test]
+fn load_user_applies_good_lines_and_reports_each_bad_one() {
+    let text = "a.count 3
+a.scale
+[a b]
+a.nope 1
+env.level 2
+a.count 99
+a.enabled maybe
+a.mode slow
+";
+    let mut registry = registry();
+    let issues = registry.load_user(text);
+    let lines: Vec<usize> = issues.iter().map(|issue| issue.line).collect();
+    assert_eq!(lines, [2, 3, 4, 5, 6, 7]);
+    let reason = |index: usize| issues.get(index).map(|issue| issue.reason.as_str());
+    assert!(reason(2).is_some_and(|reason| reason.contains("a.nope")), "{issues:?}");
+    assert!(reason(3).is_some_and(|reason| reason.contains("env.level")), "{issues:?}");
+    assert!(reason(4).is_some_and(|reason| reason.contains("a.count")), "{issues:?}");
+    assert!(reason(5).is_some_and(|reason| reason.contains("a.enabled")), "{issues:?}");
+    let expected = Settings { count: 3, mode: Mode::Slow, ..declared() };
+    assert_eq!(*registry.settings(), expected);
+    assert_eq!(source(&registry, "a.count"), Some(Source::User));
+    assert_eq!(source(&registry, "env.level"), Some(Source::Default));
+}
+
+#[test]
+fn load_user_stops_at_the_entry_cap() {
+    let text = format!("{}a.scale 1.5\nbad\n", "a.count 2\n".repeat(MAX_LINES));
+    let mut registry = registry();
+    let issues = registry.load_user(&text);
+    let lines: Vec<usize> = issues.iter().map(|issue| issue.line).collect();
+    assert_eq!(lines, [MAX_LINES + 1]);
+    assert_eq!(registry.settings().count, 2);
+    assert_eq!(registry.settings().scale, declared().scale);
+}
+
+#[test]
+fn load_user_rejects_an_oversized_file() {
+    let text = format!("a.count 2\n# {}", "x".repeat(MAX_BYTES));
+    let mut registry = registry();
+    let issues = registry.load_user(&text);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues.first().map(|issue| issue.line), Some(1));
+    assert_eq!(*registry.settings(), declared());
+    assert_eq!(registry.user_revision(), 0);
+}
+
+#[test]
+fn user_cfg_reloads_into_the_same_user_values() {
+    let mut registry = registry();
+    let values = [
+        ("a.enabled", Value::Bool(false)),
+        ("a.count", Value::Int(5)),
+        ("a.scale", Value::Float(0.1)),
+        ("a.mode", Value::Text("slow".to_owned())),
+        ("a.tint", Value::Vec3([0.1, 0.2, 0.3])),
+        ("a.offset", Value::Vec2([0.25, 0.75])),
+        ("a.rect", Value::Vec4([0.0, 0.1, 0.2, 1.0])),
+        ("a.color", Value::Vec3([1.0, 0.0, 0.5])),
+        ("env.level", Value::Float(4.0)),
+    ];
+    assert_eq!(registry.set(Layer::User, values), Ok(()));
+    let text = registry.user_cfg();
+    assert_eq!(
+        text,
+        "a.enabled false
+a.count 5
+a.scale 0.1
+a.mode slow
+a.tint 0.1 0.2 0.3
+a.offset 0.25 0.75
+a.rect 0 0.1 0.2 1
+a.color 1 0 0.5
+"
+    );
+
+    let mut reloaded = self::registry();
+    assert_eq!(reloaded.load_user(&text), Vec::new());
+    assert_eq!(reloaded.user_cfg(), text);
+    let expected = Settings { level: declared().level, ..*registry.settings() };
+    assert_eq!(*reloaded.settings(), expected);
+}
+
+#[test]
+fn user_cfg_writes_single_precision_values_in_their_short_form() {
+    let mut registry = registry();
+    let edited = Settings {
+        scale: 0.1,
+        tint: Vec3::new(0.1, 0.2, 0.3),
+        offset: Vec2::new(0.7, 0.25),
+        ..*registry.settings()
+    };
+    assert_eq!(registry.set_changed(Layer::User, &edited), Ok(()));
+    let text = registry.user_cfg();
+    assert_eq!(
+        text,
+        "a.scale 0.1
+a.tint 0.1 0.2 0.3
+a.offset 0.7 0.25
+"
+    );
+
+    let mut reloaded = self::registry();
+    assert_eq!(reloaded.load_user(&text), Vec::new());
+    assert_eq!(*reloaded.settings(), edited);
+}
+
+#[test]
+fn user_cfg_is_empty_without_user_values() {
+    let mut registry = registry();
+    assert_eq!(registry.set(Layer::Session, [("a.count", Value::Int(3))]), Ok(()));
+    assert_eq!(registry.user_cfg(), "");
+}
+
+#[test]
+fn user_revision_changes_only_with_saved_user_values() {
+    let mut registry = registry();
+    assert_eq!(registry.user_revision(), 0);
+
+    assert_eq!(registry.set(Layer::User, [("a.count", Value::Int(2))]), Ok(()));
+    assert_eq!(registry.user_revision(), 1);
+    assert_eq!(registry.set(Layer::User, [("a.count", Value::Int(2))]), Ok(()));
+    assert_eq!(registry.user_revision(), 1);
+
+    assert_eq!(registry.set(Layer::Session, [("a.count", Value::Int(3))]), Ok(()));
+    assert_eq!(registry.set(Layer::User, [("env.level", Value::Float(4.0))]), Ok(()));
+    assert_eq!(registry.open_map([("env.level", Value::Float(5.0))]), Ok(()));
+    assert!(registry.set(Layer::User, [("a.count", Value::Int(99))]).is_err());
+    assert_eq!(registry.user_revision(), 1);
+
+    assert_eq!(registry.set(Layer::User, [("a.count", Value::Int(4))]), Ok(()));
+    assert_eq!(registry.user_revision(), 2);
+
+    assert_eq!(registry.clear(Layer::Session), Ok(()));
+    assert_eq!(registry.user_revision(), 2);
+    assert_eq!(registry.clear(Layer::User), Ok(()));
+    assert_eq!(registry.user_revision(), 3);
+    assert_eq!(registry.clear(Layer::User), Ok(()));
+    assert_eq!(registry.user_revision(), 3);
+}
