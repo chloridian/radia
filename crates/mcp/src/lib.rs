@@ -11,7 +11,7 @@ pub use request::{
     EnvironmentState, FrameState, LogEntry, LogLevel, LogQuery, Logs, MAX_READ_PIXELS, MapEntry,
     MapList, MapLoadStatus, MapState, MapTarget, MemoryResource, ObjectState, Objects, PAGE_LIMIT,
     Page, PassMs, PassResource, PixelRead, PixelSample, PixelValue, Profile, ProfileQuery, Read,
-    ReadPixelsArgs, Reply, Request, Resources, SavedViewState, State, StatsMs, TextureResource,
-    ToolError, VramState,
+    ReadPixelsArgs, RenderSizeChange, Reply, Request, Resources, SavedViewState, State, StatsMs,
+    TextureResource, ToolError, VramState,
 };
 pub use server::{McpServer, StartError, Wake};

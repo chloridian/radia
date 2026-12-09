@@ -12,15 +12,15 @@ use assets::MapFile;
 use cvars::{Layer, Registry, Value};
 use glam::{Vec2, Vec3};
 use mcp::{
-    CameraChange, CameraState, Change, EnvironmentState, MapState, Pending, Read, Reply, Request,
-    SavedViewState, State, ToolError,
+    CameraChange, CameraState, Change, EnvironmentState, MapState, Pending, Read, RenderSizeChange,
+    Reply, Request, SavedViewState, State, ToolError,
 };
 use profiler::Profiler;
 use render::{
     AdapterSummary, Begin, Camera, Capabilities, CloseOutcome, DeviceGeneration, EnvironmentMap,
     Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output, ProfilerWindowUpdate,
-    Ready, RenderStart, RenderThread, ResourcesSnapshot, SendFailure, SurfaceReply, SurfaceSize,
-    ThreadExit, ToRender, WakeMain,
+    RENDER_SIDE, Ready, RenderSize, RenderStart, RenderThread, ResourcesSnapshot, SendFailure,
+    SurfaceReply, SurfaceSize, ThreadExit, ToRender, WakeMain,
 };
 #[cfg(debug_assertions)]
 use render::{ShaderCheck, ShaderCheckError};
@@ -92,6 +92,7 @@ pub struct Viewer {
     navigation: Navigation,
     last_step: Option<Instant>,
     cvars: Registry<Settings>,
+    render_size: RenderSize,
     profiler: Profiler,
     profiler_window: ProfilerWindow,
     profiler_error: Option<String>,
@@ -183,6 +184,7 @@ impl Viewer {
             navigation,
             last_step: None,
             cvars,
+            render_size: RenderSize::Window,
             profiler: Profiler::default(),
             profiler_window: ProfilerWindow::default(),
             profiler_error: None,
@@ -505,6 +507,7 @@ impl Viewer {
                 render: &self.render,
                 navigation: &mut self.navigation,
                 cvars: &mut self.cvars,
+                render_size: &mut self.render_size,
                 frames: &mut self.frames,
                 last_step: &mut self.last_step,
                 needs_device_frame: &mut self.needs_device_frame,
@@ -583,6 +586,7 @@ impl Viewer {
             vsync: self.cvars.settings().vsync,
             camera,
             settings: self.cvars.settings().render,
+            render_size: self.render_size,
             environment: self.cvars.settings().environment,
             scene,
             overlay,
@@ -789,7 +793,8 @@ impl Viewer {
     }
 
     fn apply_mcp_changes(&mut self, frame: FrameId) {
-        let (navigation, cvars, loader) = (&mut self.navigation, &mut self.cvars, &self.loader);
+        let (navigation, cvars, loader, render_size) =
+            (&mut self.navigation, &mut self.cvars, &self.loader, &mut self.render_size);
         self.mcp.apply_changes(frame.get(), |change| match change {
             Change::Camera(camera) => move_camera(navigation, cvars, &loader.views(), camera),
             Change::SetCVars(values) => cvars
@@ -802,6 +807,10 @@ impl Viewer {
                 .clear(Layer::Session)
                 .and_then(|()| if user { cvars.clear(Layer::User) } else { Ok(()) })
                 .map_err(|error| error.to_string()),
+            &Change::RenderSize(size) => {
+                *render_size = resolve_render_size_change(size)?;
+                Ok(())
+            }
         });
         self.frames.limit(self.cvars.settings().frame_limit);
     }
@@ -930,6 +939,7 @@ impl Viewer {
                 benchmark: &self.benchmark,
                 navigation: &self.navigation,
                 cvars: &self.cvars,
+                render_size: self.render_size,
                 profiler: &self.profiler,
                 capabilities: self.capabilities,
                 draw_error: self.draw_error.as_deref(),
@@ -966,6 +976,7 @@ impl Viewer {
         restore_benchmark_state(
             saved,
             &mut self.navigation,
+            &mut self.render_size,
             &mut self.cvars,
             &mut self.last_step,
             &mut self.frames,
@@ -1201,6 +1212,7 @@ struct McpHandler<'v> {
     render: &'v RenderThread<EguiOverlay>,
     navigation: &'v mut Navigation,
     cvars: &'v mut Registry<Settings>,
+    render_size: &'v mut RenderSize,
     frames: &'v mut FrameClock,
     last_step: &'v mut Option<Instant>,
     needs_device_frame: &'v mut bool,
@@ -1388,6 +1400,7 @@ impl McpHandler<'_> {
         let result = self.benchmark.start(
             &views,
             self.navigation,
+            self.render_size,
             self.cvars,
             self.profiler.recording(),
             self.window_visible,
@@ -1459,6 +1472,7 @@ impl McpHandler<'_> {
         restore_benchmark_state(
             saved,
             self.navigation,
+            self.render_size,
             self.cvars,
             self.last_step,
             self.frames,
@@ -1493,6 +1507,7 @@ impl McpHandler<'_> {
             benchmark: self.benchmark,
             navigation: self.navigation,
             cvars: self.cvars,
+            render_size: *self.render_size,
             profiler: self.profiler,
             capabilities: self.capabilities,
             draw_error: self.draw_error,
@@ -1510,6 +1525,7 @@ struct StateInputs<'a> {
     benchmark: &'a Benchmark,
     navigation: &'a Navigation,
     cvars: &'a Registry<Settings>,
+    render_size: RenderSize,
     profiler: &'a Profiler,
     capabilities: Option<Capabilities>,
     draw_error: Option<&'a str>,
@@ -1538,6 +1554,10 @@ fn build_state(inputs: StateInputs<'_>) -> State {
         },
         saved_views: inputs.saved_views,
         cvars: mcp_bridge::cvar_values(inputs.cvars),
+        render_size: match inputs.render_size {
+            RenderSize::Window => None,
+            RenderSize::Fixed(size) => Some([size.width.get(), size.height.get()]),
+        },
         capabilities: inputs.capabilities.map(|capabilities| mcp::Capabilities {
             wireframe: capabilities.wireframe,
             timestamps: capabilities.timestamps,
@@ -1553,6 +1573,7 @@ fn build_state(inputs: StateInputs<'_>) -> State {
 fn restore_benchmark_state(
     saved: SavedState,
     navigation: &mut Navigation,
+    render_size: &mut RenderSize,
     cvars: &mut Registry<Settings>,
     last_step: &mut Option<Instant>,
     frames: &mut FrameClock,
@@ -1560,6 +1581,7 @@ fn restore_benchmark_state(
     render: &RenderThread<EguiOverlay>,
 ) {
     *navigation = saved.navigation;
+    *render_size = saved.render_size;
     if let Err(error) = cvars.restore(Layer::Session, saved.session) {
         warn!(%error, "the settings from before the benchmark weren't restored");
     }
@@ -1572,6 +1594,24 @@ fn restore_benchmark_state(
     }
     #[cfg(not(debug_assertions))]
     let _ = render;
+}
+
+fn resolve_render_size_change(change: RenderSizeChange) -> Result<RenderSize, String> {
+    match change {
+        RenderSizeChange::Window => Ok(RenderSize::Window),
+        RenderSizeChange::Fixed { width, height } => {
+            let in_range = RENDER_SIDE.contains(&width) && RENDER_SIDE.contains(&height);
+            SurfaceSize::new(width, height).filter(|_| in_range).map(RenderSize::Fixed).ok_or_else(
+                || {
+                    format!(
+                        "each side must be from {} to {}",
+                        RENDER_SIDE.start(),
+                        RENDER_SIDE.end()
+                    )
+                },
+            )
+        }
+    }
 }
 
 fn move_camera(

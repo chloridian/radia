@@ -69,7 +69,7 @@ use crate::{
     },
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
-    settings::{Environment, RENDER_SIDE, RenderSettings, RenderSize, ViewMode},
+    settings::{Environment, RenderSettings, RenderSize, ViewMode},
     shader::{ShaderError, Sources},
     timing::FrameQueries,
 };
@@ -305,6 +305,7 @@ pub(crate) struct DrawTarget<'t> {
     pub(crate) camera: &'t Camera,
     pub(crate) settings: &'t RenderSettings,
     pub(crate) environment: &'t Environment,
+    pub(crate) render_size: RenderSize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -914,7 +915,7 @@ impl Renderer {
         let environment = target.environment;
         let window = SurfaceSize::new(target.texture.width(), target.texture.height())
             .ok_or(GraphError::Unsupported { texture: "window" })?;
-        let size = render_size(settings.render_size, window);
+        let size = target.render_size.resolve(settings.render_scale, window);
         let requested_view =
             capture.and_then(|request| request.view_mode).unwrap_or(settings.view_mode);
         let view_mode = match (requested_view, &pipelines.wireframe) {
@@ -2589,17 +2590,6 @@ fn report(slot: &mut Option<String>, message: String) {
     if slot.as_ref() != Some(&message) {
         error!(reason = %message, "rendering failed");
         *slot = Some(message);
-    }
-}
-
-fn render_size(setting: RenderSize, window: SurfaceSize) -> SurfaceSize {
-    match setting {
-        RenderSize::Window => window,
-        RenderSize::Fixed(size) => {
-            let (min, max) = (*RENDER_SIDE.start(), *RENDER_SIDE.end());
-            SurfaceSize::new(size.width.get().clamp(min, max), size.height.get().clamp(min, max))
-                .unwrap_or(window)
-        }
     }
 }
 

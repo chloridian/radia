@@ -1,14 +1,13 @@
 use std::{net::SocketAddr, ops::RangeInclusive};
 
 use egui::{
-    Button, Checkbox, CollapsingHeader, ComboBox, DragValue, Grid, Label, RichText, ScrollArea,
-    Slider,
+    Button, Checkbox, CollapsingHeader, ComboBox, Grid, Label, RichText, ScrollArea, Slider,
 };
 use glam::Vec3;
 use profiler::Profiler;
 use render::{
-    EV100, ILLUMINANCE, RENDER_SIDE, RenderSize, SKY_INTENSITY, SKY_ROTATION_DEGREES,
-    SUN_AZIMUTH_DEGREES, SUN_ELEVATION_DEGREES, SurfaceSize, ToneMapper, ViewMode,
+    EV100, ILLUMINANCE, SKY_INTENSITY, SKY_ROTATION_DEGREES, SUN_AZIMUTH_DEGREES,
+    SUN_ELEVATION_DEGREES, ToneMapper, ViewMode,
 };
 use world::World;
 
@@ -164,10 +163,6 @@ fn settings_editor(
         ui.label("Frame limit");
         frame_limit(ui, &mut edited.frame_limit);
         ui.end_row();
-
-        ui.label("Render size");
-        render_size(ui, &mut render.render_size);
-        ui.end_row();
     });
     ui.separator();
     ui.label("Sun");
@@ -275,27 +270,6 @@ fn frame_limit(ui: &mut egui::Ui, limit: &mut Option<u32>) {
         }
         if let Some(fps) = limit {
             ui.add(Slider::new(fps, u32_range(&MAX_FPS)).suffix(" fps").logarithmic(true));
-        }
-    });
-}
-
-fn render_size(ui: &mut egui::Ui, size: &mut RenderSize) {
-    ui.horizontal(|ui| {
-        let mut fixed = matches!(size, RenderSize::Fixed(_));
-        if ui.checkbox(&mut fixed, "Fixed").changed() {
-            *size = if fixed {
-                SurfaceSize::new(1920, 1080).map_or(RenderSize::Window, RenderSize::Fixed)
-            } else {
-                RenderSize::Window
-            };
-        }
-        if let RenderSize::Fixed(fixed) = size {
-            let (mut width, mut height) = (fixed.width.get(), fixed.height.get());
-            ui.add(DragValue::new(&mut width).range(RENDER_SIDE));
-            ui.add(DragValue::new(&mut height).range(RENDER_SIDE));
-            if let Some(resized) = SurfaceSize::new(width, height) {
-                *fixed = resized;
-            }
         }
     });
 }

@@ -80,6 +80,13 @@ pub enum Change {
     Camera(CameraChange),
     SetCVars(BTreeMap<String, CVarValue>),
     ResetCVars { user: bool },
+    RenderSize(RenderSizeChange),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderSizeChange {
+    Window,
+    Fixed { width: u32, height: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -248,6 +255,7 @@ pub struct State {
     pub camera: CameraState,
     pub saved_views: Vec<SavedViewState>,
     pub cvars: BTreeMap<&'static str, CVarValue>,
+    pub render_size: Option<[u32; 2]>,
     pub capabilities: Option<Capabilities>,
     pub draw_error: Option<String>,
     pub profiler_recording: bool,
@@ -660,7 +668,7 @@ mod tests {
             present_mode: "Immediate".to_owned(),
             resolution: [1920, 1080],
             cvars: BTreeMap::from([
-                ("r.render_size", CVarValue::Text("1920x1080".to_owned())),
+                ("r.viewmode", CVarValue::Text("lit".to_owned())),
                 ("r.vsync", CVarValue::Bool(false)),
                 ("t.max_fps", CVarValue::Int(0)),
             ]),
@@ -670,7 +678,7 @@ mod tests {
         let json = serde_json::to_string(&finished).expect("serialize finished failed");
         assert!(json.contains(r#""status":"finished""#), "{json}");
         assert!(json.contains(r#""frames":1800"#), "{json}");
-        assert!(json.contains(r#""r.render_size":"1920x1080""#), "{json}");
+        assert!(json.contains(r#""r.viewmode":"lit""#), "{json}");
     }
 
     #[test]

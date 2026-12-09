@@ -1181,7 +1181,8 @@ fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Tool
     };
     if writer.exceeded || writer.buf.len() > MAX_PNG_BYTES {
         return Err(ToolError::TooLarge(
-            "encoded PNG exceeded the 16 MiB limit; try a smaller render_size".to_owned(),
+            "encoded PNG exceeded the 16 MiB limit; try a smaller size with set_render_size"
+                .to_owned(),
         ));
     }
     encode_result

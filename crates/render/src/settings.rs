@@ -1,11 +1,12 @@
 use std::ops::RangeInclusive;
 
-use cvars::{CVar, Choice, Field, Kind, Range, Value, ValueError};
+use cvars::{CVar, Choice};
 use glam::Vec3;
 
 use crate::frame::SurfaceSize;
 
 pub const RENDER_SIDE: RangeInclusive<u32> = 256..=4096;
+pub const RENDER_SCALE: RangeInclusive<f64> = 0.5..=2.0;
 pub const EV100: RangeInclusive<f64> = -10.0..=24.0;
 pub const SUN_ELEVATION_DEGREES: RangeInclusive<f64> = -90.0..=90.0;
 pub const SUN_AZIMUTH_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
@@ -61,9 +62,12 @@ pub const RENDER_CVARS: &[CVar<RenderSettings>] = &[
         |s| &mut s.shadow_resolution,
     ),
     CVar::new("r.ao.enabled", "Ground-truth ambient occlusion.", |s| &mut s.ambient_occlusion),
-    CVar::new("r.render_size", "Render resolution: window, or a fixed WIDTHxHEIGHT.", |s| {
-        &mut s.render_size
-    }),
+    CVar::float(
+        "r.render_scale",
+        "Render resolution as a multiple of the output size.",
+        RENDER_SCALE,
+        |s| &mut s.render_scale,
+    ),
 ];
 
 pub const ENVIRONMENT_CVARS: &[CVar<Environment>] = &[
@@ -186,33 +190,16 @@ pub enum RenderSize {
     Fixed(SurfaceSize),
 }
 
-impl Field for RenderSize {
-    fn kind(&self) -> Kind {
-        Kind::Text("window or WIDTHxHEIGHT")
-    }
-
-    fn value(&self) -> Value {
-        Value::Text(match self {
-            Self::Window => "window".to_owned(),
-            Self::Fixed(size) => format!("{}x{}", size.width, size.height),
-        })
-    }
-
-    fn set(&mut self, value: &Value, range: &Range) -> Result<(), ValueError> {
-        if *range != Range::Any {
-            return Err(ValueError::RangeMismatch);
-        }
-        let Value::Text(text) = value else {
-            return Err(ValueError::WrongType("window or WIDTHxHEIGHT"));
+impl RenderSize {
+    pub fn resolve(self, scale: f32, window: SurfaceSize) -> SurfaceSize {
+        let base = match self {
+            Self::Window => window,
+            Self::Fixed(size) => size,
         };
-        *self = parse_render_size(text).ok_or_else(|| {
-            ValueError::Invalid(format!(
-                "must be window or WIDTHxHEIGHT, each side from {} to {}",
-                RENDER_SIDE.start(),
-                RENDER_SIDE.end()
-            ))
-        })?;
-        Ok(())
+        let side = |side: u32| {
+            (((side as f32) * scale).round() as u32).clamp(*RENDER_SIDE.start(), *RENDER_SIDE.end())
+        };
+        SurfaceSize::new(side(base.width.get()), side(base.height.get())).unwrap_or(window)
     }
 }
 
@@ -286,7 +273,7 @@ pub struct RenderSettings {
     pub contact_shadows: ContactShadows,
     pub shadow_resolution: u32,
     pub ambient_occlusion: bool,
-    pub render_size: RenderSize,
+    pub render_scale: f32,
 }
 
 impl RenderSettings {
@@ -305,21 +292,9 @@ impl Default for RenderSettings {
             contact_shadows: ContactShadows::default(),
             shadow_resolution: 2048,
             ambient_occlusion: true,
-            render_size: RenderSize::Window,
+            render_scale: 1.0,
         }
     }
-}
-
-fn parse_render_size(text: &str) -> Option<RenderSize> {
-    if text == "window" {
-        return Some(RenderSize::Window);
-    }
-    let (width, height) = text.split_once('x')?;
-    let (width, height) = (width.parse::<u32>().ok()?, height.parse::<u32>().ok()?);
-    if !RENDER_SIDE.contains(&width) || !RENDER_SIDE.contains(&height) {
-        return None;
-    }
-    SurfaceSize::new(width, height).map(RenderSize::Fixed)
 }
 
 #[cfg(test)]
@@ -335,28 +310,18 @@ mod tests {
     }
 
     #[test]
-    fn render_size_parses_window_and_fixed_sizes() {
+    fn render_size_resolves_scale_and_clamps() {
+        let size = |width, height| SurfaceSize::new(width, height).unwrap();
         let cases = [
-            ("window", Some(RenderSize::Window)),
-            ("1920x1080", SurfaceSize::new(1920, 1080).map(RenderSize::Fixed)),
-            ("256x4096", SurfaceSize::new(256, 4096).map(RenderSize::Fixed)),
-            ("255x1080", None),
-            ("1920x0", None),
-            ("1920", None),
-            ("x", None),
-            ("big", None),
+            (RenderSize::Window, 1.0, size(1920, 1080), size(1920, 1080)),
+            (RenderSize::Window, 0.5, size(1920, 1080), size(960, 540)),
+            (RenderSize::Window, 2.0, size(1920, 1080), size(3840, 2160)),
+            (RenderSize::Window, 2.0, size(2560, 1440), size(4096, 2880)),
+            (RenderSize::Fixed(size(1920, 1080)), 0.5, size(800, 600), size(960, 540)),
+            (RenderSize::Window, 0.5, size(300, 300), size(256, 256)),
         ];
-        for (text, expected) in cases {
-            let mut size = RenderSize::Window;
-            let result = size.set(&Value::Text(text.to_owned()), &Range::Any);
-            match expected {
-                Some(expected) => {
-                    assert_eq!(result, Ok(()), "{text}");
-                    assert_eq!(size, expected, "{text}");
-                    assert_eq!(size.value(), Value::Text(text.to_owned()), "{text}");
-                }
-                None => assert!(result.is_err(), "{text} was accepted"),
-            }
+        for (render_size, scale, window, expected) in cases {
+            assert_eq!(render_size.resolve(scale, window), expected, "{render_size:?} {scale}");
         }
     }
 
