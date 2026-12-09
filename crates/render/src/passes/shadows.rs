@@ -10,7 +10,7 @@ use crate::{
         culling::{INDIRECT_ARGS_SIZE, MAX_OBJECTS, extract_frustum_planes},
         taa::{HistoryClamp, TemporalBlend},
     },
-    settings::ContactShadows,
+    settings::ContactShadowSettings,
 };
 
 pub(crate) const SHADOW_CASCADES: usize = 4;
@@ -104,7 +104,7 @@ impl ContactShadowParams {
     pub(crate) fn for_dispatch(
         list: &BendDispatchList,
         dispatch: &BendDispatch,
-        settings: &ContactShadows,
+        settings: &ContactShadowSettings,
         width: u32,
         height: u32,
     ) -> Self {
@@ -1067,7 +1067,7 @@ mod tests {
     fn contact_params_carry_settings() {
         let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
         let list = build_bend_dispatches(camera.view_projection(16.0 / 9.0), Vec3::Y, 160, 90);
-        let settings = ContactShadows {
+        let settings = ContactShadowSettings {
             enabled: true,
             step_count: 100,
             thickness: 0.004,

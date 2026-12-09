@@ -22,51 +22,51 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
         }),
         CVar::float("r.exposure.ev100", "Exposure as EV100.", EV100, |s| &mut s.ev100),
         CVar::enumeration(
-            "r.viewmode",
+            "r.view_mode",
             "What the frame shows: the lit image or one debug view.",
             |s| &mut s.view_mode,
         ),
-        CVar::bool("r.shadow.enabled", "Sun shadows.", |s| &mut s.shadows),
+        CVar::bool("r.shadow.enabled", "Sun shadows.", |s| &mut s.shadow.enabled),
         CVar::bool("r.shadow.contact.enabled", "Screen-space contact shadows.", |s| {
-            &mut s.contact_shadows.enabled
+            &mut s.shadow.contact.enabled
         }),
         CVar::int(
             "r.shadow.contact.step_count",
             "Pixels each contact shadow ray marches toward the sun.",
             16..=188,
-            |s| &mut s.contact_shadows.step_count,
+            |s| &mut s.shadow.contact.step_count,
         ),
         CVar::float(
             "r.shadow.contact.thickness",
             "Depth thickness assumed behind each surface.",
             0.0001..=0.1,
-            |s| &mut s.contact_shadows.thickness,
+            |s| &mut s.shadow.contact.thickness,
         ),
         CVar::float(
             "r.shadow.contact.contrast",
             "Edge contrast of contact shadows.",
             1.0..=16.0,
-            |s| &mut s.contact_shadows.contrast,
+            |s| &mut s.shadow.contact.contrast,
         ),
         CVar::float(
             "r.shadow.contact.bilinear_threshold",
             "Depth difference above which contact shadows sample without bilinear filtering.",
             0.0..=1.0,
-            |s| &mut s.contact_shadows.bilinear_threshold,
+            |s| &mut s.shadow.contact.bilinear_threshold,
         ),
         CVar::float(
             "r.shadow.contact.opacity",
             "Contact shadow opacity: 0 is none, 1 is full.",
             0.0..=1.0,
-            |s| &mut s.contact_shadows.opacity,
+            |s| &mut s.shadow.contact.opacity,
         ),
         CVar::int(
             "r.shadow.csm.resolution",
             "Cascade shadow map resolution in texels.",
             512..=8192,
-            |s| &mut s.shadow_resolution,
+            |s| &mut s.shadow.csm.resolution,
         ),
-        CVar::bool("r.ao.enabled", "Ground-truth ambient occlusion.", |s| &mut s.ambient_occlusion),
+        CVar::bool("r.ao.enabled", "Ground-truth ambient occlusion.", |s| &mut s.ao.enabled),
         CVar::float(
             "r.render_scale",
             "Render resolution as a multiple of the output size.",
@@ -234,7 +234,7 @@ pub struct Environment {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ContactShadows {
+pub struct ContactShadowSettings {
     pub enabled: bool,
     pub step_count: u32,
     pub thickness: f32,
@@ -244,14 +244,29 @@ pub struct ContactShadows {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CascadeSettings {
+    pub resolution: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShadowSettings {
+    pub enabled: bool,
+    pub csm: CascadeSettings,
+    pub contact: ContactShadowSettings,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AoSettings {
+    pub enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RenderSettings {
     pub tone_mapper: ToneMapper,
     pub ev100: f32,
     pub view_mode: ViewMode,
-    pub shadows: bool,
-    pub contact_shadows: ContactShadows,
-    pub shadow_resolution: u32,
-    pub ambient_occlusion: bool,
+    pub shadow: ShadowSettings,
+    pub ao: AoSettings,
     pub render_scale: f32,
 }
 

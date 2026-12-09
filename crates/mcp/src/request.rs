@@ -166,7 +166,7 @@ pub struct CaptureArgs {
     )]
     pub target: Option<CaptureTarget>,
     #[schemars(
-        description = "Optional view mode for this capture only, using r.viewmode's names (for example \"ao\")."
+        description = "Optional view mode for this capture only, using r.view_mode's names (for example \"ao\")."
     )]
     pub view_mode: Option<String>,
     #[schemars(
@@ -669,7 +669,7 @@ mod tests {
             present_mode: "Immediate".to_owned(),
             resolution: [1920, 1080],
             cvars: BTreeMap::from([
-                ("r.viewmode", CVarValue::Text("lit".to_owned())),
+                ("r.view_mode", CVarValue::Text("lit".to_owned())),
                 ("r.vsync", CVarValue::Bool(false)),
                 ("t.max_fps", CVarValue::Int(0)),
             ]),
@@ -679,7 +679,7 @@ mod tests {
         let json = serde_json::to_string(&finished).expect("serialize finished failed");
         assert!(json.contains(r#""status":"finished""#), "{json}");
         assert!(json.contains(r#""frames":1800"#), "{json}");
-        assert!(json.contains(r#""r.viewmode":"lit""#), "{json}");
+        assert!(json.contains(r#""r.view_mode":"lit""#), "{json}");
     }
 
     #[test]

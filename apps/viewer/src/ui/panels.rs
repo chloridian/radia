@@ -145,16 +145,19 @@ fn settings_editor(
         ui.end_row();
 
         ui.label("Shadows");
-        ui.checkbox(&mut render.shadows, "");
+        ui.checkbox(&mut render.shadow.enabled, "");
         ui.end_row();
 
         ui.label("Contact shadows");
-        ui.add_enabled(render.shadows, Checkbox::new(&mut render.contact_shadows.enabled, ""))
-            .on_disabled_hover_text("Enable shadows to use contact shadows");
+        ui.add_enabled(
+            render.shadow.enabled,
+            Checkbox::new(&mut render.shadow.contact.enabled, ""),
+        )
+        .on_disabled_hover_text("Enable shadows to use contact shadows");
         ui.end_row();
 
         ui.label("Ambient occlusion");
-        ui.checkbox(&mut render.ambient_occlusion, "");
+        ui.checkbox(&mut render.ao.enabled, "");
         ui.end_row();
 
         ui.label("Vsync");

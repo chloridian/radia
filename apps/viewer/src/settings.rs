@@ -116,29 +116,25 @@ mod tests {
             (Level::High, 3072, 96, true, true),
             (Level::Ultra, 4096, 160, true, true),
         ];
-        for (level, resolution, steps, contact_shadows, ambient_occlusion) in cases {
+        for (level, resolution, steps, contact, ao) in cases {
             let mut registry = registry().expect("building the registry failed");
             let preset = [("sg.preset", Value::Text(level.name().to_owned()))];
             assert_eq!(registry.set(Layer::Session, preset), Ok(()));
             let render = registry.settings().render;
             let actual = (
-                render.shadow_resolution,
-                render.contact_shadows.step_count,
-                render.contact_shadows.enabled,
-                render.ambient_occlusion,
+                render.shadow.csm.resolution,
+                render.shadow.contact.step_count,
+                render.shadow.contact.enabled,
+                render.ao.enabled,
             );
-            assert_eq!(
-                actual,
-                (resolution, steps, contact_shadows, ambient_occlusion),
-                "{level:?}"
-            );
+            assert_eq!(actual, (resolution, steps, contact, ao), "{level:?}");
             assert_eq!(registry.settings().scalability.shadow, level, "{level:?}");
         }
         let registry = registry().expect("building the registry failed");
         let defaults = registry.defaults().render;
-        assert_eq!(defaults.shadow_resolution, 2048);
-        assert_eq!(defaults.contact_shadows.step_count, 60);
-        assert!(defaults.contact_shadows.enabled);
-        assert!(defaults.ambient_occlusion);
+        assert_eq!(defaults.shadow.csm.resolution, 2048);
+        assert_eq!(defaults.shadow.contact.step_count, 60);
+        assert!(defaults.shadow.contact.enabled);
+        assert!(defaults.ao.enabled);
     }
 }

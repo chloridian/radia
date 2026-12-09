@@ -58,9 +58,10 @@ pub use scene::{
     SceneUpdate, Texture, TextureFormat, TextureId, TextureLevel, VertexAttributes,
 };
 pub use settings::{
-    ContactShadows, EV100, Environment, ILLUMINANCE, RENDER_SCALE, RENDER_SIDE, RenderSettings,
-    RenderSize, SKY_INTENSITY, SKY_ROTATION_DEGREES, SUN_AZIMUTH_DEGREES, SUN_ELEVATION_DEGREES,
-    Sun, ToneMapper, ViewMode, environment_cvars, render_cvars,
+    AoSettings, CascadeSettings, ContactShadowSettings, EV100, Environment, ILLUMINANCE,
+    RENDER_SCALE, RENDER_SIDE, RenderSettings, RenderSize, SKY_INTENSITY, SKY_ROTATION_DEGREES,
+    SUN_AZIMUTH_DEGREES, SUN_ELEVATION_DEGREES, ShadowSettings, Sun, ToneMapper, ViewMode,
+    environment_cvars, render_cvars,
 };
 pub use shader::{ShaderError, ShaderMessage};
 pub use thread::{CloseOutcome, RenderStart, RenderThread, SendFailure, ThreadExit, WakeMain};

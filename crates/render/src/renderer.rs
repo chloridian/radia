@@ -101,7 +101,7 @@ struct FrameUniforms {
     camera_position: [f32; 3],
     exposure: f32,
     to_light: [f32; 3],
-    debug_view: u32,
+    view_mode: u32,
     light: [f32; 3],
     tone_mapper: u32,
 }
@@ -925,10 +925,11 @@ impl Renderer {
         let aspect = size.width.get() as f32 / size.height.get() as f32;
         let (width, height) = (size.width.get(), size.height.get());
         let prepass = view_mode != ViewMode::Wireframe;
-        let shadows_active = prepass && settings.shadows && environment.sun.illuminance > 0.0;
-        let contact_active = shadows_active && settings.contact_shadows.enabled;
+        let shadows_active =
+            prepass && settings.shadow.enabled && environment.sun.illuminance > 0.0;
+        let contact_active = shadows_active && settings.shadow.contact.enabled;
         let gtao_active = prepass
-            && settings.ambient_occlusion
+            && settings.ao.enabled
             && matches!(view_mode, ViewMode::Lit | ViewMode::AmbientOcclusion);
         let view_projection = target.camera.view_projection(aspect);
         let inv_view_projection = view_projection.inverse();
@@ -1011,7 +1012,7 @@ impl Renderer {
             let shadow_map_rebuilt = self.cached_shadow_map.ensure(
                 gpu,
                 &mut self.memory,
-                settings.shadow_resolution,
+                settings.shadow.csm.resolution,
                 self.submissions.last_submitted(),
             )?;
             if shadow_map_rebuilt {
@@ -1072,7 +1073,7 @@ impl Renderer {
             resolution: self
                 .cached_shadow_map
                 .targets()
-                .map_or(settings.shadow_resolution, |targets| targets.resolution),
+                .map_or(settings.shadow.csm.resolution, |targets| targets.resolution),
         });
         gpu.queue.write_buffer(
             &self.shadow_uniforms,
@@ -1093,7 +1094,7 @@ impl Renderer {
                 let contact_params = ContactShadowParams::for_dispatch(
                     list,
                     dispatch,
-                    &settings.contact_shadows,
+                    &settings.shadow.contact,
                     width,
                     height,
                 );
@@ -2628,7 +2629,7 @@ fn frame_uniforms(
         camera_position: camera.position.to_array(),
         exposure: settings.exposure(),
         to_light: to_light.to_array(),
-        debug_view: view_mode.shader_value(),
+        view_mode: view_mode.shader_value(),
         light: attenuated_light.to_array(),
         tone_mapper: settings.tone_mapper.shader_value(),
     }

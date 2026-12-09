@@ -328,12 +328,12 @@ mod tests {
         let mut registry = settings::registry().expect("building the registry failed");
         let values = [
             ("r.ao.enabled", CVarValue::Bool(false)),
-            ("r.viewmode", CVarValue::Text("ao".to_owned())),
+            ("r.view_mode", CVarValue::Text("ao".to_owned())),
         ];
         let applied = registry
             .set(Layer::Session, values.iter().map(|(name, value)| (name, cvar_value(value))));
         assert_eq!(applied, Ok(()));
-        assert!(!registry.settings().render.ambient_occlusion);
+        assert!(!registry.settings().render.ao.enabled);
         assert_eq!(registry.settings().render.view_mode, ViewMode::AmbientOcclusion);
     }
 }
