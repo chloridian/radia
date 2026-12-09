@@ -37,3 +37,56 @@ bench *args:
 # Check licenses, bans, sources, and RustSec advisories
 security:
     cargo deny --all-features check
+
+# Install the pinned Slang compiler into .tools/slang
+[windows]
+slang:
+    $ErrorActionPreference = 'Stop'; \
+    $ProgressPreference = 'SilentlyContinue'; \
+    $pin = Get-Content crates/render/slang-version.txt; \
+    $version = $pin[0].Trim(); \
+    $directory = ".tools/slang/$version"; \
+    if (Test-Path "$directory/bin/slangc.exe") { Write-Host "Slang $version is installed"; exit 0 }; \
+    $entry = ($pin | Select-Object -Skip 1 | Where-Object { $_ -like '*-windows-x86_64.zip *' } | Select-Object -First 1).Split(' '); \
+    $archive = ".tools/slang/$($entry[0])"; \
+    New-Item -ItemType Directory -Force .tools/slang | Out-Null; \
+    Invoke-WebRequest "https://github.com/shader-slang/slang/releases/download/v$version/$($entry[0])" -OutFile $archive; \
+    if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $entry[1]) { Remove-Item $archive; throw "SHA-256 mismatch for $($entry[0])" }; \
+    Expand-Archive $archive -DestinationPath $directory -Force; \
+    Remove-Item $archive; \
+    Write-Host "Installed Slang $version"
+
+# Install the pinned Slang compiler into .tools/slang
+[unix]
+slang:
+    #!/usr/bin/env sh
+    set -eu
+    version=$(head -n 1 crates/render/slang-version.txt)
+    directory=".tools/slang/$version"
+    if [ -x "$directory/bin/slangc" ]; then
+        echo "Slang $version is installed"
+        exit 0
+    fi
+    case "$(uname -s)-$(uname -m)" in
+        Linux-x86_64) pattern='-linux-x86_64-' ;;
+        Darwin-arm64) pattern='-macos-aarch64.zip ' ;;
+        *) echo "no Slang archive for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
+    esac
+    entry=$(tail -n +2 crates/render/slang-version.txt | grep -F -e "$pattern" | head -n 1)
+    name=${entry% *}
+    hash=${entry#* }
+    mkdir -p "$directory"
+    archive=".tools/slang/$name"
+    curl --fail --location --silent --show-error "https://github.com/shader-slang/slang/releases/download/v$version/$name" --output "$archive"
+    if [ "$(shasum -a 256 "$archive" | cut -d ' ' -f 1)" != "$hash" ]; then
+        rm -f "$archive"
+        rm -rf "$directory"
+        echo "SHA-256 mismatch for $name" >&2
+        exit 1
+    fi
+    case "$name" in
+        *.zip) unzip -q "$archive" -d "$directory" ;;
+        *) tar -xzf "$archive" -C "$directory" ;;
+    esac
+    rm "$archive"
+    echo "Installed Slang $version"
