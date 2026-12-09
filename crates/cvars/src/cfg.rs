@@ -28,23 +28,34 @@ pub(crate) enum CfgReason {
     MissingValue,
 }
 
+impl CfgLine<'_> {
+    pub(crate) fn line(&self) -> usize {
+        match *self {
+            Self::Section { line, .. } | Self::Entry { line, .. } => line,
+        }
+    }
+}
+
 pub(crate) fn parse(text: &str) -> Result<Vec<CfgLine<'_>>, CfgError> {
     if text.len() > MAX_BYTES {
         return Err(CfgError { line: 1, reason: CfgReason::TooLarge });
     }
     let mut parsed = Vec::new();
-    for (index, raw) in text.lines().enumerate() {
-        let line = index + 1;
-        let content = raw.split_once('#').map_or(raw, |(content, _)| content).trim();
-        if content.is_empty() {
-            continue;
-        }
+    for line in lines(text) {
+        let line = line?;
         if parsed.len() == MAX_LINES {
-            return Err(CfgError { line, reason: CfgReason::TooManyLines });
+            return Err(CfgError { line: line.line(), reason: CfgReason::TooManyLines });
         }
-        parsed.push(parse_line(line, content)?);
+        parsed.push(line);
     }
     Ok(parsed)
+}
+
+pub(crate) fn lines(text: &str) -> impl Iterator<Item = Result<CfgLine<'_>, CfgError>> {
+    text.lines().enumerate().filter_map(|(index, raw)| {
+        let content = raw.split_once('#').map_or(raw, |(content, _)| content).trim();
+        (!content.is_empty()).then(|| parse_line(index + 1, content))
+    })
 }
 
 fn parse_line(line: usize, content: &str) -> Result<CfgLine<'_>, CfgError> {

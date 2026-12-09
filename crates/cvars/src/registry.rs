@@ -4,8 +4,9 @@ use glam::{Vec2, Vec3, Vec4};
 use thiserror::Error;
 
 use crate::{
+    cfg::{self, CfgLine, CfgReason, MAX_BYTES, MAX_LINES},
     config::{self, Config, ConfigError, Scalability},
-    field::{Enumeration, Field, Kind, Range, Value, ValueError},
+    field::{Enumeration, Field, Kind, Range, Value, ValueError, parse_value},
 };
 
 pub const MAX_NAME_BYTES: usize = 64;
@@ -167,6 +168,12 @@ pub struct Entry {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerValues(Vec<Option<Value>>);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CfgIssue {
+    pub line: usize,
+    pub reason: String,
+}
+
 #[derive(Clone, Debug, Error, PartialEq)]
 pub enum RegistryError {
     #[error("\"{0}\" isn't a valid name: use lowercase dotted segments of a-z, 0-9 and _")]
@@ -197,6 +204,7 @@ pub struct Registry<T> {
     layers: Vec<Layers>,
     scalability: Option<Scalability>,
     scaled: Vec<Option<Value>>,
+    user_revision: u64,
 }
 
 impl<T: Copy + Default + 'static> Registry<T> {
@@ -226,6 +234,7 @@ impl<T: Copy + Default + 'static> Registry<T> {
             layers,
             scalability,
             scaled: Vec::new(),
+            user_revision: 0,
         };
         let (settings, scaled) =
             registry.evaluate(&registry.layers).map_err(ConfigError::Resolve)?;
@@ -262,6 +271,76 @@ impl<T: Copy + 'static> Registry<T> {
             layered.write(layer, value);
         }
         self.commit(layers)
+    }
+
+    pub fn set_text<N: AsRef<str>, V: AsRef<str>>(
+        &mut self,
+        layer: Layer,
+        values: impl IntoIterator<Item = (N, V)>,
+    ) -> Result<(), SetError> {
+        let mut scratch = self.settings;
+        let mut layers = self.layers.clone();
+        for (name, text) in values {
+            let (index, value) = self.parse_entry(&mut scratch, name.as_ref(), text.as_ref())?;
+            if let Some(layered) = layers.get_mut(index) {
+                layered.write(layer, value);
+            }
+        }
+        self.commit(layers)
+    }
+
+    pub fn load_user(&mut self, text: &str) -> Vec<CfgIssue> {
+        if text.len() > MAX_BYTES {
+            return vec![CfgIssue { line: 1, reason: CfgReason::TooLarge.to_string() }];
+        }
+        let mut issues = Vec::new();
+        let mut scratch = self.settings;
+        let mut layers = self.layers.clone();
+        for (position, item) in cfg::lines(text).enumerate() {
+            let line = item.as_ref().map_or_else(|error| error.line, CfgLine::line);
+            if position == MAX_LINES {
+                let reason =
+                    format!("the file has more than {MAX_LINES} entries; the rest were ignored");
+                issues.push(CfgIssue { line, reason });
+                break;
+            }
+            let parsed = match item {
+                Ok(CfgLine::Entry { name, value, .. }) => {
+                    self.parse_user_entry(&mut scratch, name, value)
+                }
+                Ok(CfgLine::Section { .. }) => Err("sections aren't allowed here".to_owned()),
+                Err(error) => Err(error.reason.to_string()),
+            };
+            match parsed {
+                Ok((index, value)) => {
+                    if let Some(layered) = layers.get_mut(index) {
+                        layered.write(Layer::User, value);
+                    }
+                }
+                Err(reason) => issues.push(CfgIssue { line, reason }),
+            }
+        }
+        if let Err(error) = self.commit(layers) {
+            issues.push(CfgIssue { line: 1, reason: error.to_string() });
+        }
+        issues
+    }
+
+    pub fn user_cfg(&self) -> String {
+        let mut text = String::new();
+        for (var, layered) in self.vars.iter().zip(&self.layers) {
+            if let Some(value) = layered.user.as_ref().filter(|_| !var.scene) {
+                text.push_str(var.name);
+                text.push(' ');
+                text.push_str(&value.to_string());
+                text.push('\n');
+            }
+        }
+        text
+    }
+
+    pub fn user_revision(&self) -> u64 {
+        self.user_revision
     }
 
     pub fn set_changed(&mut self, layer: Layer, edited: &T) -> Result<(), SetError> {
@@ -343,8 +422,51 @@ impl<T: Copy + 'static> Registry<T> {
             .collect()
     }
 
+    fn parse_entry(
+        &self,
+        scratch: &mut T,
+        name: &str,
+        text: &str,
+    ) -> Result<(usize, Value), SetError> {
+        let (index, var) = self
+            .vars
+            .iter()
+            .enumerate()
+            .find(|(_, var)| var.name == name)
+            .ok_or_else(|| SetError::UnknownName(name.to_owned()))?;
+        let invalid = |error| SetError::Invalid { name: var.name, error };
+        let value = parse_value(&var.kind, text.trim()).map_err(invalid)?;
+        (var.access)(scratch).set(&value, &var.range).map_err(invalid)?;
+        Ok((index, value))
+    }
+
+    fn parse_user_entry(
+        &self,
+        scratch: &mut T,
+        name: &str,
+        text: &str,
+    ) -> Result<(usize, Value), String> {
+        let (index, value) =
+            self.parse_entry(scratch, name, text).map_err(|error| error.to_string())?;
+        if self.vars.get(index).is_some_and(|var| var.scene) {
+            return Err(format!("{name} is a scene variable; only maps set it"));
+        }
+        Ok((index, value))
+    }
+
+    fn saved_values_differ(&self, layers: &[Layers]) -> bool {
+        self.vars
+            .iter()
+            .zip(&self.layers)
+            .zip(layers)
+            .any(|((var, current), next)| !var.scene && current.user != next.user)
+    }
+
     fn commit(&mut self, layers: Vec<Layers>) -> Result<(), SetError> {
         let (settings, scaled) = self.evaluate(&layers)?;
+        if self.saved_values_differ(&layers) {
+            self.user_revision = self.user_revision.wrapping_add(1);
+        }
         self.settings = settings;
         self.layers = layers;
         self.scaled = scaled;
