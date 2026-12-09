@@ -9,7 +9,11 @@ struct ContactShadowParams {
     far_depth_value: f32,
     width: u32,
     height: u32,
-    _pad: u32,
+    sample_count: u32,
+    opacity: f32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 }
 
 struct WavefrontExtents {
@@ -20,10 +24,10 @@ struct WavefrontExtents {
 }
 
 const WAVE_SIZE: u32 = 64u;
-const SAMPLE_COUNT: u32 = 60u;
+const MAX_SAMPLE_COUNT: u32 = 188u;
 const HARD_SHADOW_SAMPLES: u32 = 4u;
 const FADE_OUT_SAMPLES: u32 = 8u;
-const READ_COUNT: u32 = SAMPLE_COUNT / WAVE_SIZE + 2u;
+const READ_COUNT: u32 = MAX_SAMPLE_COUNT / WAVE_SIZE + 2u;
 
 @group(0) @binding(0) var<uniform> params: ContactShadowParams;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
@@ -46,6 +50,32 @@ fn load_depth_border(coord: vec2i) -> f32 {
 fn store_unshadowed(coord: vec2i) {
     if is_inside(coord) {
         textureStore(dst_mask, coord, vec4f(1.0, 0.0, 0.0, 0.0));
+    }
+}
+
+fn load_depth_quad(index: u32) -> vec4f {
+    return vec4f(
+        depth_data[index],
+        depth_data[index + 1u],
+        depth_data[index + 2u],
+        depth_data[index + 3u],
+    );
+}
+
+fn rotate_lanes(value: vec4f, rotation: u32) -> vec4f {
+    switch rotation {
+        case 1u: {
+            return value.wxyz;
+        }
+        case 2u: {
+            return value.zwxy;
+        }
+        case 3u: {
+            return value.yzwx;
+        }
+        default: {
+            return value;
+        }
     }
 }
 
@@ -109,8 +139,11 @@ fn cs_contact_shadows(
     let z_sign = select(1.0, -1.0, params.near_depth_value > params.far_depth_value);
 
     let write_xy = floor(pixel_xy);
+    let sample_count =
+        clamp(params.sample_count, HARD_SHADOW_SAMPLES + FADE_OUT_SAMPLES + 1u, MAX_SAMPLE_COUNT);
+    let read_count = sample_count / WAVE_SIZE + 2u;
 
-    for (var i = 0u; i < READ_COUNT; i = i + 1u) {
+    for (var i = 0u; i < read_count; i = i + 1u) {
         let read_coord = vec2i(floor(pixel_xy));
         let minor_axis = select(pixel_xy.x, pixel_xy.y, x_axis_major);
         let bilinear = fract(minor_axis) - 0.5;
@@ -150,7 +183,7 @@ fn cs_contact_shadows(
         return;
     }
 
-    for (var i = 0u; i < READ_COUNT; i = i + 1u) {
+    for (var i = 0u; i < read_count; i = i + 1u) {
         var stored_depth = (shadowing_depth[i] - params.light_coordinate.z) / sample_distance[i];
         if i != 0u {
             stored_depth = select(1e10, stored_depth, sample_distance[i] > 0.0);
@@ -168,6 +201,7 @@ fn cs_contact_shadows(
 
     var start_depth = (sampling_depth[0] - params.light_coordinate.z) / sample_distance[0];
     let sample_index = tid + 1u;
+    let fade_start = sample_count - FADE_OUT_SAMPLES;
 
     var shadow_value = vec4f(1.0);
     var hard_shadow = 1.0;
@@ -183,24 +217,27 @@ fn cs_contact_shadows(
         hard_shadow = min(hard_shadow, depth_delta);
     }
 
-    for (var i = HARD_SHADOW_SAMPLES; i < SAMPLE_COUNT - FADE_OUT_SAMPLES; i = i + 1u) {
-        let depth_delta = abs(start_depth - depth_data[sample_index + i] * depth_scale);
-        let lane = i & 3u;
-        shadow_value[lane] = min(shadow_value[lane], depth_delta);
+    for (var i = HARD_SHADOW_SAMPLES; i < fade_start; i = i + 4u) {
+        let depth_delta = abs(vec4f(start_depth) - load_depth_quad(sample_index + i) * depth_scale);
+        let in_range = vec4u(i) + vec4u(0u, 1u, 2u, 3u) < vec4u(fade_start);
+        shadow_value = min(shadow_value, select(vec4f(1.0), depth_delta, in_range));
     }
 
-    for (var i = SAMPLE_COUNT - FADE_OUT_SAMPLES; i < SAMPLE_COUNT; i = i + 1u) {
-        let depth_delta = abs(start_depth - depth_data[sample_index + i] * depth_scale);
-        let fade_out =
-            f32(i + 1u - (SAMPLE_COUNT - FADE_OUT_SAMPLES)) / f32(FADE_OUT_SAMPLES + 1u) * 0.75;
-        let lane = i & 3u;
-        shadow_value[lane] = min(shadow_value[lane], depth_delta + fade_out);
+    var fade_value = vec4f(1.0);
+    for (var j = 0u; j < FADE_OUT_SAMPLES; j = j + 4u) {
+        let depth_delta =
+            abs(vec4f(start_depth) - load_depth_quad(sample_index + fade_start + j) * depth_scale);
+        let fade_out = vec4f(f32(j + 1u), f32(j + 2u), f32(j + 3u), f32(j + 4u))
+            / f32(FADE_OUT_SAMPLES + 1u)
+            * 0.75;
+        fade_value = min(fade_value, depth_delta + fade_out);
     }
+    shadow_value = min(shadow_value, rotate_lanes(fade_value, fade_start & 3u));
 
     shadow_value =
         saturate(shadow_value * params.shadow_contrast + vec4f(1.0 - params.shadow_contrast));
     hard_shadow = saturate(hard_shadow * params.shadow_contrast + (1.0 - params.shadow_contrast));
 
     let result = min(hard_shadow, dot(shadow_value, vec4f(0.25)));
-    textureStore(dst_mask, write_coord, vec4f(result, 0.0, 0.0, 0.0));
+    textureStore(dst_mask, write_coord, vec4f(mix(1.0, result, params.opacity), 0.0, 0.0, 0.0));
 }

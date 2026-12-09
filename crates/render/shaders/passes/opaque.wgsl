@@ -178,7 +178,7 @@ fn fs_lit(in: VertexOut) -> @location(0) vec4f {
     let surface = surface_at(in, geometric);
     let to_view = safe_normalize(frame.camera_position - in.world, surface.normal);
     let view_depth = dot(in.world - frame.camera_position, shadows.camera_forward);
-    switch frame.debug_view {
+    switch frame.view_mode {
         case VIEW_BASE_COLOR: {
             return vec4f(surface.base_color, 1.0);
         }
@@ -202,6 +202,7 @@ fn fs_lit(in: VertexOut) -> @location(0) vec4f {
             );
             let tint = cascade_debug_color(
                 shadows.cascade_splits,
+                shadows.max_cascades,
                 shadows.blend_fraction,
                 shadows.enabled,
                 mask_shadow,

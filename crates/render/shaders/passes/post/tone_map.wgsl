@@ -96,7 +96,7 @@ fn interleaved_gradient_noise(position: vec2f) -> f32 {
 fn fs_tone_map(in: FullscreenOut) -> @location(0) vec4f {
     let texel = textureLoad(source, vec2i(in.position.xy), 0);
     var encoded: vec3f;
-    switch frame.debug_view {
+    switch frame.view_mode {
         case VIEW_LIT: {
             var mapped: vec3f;
             if frame.tone_mapper == TONE_MAP_PBR_NEUTRAL {

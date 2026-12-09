@@ -1,14 +1,13 @@
 use std::{net::SocketAddr, ops::RangeInclusive};
 
 use egui::{
-    Button, Checkbox, CollapsingHeader, ComboBox, DragValue, Grid, Label, RichText, ScrollArea,
-    Slider,
+    Button, Checkbox, CollapsingHeader, ComboBox, Grid, Label, RichText, ScrollArea, Slider,
 };
 use glam::Vec3;
 use profiler::Profiler;
 use render::{
-    EV100, ILLUMINANCE, RENDER_SIDE, RenderSize, SKY_INTENSITY, SKY_ROTATION_DEGREES,
-    SUN_AZIMUTH_DEGREES, SUN_ELEVATION_DEGREES, SurfaceSize, ToneMapper, ViewMode,
+    EV100, ILLUMINANCE, SKY_INTENSITY, SKY_ROTATION_DEGREES, SUN_AZIMUTH_DEGREES,
+    SUN_ELEVATION_DEGREES, ToneMapper, ViewMode,
 };
 use world::World;
 
@@ -36,6 +35,7 @@ const VIEW_MODES: [(ViewMode, &str); 11] = [
     (ViewMode::AmbientOcclusion, "Ambient occlusion"),
 ];
 const DEFAULT_FRAME_LIMIT: u32 = 60;
+const MIN_FRAME_LIMIT: u32 = 30;
 
 pub struct Panels<'a> {
     pub settings: &'a Settings,
@@ -133,7 +133,7 @@ fn settings_editor(
         ui.end_row();
 
         ui.label("Tone mapper");
-        choice(ui, "tone mapper", &mut render.tone_mapper, &TONE_MAPPERS);
+        dropdown(ui, "tone mapper", &mut render.tone_mapper, &TONE_MAPPERS);
         ui.end_row();
 
         ui.label("EV100");
@@ -141,20 +141,23 @@ fn settings_editor(
         ui.end_row();
 
         ui.label("View mode");
-        choice(ui, "view mode", &mut render.view_mode, &VIEW_MODES);
+        dropdown(ui, "view mode", &mut render.view_mode, &VIEW_MODES);
         ui.end_row();
 
         ui.label("Shadows");
-        ui.checkbox(&mut render.shadows, "");
+        ui.checkbox(&mut render.shadow.enabled, "");
         ui.end_row();
 
         ui.label("Contact shadows");
-        ui.add_enabled(render.shadows, Checkbox::new(&mut render.contact_shadows, ""))
-            .on_disabled_hover_text("Enable shadows to use contact shadows");
+        ui.add_enabled(
+            render.shadow.enabled,
+            Checkbox::new(&mut render.shadow.contact.enabled, ""),
+        )
+        .on_disabled_hover_text("Enable shadows to use contact shadows");
         ui.end_row();
 
         ui.label("Ambient occlusion");
-        ui.checkbox(&mut render.ambient_occlusion, "");
+        ui.checkbox(&mut render.ao.enabled, "");
         ui.end_row();
 
         ui.label("Vsync");
@@ -162,11 +165,7 @@ fn settings_editor(
         ui.end_row();
 
         ui.label("Frame limit");
-        frame_limit(ui, &mut edited.frame_limit);
-        ui.end_row();
-
-        ui.label("Render size");
-        render_size(ui, &mut render.render_size);
+        frame_limit(ui, &mut edited.max_fps);
         ui.end_row();
     });
     ui.separator();
@@ -248,7 +247,12 @@ fn settings_editor(
     }
 }
 
-fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
+fn dropdown<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    id: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+) {
     let selected = options.iter().find(|(option, _)| option == value).map_or("", |(_, name)| name);
     ComboBox::from_id_salt(id).selected_text(selected).show_ui(ui, |ui| {
         for (option, name) in options {
@@ -267,35 +271,15 @@ fn u32_range(range: &RangeInclusive<i64>) -> RangeInclusive<u32> {
     start..=end
 }
 
-fn frame_limit(ui: &mut egui::Ui, limit: &mut Option<u32>) {
+fn frame_limit(ui: &mut egui::Ui, max_fps: &mut u32) {
     ui.horizontal(|ui| {
-        let mut on = limit.is_some();
+        let mut on = *max_fps != 0;
         if ui.checkbox(&mut on, "").changed() {
-            *limit = on.then_some(DEFAULT_FRAME_LIMIT);
+            *max_fps = if on { DEFAULT_FRAME_LIMIT } else { 0 };
         }
-        if let Some(fps) = limit {
-            ui.add(Slider::new(fps, u32_range(&MAX_FPS)).suffix(" fps").logarithmic(true));
-        }
-    });
-}
-
-fn render_size(ui: &mut egui::Ui, size: &mut RenderSize) {
-    ui.horizontal(|ui| {
-        let mut fixed = matches!(size, RenderSize::Fixed(_));
-        if ui.checkbox(&mut fixed, "Fixed").changed() {
-            *size = if fixed {
-                SurfaceSize::new(1920, 1080).map_or(RenderSize::Window, RenderSize::Fixed)
-            } else {
-                RenderSize::Window
-            };
-        }
-        if let RenderSize::Fixed(fixed) = size {
-            let (mut width, mut height) = (fixed.width.get(), fixed.height.get());
-            ui.add(DragValue::new(&mut width).range(RENDER_SIDE));
-            ui.add(DragValue::new(&mut height).range(RENDER_SIDE));
-            if let Some(resized) = SurfaceSize::new(width, height) {
-                *fixed = resized;
-            }
+        if on {
+            let range = MIN_FRAME_LIMIT..=*u32_range(&MAX_FPS).end();
+            ui.add(Slider::new(max_fps, range).suffix(" fps").logarithmic(true));
         }
     });
 }

@@ -9,18 +9,23 @@ struct GtaoUniforms {
     ndc_to_view_add: vec2f,
 
     ndc_to_view_mul_x_pixel_size: vec2f,
-    effect_radius: f32,
-    effect_falloff_range: f32,
-
-    radius_multiplier: f32,
+    radius: f32,
+    falloff_range: f32,
     max_mip: u32,
-    final_value_power: f32,
-    denoise_blur_beta: f32,
+    power: f32,
 
+    denoise_blur_beta: f32,
     sample_distribution_power: f32,
     thin_occluder_compensation: f32,
-    depth_mip_sampling_offset: f32,
+    depth_mip_offset: f32,
+
     noise_index: u32,
+    slice_count: u32,
+    steps_per_slice: u32,
+    _pad0: u32,
+
+    _pad1: u32,
+    _pad2: u32,
 
     view_row0: vec4f,
     view_row1: vec4f,

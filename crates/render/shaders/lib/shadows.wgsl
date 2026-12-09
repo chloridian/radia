@@ -10,9 +10,9 @@ struct ShadowUniforms {
     blend_fraction: f32,
     contact_enabled: u32,
     temporal_frame: u32,
+    max_cascades: u32,
     _pad0: u32,
     _pad1: u32,
-    _pad2: u32,
 }
 
 const CASCADE_COLORS: array<vec3f, 4> = array<vec3f, 4>(
@@ -23,21 +23,23 @@ const CASCADE_COLORS: array<vec3f, 4> = array<vec3f, 4>(
 );
 const CASCADE_OUTSIDE_COLOR: vec3f = vec3f(0.5, 0.5, 0.5);
 
-fn select_cascade(cascade_splits: vec4f, view_depth: f32) -> u32 {
-    if view_depth < cascade_splits[0] {
-        return 0u;
+fn select_cascade(cascade_splits: vec4f, cascade_count: u32, view_depth: f32) -> u32 {
+    for (var cascade = 0u; cascade + 1u < cascade_count; cascade++) {
+        if view_depth < cascade_splits[cascade] {
+            return cascade;
+        }
     }
-    if view_depth < cascade_splits[1] {
-        return 1u;
-    }
-    if view_depth < cascade_splits[2] {
-        return 2u;
-    }
-    return 3u;
+    return cascade_count - 1u;
 }
 
-fn cascade_blend_weight(cascade_splits: vec4f, blend_fraction: f32, view_depth: f32, cascade: u32) -> f32 {
-    if cascade >= 3u {
+fn cascade_blend_weight(
+    cascade_splits: vec4f,
+    cascade_count: u32,
+    blend_fraction: f32,
+    view_depth: f32,
+    cascade: u32,
+) -> f32 {
+    if cascade + 1u >= cascade_count {
         return 0.0;
     }
     var split_near = 0.0;
@@ -54,6 +56,7 @@ fn cascade_blend_weight(cascade_splits: vec4f, blend_fraction: f32, view_depth: 
 
 fn cascade_debug_color(
     cascade_splits: vec4f,
+    cascade_count: u32,
     blend_fraction: f32,
     enabled: u32,
     shadow: f32,
@@ -63,10 +66,10 @@ fn cascade_debug_color(
     if enabled == 0u || view_depth <= 0.0 || view_depth >= cascade_splits[3] {
         return CASCADE_OUTSIDE_COLOR * shade_factor;
     }
-    let cascade = select_cascade(cascade_splits, view_depth);
+    let cascade = select_cascade(cascade_splits, cascade_count, view_depth);
     let colors = CASCADE_COLORS;
     var tint = colors[cascade];
-    let blend = cascade_blend_weight(cascade_splits, blend_fraction, view_depth, cascade);
+    let blend = cascade_blend_weight(cascade_splits, cascade_count, blend_fraction, view_depth, cascade);
     if blend > 0.0 {
         tint = mix(tint, colors[cascade + 1u], blend);
     }

@@ -80,6 +80,13 @@ pub enum Change {
     Camera(CameraChange),
     SetCVars(BTreeMap<String, CVarValue>),
     ResetCVars { user: bool },
+    RenderSize(RenderSizeChange),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderSizeChange {
+    Window,
+    Fixed { width: u32, height: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -127,7 +134,9 @@ pub enum CVarValue {
     Int(i64),
     Float(f64),
     Text(String),
+    Vec2([f64; 2]),
     Vec3([f64; 3]),
+    Vec4([f64; 4]),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -157,7 +166,7 @@ pub struct CaptureArgs {
     )]
     pub target: Option<CaptureTarget>,
     #[schemars(
-        description = "Optional view mode for this capture only, using r.viewmode's names (for example \"ao\")."
+        description = "Optional view mode for this capture only, using r.view_mode's names (for example \"ao\")."
     )]
     pub view_mode: Option<String>,
     #[schemars(
@@ -248,6 +257,7 @@ pub struct State {
     pub camera: CameraState,
     pub saved_views: Vec<SavedViewState>,
     pub cvars: BTreeMap<&'static str, CVarValue>,
+    pub render_size: Option<[u32; 2]>,
     pub capabilities: Option<Capabilities>,
     pub draw_error: Option<String>,
     pub profiler_recording: bool,
@@ -331,8 +341,7 @@ pub struct CVarState {
     pub min: Option<f64>,
     pub max: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub choices: Vec<&'static str>,
-    pub format: Option<&'static str>,
+    pub names: Vec<&'static str>,
     pub value: CVarValue,
     pub source: &'static str,
 }
@@ -660,7 +669,7 @@ mod tests {
             present_mode: "Immediate".to_owned(),
             resolution: [1920, 1080],
             cvars: BTreeMap::from([
-                ("r.render_size", CVarValue::Text("1920x1080".to_owned())),
+                ("r.view_mode", CVarValue::Text("lit".to_owned())),
                 ("r.vsync", CVarValue::Bool(false)),
                 ("t.max_fps", CVarValue::Int(0)),
             ]),
@@ -670,7 +679,7 @@ mod tests {
         let json = serde_json::to_string(&finished).expect("serialize finished failed");
         assert!(json.contains(r#""status":"finished""#), "{json}");
         assert!(json.contains(r#""frames":1800"#), "{json}");
-        assert!(json.contains(r#""r.render_size":"1920x1080""#), "{json}");
+        assert!(json.contains(r#""r.view_mode":"lit""#), "{json}");
     }
 
     #[test]
@@ -732,7 +741,9 @@ mod tests {
             ("2", CVarValue::Int(2)),
             ("2.5", CVarValue::Float(2.5)),
             (r#""agx""#, CVarValue::Text("agx".to_owned())),
+            ("[1.0,0.5]", CVarValue::Vec2([1.0, 0.5])),
             ("[1.0,0.5,0.0]", CVarValue::Vec3([1.0, 0.5, 0.0])),
+            ("[1.0,0.5,0.0,0.25]", CVarValue::Vec4([1.0, 0.5, 0.0, 0.25])),
         ];
         for (json, expected) in cases {
             let parsed: CVarValue =

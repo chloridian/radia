@@ -9,8 +9,9 @@ use crate::{
     device::{ErrorScope, Gpu},
     frame::SurfaceSize,
     memory::{GpuMemory, GpuSerial, MemoryCategory, MemoryError, Reservation},
-    passes::taa::{HistoryClamp, TemporalBlend, camera_jumped},
+    passes::taa::camera_jumped,
     pipelines::Layouts,
+    settings::AoSettings,
 };
 
 pub(crate) const GTAO_WORKGROUP_SIZE: u32 = 8;
@@ -19,21 +20,11 @@ pub(crate) const GTAO_DENOISE_TILE_WIDTH: u32 = GTAO_WORKGROUP_SIZE * 2;
 pub(crate) const GTAO_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const GTAO_AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const GTAO_EDGES_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
-pub(crate) const GTAO_TEMPORAL_BLEND: TemporalBlend =
-    TemporalBlend { alpha: 0.05, clamp: HistoryClamp::MinMax };
 
 const GTAO_NAME: &str = "gtao targets";
 const GTAO_FALLBACK_NAME: &str = "gtao fallback";
 const GTAO_DEPTH_MIPS: u32 = 5;
 const PREFILTER_FIRST_PASS_MIPS: usize = 4;
-const EFFECT_RADIUS: f32 = 0.5;
-const EFFECT_FALLOFF_RANGE: f32 = 0.615;
-const RADIUS_MULTIPLIER: f32 = 1.457;
-const FINAL_VALUE_POWER: f32 = 2.2;
-const DENOISE_BLUR_BETA: f32 = 1.2;
-const SAMPLE_DISTRIBUTION_POWER: f32 = 2.0;
-const THIN_OCCLUDER_COMPENSATION: f32 = 0.0;
-const DEPTH_MIP_SAMPLING_OFFSET: f32 = 3.30;
 const NOISE_INDEX_PERIOD: u32 = 64;
 const FALLBACK_BYTES: u64 = 4;
 
@@ -47,22 +38,30 @@ pub(crate) struct GtaoUniforms {
     pub(crate) ndc_to_view_mul: [f32; 2],
     pub(crate) ndc_to_view_add: [f32; 2],
     pub(crate) ndc_to_view_mul_x_pixel_size: [f32; 2],
-    pub(crate) effect_radius: f32,
-    pub(crate) effect_falloff_range: f32,
-    pub(crate) radius_multiplier: f32,
+    pub(crate) radius: f32,
+    pub(crate) falloff_range: f32,
     pub(crate) max_mip: u32,
-    pub(crate) final_value_power: f32,
+    pub(crate) power: f32,
     pub(crate) denoise_blur_beta: f32,
     pub(crate) sample_distribution_power: f32,
     pub(crate) thin_occluder_compensation: f32,
-    pub(crate) depth_mip_sampling_offset: f32,
+    pub(crate) depth_mip_offset: f32,
     pub(crate) noise_index: u32,
+    pub(crate) slice_count: u32,
+    pub(crate) steps_per_slice: u32,
+    pub(crate) _pad: [u32; 3],
     pub(crate) view_rows: [[f32; 4]; 3],
 }
 
 impl GtaoUniforms {
     #[must_use]
-    pub(crate) fn new(camera: &Camera, width: u32, height: u32, frame_index: u32) -> Self {
+    pub(crate) fn new(
+        camera: &Camera,
+        width: u32,
+        height: u32,
+        frame_index: u32,
+        settings: &AoSettings,
+    ) -> Self {
         let width_f = width.max(1) as f32;
         let height_f = height.max(1) as f32;
         let viewport_pixel_size = [1.0 / width_f, 1.0 / height_f];
@@ -89,16 +88,18 @@ impl GtaoUniforms {
             ndc_to_view_mul,
             ndc_to_view_add,
             ndc_to_view_mul_x_pixel_size,
-            effect_radius: EFFECT_RADIUS,
-            effect_falloff_range: EFFECT_FALLOFF_RANGE,
-            radius_multiplier: RADIUS_MULTIPLIER,
+            radius: settings.radius,
+            falloff_range: settings.falloff_range,
             max_mip: gtao_mip_count(width, height).saturating_sub(1),
-            final_value_power: FINAL_VALUE_POWER,
-            denoise_blur_beta: DENOISE_BLUR_BETA,
-            sample_distribution_power: SAMPLE_DISTRIBUTION_POWER,
-            thin_occluder_compensation: THIN_OCCLUDER_COMPENSATION,
-            depth_mip_sampling_offset: DEPTH_MIP_SAMPLING_OFFSET,
+            power: settings.power,
+            denoise_blur_beta: settings.denoise_blur_beta,
+            sample_distribution_power: settings.sample_distribution_power,
+            thin_occluder_compensation: settings.thin_occluder_compensation,
+            depth_mip_offset: settings.depth_mip_offset,
             noise_index: frame_index % NOISE_INDEX_PERIOD,
+            slice_count: settings.slices,
+            steps_per_slice: settings.steps_per_slice,
+            _pad: [0; 3],
             view_rows: xe_gtao_view_rows(camera.rotation),
         }
     }

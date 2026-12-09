@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use cvars::Choice;
+use cvars::Enumeration;
 use mcp::{
     CaptureArgs, CaptureChannel, CaptureId as McpCaptureId, CaptureInfo, CaptureTarget,
     CompareCapturesArgs, CompareInfo, Pending, PixelRead, PixelSample, PixelValue, ReadPixelsArgs,
@@ -1181,7 +1181,8 @@ fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Tool
     };
     if writer.exceeded || writer.buf.len() > MAX_PNG_BYTES {
         return Err(ToolError::TooLarge(
-            "encoded PNG exceeded the 16 MiB limit; try a smaller render_size".to_owned(),
+            "encoded PNG exceeded the 16 MiB limit; try a smaller size with set_render_size"
+                .to_owned(),
         ));
     }
     encode_result
@@ -1367,10 +1368,10 @@ fn parse_view_mode(name: Option<&str>) -> Result<Option<ViewMode>, ToolError> {
     let Some(name) = name else {
         return Ok(None);
     };
-    match ViewMode::CHOICES.iter().find(|(choice, _)| *choice == name) {
+    match ViewMode::NAMES.iter().find(|(candidate, _)| *candidate == name) {
         Some((_, mode)) => Ok(Some(*mode)),
         None => {
-            let names: Vec<&str> = ViewMode::CHOICES.iter().map(|(choice, _)| *choice).collect();
+            let names: Vec<&str> = ViewMode::NAMES.iter().map(|(name, _)| *name).collect();
             Err(ToolError::InvalidArguments(format!(
                 "unknown view_mode \"{name}\"; valid names: {}",
                 names.join(", ")

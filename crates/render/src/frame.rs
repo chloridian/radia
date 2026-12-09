@@ -14,7 +14,7 @@ use crate::{
     profiler_window::{ProfilerWindowOutcome, ProfilerWindowUpdate},
     resources::ResourcesSnapshot,
     scene::{SceneError, SceneUpdate},
-    settings::{Environment, RenderSettings},
+    settings::{Environment, RenderSettings, RenderSize},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -89,6 +89,7 @@ pub struct Frame<O: Overlay> {
     pub vsync: bool,
     pub camera: Camera,
     pub settings: RenderSettings,
+    pub render_size: RenderSize,
     pub environment: Environment,
     pub scene: Option<SceneUpdate>,
     pub overlay: O::Frame,

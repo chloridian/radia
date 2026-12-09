@@ -3,7 +3,7 @@ struct Frame {
     camera_position: vec3f,
     exposure: f32,
     to_light: vec3f,
-    debug_view: u32,
+    view_mode: u32,
     light: vec3f,
     tone_mapper: u32,
 }

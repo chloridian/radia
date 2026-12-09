@@ -33,7 +33,7 @@ Git ignores `plans/`, so other worktrees don't have it. Put what a delegated tas
 
 ## Architecture
 
-- ALWAYS read the matching file in `docs/architecture/` before adding a dependency, moving work between crates, or changing threads, rendering, profiling or MCP: `overview.md` (crate ownership, allowed dependencies, conventions, build modes), `data-flow.md`, `rendering.md`, `profiling.md` or `mcp.md`.
+- ALWAYS read the matching file in `docs/architecture/` before adding a dependency, moving work between crates, or changing threads, rendering, profiling, MCP or console variables: `overview.md` (crate ownership, allowed dependencies, conventions, build modes), `data-flow.md`, `rendering.md`, `profiling.md`, `mcp.md` or `cvars.md`.
 - ALWAYS answer every `FromRender::Ready` with exactly one `ToRender::Frame` or `ToRender::Skip`.
 - ALWAYS declare dependencies in the root `[workspace.dependencies]` and use them with `.workspace = true`. PREFER `default-features = false` with only the features in use. Run `just security` after adding one.
 
@@ -57,6 +57,7 @@ Git ignores `plans/`, so other worktrees don't have it. Put what a delegated tas
 
 - ALWAYS read `docs/style-guide.md` before writing or refactoring Rust code, naming items, or changing an API.
 - ALWAYS make code as clear as possible through precise names, types and straightforward structure before considering comments.
+- ALWAYS finish a rename in the same change: every type, variant, trait, field, function, string, shader name, test and doc that names the concept. Search for the old name afterwards; it must have no hits.
 - NEVER use comments to narrate code, restate what an expression does, or compensate for unclear names or control flow.
 - PREFER no comment when the code already communicates its intent. Add one only when it preserves information the code cannot express clearly, such as a non-obvious reason, important invariant, limitation or workaround.
 - ALWAYS document the safety invariants of every unsafe block with a concise // SAFETY: comment.

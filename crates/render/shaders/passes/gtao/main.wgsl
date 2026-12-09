@@ -2,8 +2,6 @@ const XE_GTAO_PI: f32 = 3.14159265358979323846;
 const XE_GTAO_PI_HALF: f32 = 1.57079632679489661923;
 const XE_HILBERT_WIDTH: u32 = 64u;
 const SKY_DEPTH_THRESHOLD: f32 = 65500.0;
-const SLICE_COUNT: f32 = 3.0;
-const STEPS_PER_SLICE: f32 = 3.0;
 const PIXEL_TOO_CLOSE_THRESHOLD: f32 = 1.3;
 const FP32_DEPTH_BIAS_SCALE: f32 = 0.99999;
 const GOLDEN_RATIO_CONJUGATE: f32 = 0.6180339887498948482;
@@ -24,7 +22,6 @@ fn safe_normalize(v: vec3f, fallback: vec3f) -> vec3f {
     return fallback;
 }
 
-// Intel XeGTAO uses positive-Z forward view space (+X right, +Y up, +Z forward) internally.
 fn xe_gtao_compute_viewspace_position(screen_pos: vec2f, viewspace_depth: f32) -> vec3f {
     return vec3f(
         (params.ndc_to_view_mul * screen_pos + params.ndc_to_view_add) * viewspace_depth,
@@ -145,17 +142,16 @@ fn cs_gtao_main(@builtin(global_invocation_id) gid: vec3u) {
     let encoded_normal = textureLoad(depth_normals, vec2i(pix_coord), 0).rgb;
     let viewspace_normal = prepass_viewspace_normal(encoded_normal, view_vec);
 
-    let effect_radius = params.effect_radius * params.radius_multiplier;
     let sample_distribution_power = params.sample_distribution_power;
     let thin_occluder_compensation = params.thin_occluder_compensation;
-    let falloff_range = params.effect_falloff_range * effect_radius;
-    let falloff_from = effect_radius * (1.0 - params.effect_falloff_range);
+    let falloff_range = params.falloff_range * params.radius;
+    let falloff_from = params.radius * (1.0 - params.falloff_range);
     let falloff_mul = -1.0 / falloff_range;
     let falloff_add = falloff_from / falloff_range + 1.0;
 
     let pixel_dir_rb_viewspace_size_at_center_z =
         vec2f(viewspace_z) * params.ndc_to_view_mul_x_pixel_size;
-    let screenspace_radius = effect_radius / pixel_dir_rb_viewspace_size_at_center_z.x;
+    let screenspace_radius = params.radius / pixel_dir_rb_viewspace_size_at_center_z.x;
 
     var visibility = saturate((10.0 - screenspace_radius) / 100.0) * 0.5;
     let min_s = PIXEL_TOO_CLOSE_THRESHOLD / screenspace_radius;
@@ -164,9 +160,11 @@ fn cs_gtao_main(@builtin(global_invocation_id) gid: vec3u) {
     let noise_slice = local_noise.x;
     let noise_sample = local_noise.y;
     let max_mip_f = f32(params.max_mip);
+    let slice_count = f32(params.slice_count);
+    let steps_per_slice = f32(params.steps_per_slice);
 
-    for (var slice = 0.0; slice < SLICE_COUNT; slice += 1.0) {
-        let slice_k = (slice + noise_slice) / SLICE_COUNT;
+    for (var slice = 0.0; slice < slice_count; slice += 1.0) {
+        let slice_k = (slice + noise_slice) / slice_count;
         let phi = slice_k * XE_GTAO_PI;
         let cos_phi = cos(phi);
         let sin_phi = sin(phi);
@@ -189,18 +187,18 @@ fn cs_gtao_main(@builtin(global_invocation_id) gid: vec3u) {
         var horizon_cos0 = low_horizon_cos0;
         var horizon_cos1 = low_horizon_cos1;
 
-        for (var step = 0.0; step < STEPS_PER_SLICE; step += 1.0) {
-            let step_base_noise = (slice + step * STEPS_PER_SLICE) * GOLDEN_RATIO_CONJUGATE;
+        for (var step = 0.0; step < steps_per_slice; step += 1.0) {
+            let step_base_noise = (slice + step * steps_per_slice) * GOLDEN_RATIO_CONJUGATE;
             let step_noise = fract(noise_sample + step_base_noise);
 
-            var s = (step + step_noise) / STEPS_PER_SLICE;
+            var s = (step + step_noise) / steps_per_slice;
             s = pow(s, sample_distribution_power);
             s += min_s;
 
             var sample_offset = s * omega;
             let sample_offset_length = length(sample_offset);
             let mip_level = clamp(
-                log2(sample_offset_length) - params.depth_mip_sampling_offset,
+                log2(sample_offset_length) - params.depth_mip_offset,
                 0.0,
                 max_mip_f,
             );
@@ -260,8 +258,8 @@ fn cs_gtao_main(@builtin(global_invocation_id) gid: vec3u) {
         visibility += projected_normal_vec_length * (iarc0 + iarc1);
     }
 
-    visibility /= SLICE_COUNT;
-    visibility = pow(max(visibility, 0.0), params.final_value_power);
+    visibility /= slice_count;
+    visibility = pow(max(visibility, 0.0), params.power);
     visibility = max(0.03, visibility);
     xe_gtao_output_working_term(pix_coord, visibility);
 }

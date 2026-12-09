@@ -6,10 +6,29 @@ use glam::{Quat, Vec3};
 use super::*;
 use crate::{
     device::TEXTURE_SLOTS,
-    passes::taa::{ScalarTaaParams, ScalarTaaViews, TAA_WORKGROUP_SIZE},
+    passes::taa::{
+        HistoryClamp, ScalarTaaParams, ScalarTaaViews, TAA_WORKGROUP_SIZE, TemporalBlend,
+    },
     pipelines::{self, DEPTH},
+    settings::AoTemporalSettings,
     shader::Sources,
 };
+
+fn medium_ao() -> AoSettings {
+    AoSettings {
+        enabled: true,
+        slices: 3,
+        steps_per_slice: 3,
+        radius: 0.7285,
+        falloff_range: 0.615,
+        power: 2.2,
+        sample_distribution_power: 2.0,
+        thin_occluder_compensation: 0.0,
+        depth_mip_offset: 3.3,
+        denoise_blur_beta: 1.2,
+        temporal: AoTemporalSettings { alpha: 0.05 },
+    }
+}
 
 fn hilbert_index(mut x: u32, mut y: u32) -> u32 {
     x &= 63;
@@ -38,42 +57,53 @@ fn spatio_temporal_noise(x: u32, y: u32, noise_index: u32) -> [f32; 2] {
 }
 
 #[test]
-fn gtao_uniforms_matches_intel_xegtao_constants_and_projection() {
+fn gtao_uniforms_carry_ao_settings_and_projection() {
     assert_eq!(size_of::<GtaoUniforms>() % 16, 0);
-    assert_eq!(size_of::<GtaoUniforms>(), 144);
+    assert_eq!(size_of::<GtaoUniforms>(), 160);
 
     let camera =
         Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: 60.0_f32.to_radians() };
-    let uniforms = GtaoUniforms::new(&camera, 1920, 1080, 0);
+    let settings = AoSettings {
+        enabled: true,
+        slices: 5,
+        steps_per_slice: 7,
+        radius: 1.25,
+        falloff_range: 0.4,
+        power: 1.7,
+        sample_distribution_power: 2.5,
+        thin_occluder_compensation: 0.3,
+        depth_mip_offset: 6.5,
+        denoise_blur_beta: 2.2,
+        temporal: AoTemporalSettings { alpha: 0.2 },
+    };
+    let uniforms = GtaoUniforms::new(&camera, 1920, 1080, 0, &settings);
     assert_eq!(uniforms.viewport_size, [1920, 1080]);
     assert!((uniforms.viewport_pixel_size[0] - 1.0 / 1920.0).abs() < 1e-8);
     assert!((uniforms.viewport_pixel_size[1] - 1.0 / 1080.0).abs() < 1e-8);
     assert_eq!(uniforms.max_mip, 4);
     assert_eq!(uniforms.depth_unpack_consts, [-Camera::NEAR, 0.0]);
-    assert_eq!(uniforms.effect_radius, 0.5);
-    assert_eq!(uniforms.effect_falloff_range, 0.615);
-    assert_eq!(uniforms.radius_multiplier, 1.457);
-    assert_eq!(uniforms.final_value_power, 2.2);
-    assert_eq!(uniforms.denoise_blur_beta, 1.2);
-    assert_eq!(uniforms.sample_distribution_power, 2.0);
-    assert_eq!(uniforms.thin_occluder_compensation, 0.0);
-    assert_eq!(uniforms.depth_mip_sampling_offset, 3.30);
+    assert_eq!(uniforms.radius, 1.25);
+    assert_eq!(uniforms.falloff_range, 0.4);
+    assert_eq!(uniforms.power, 1.7);
+    assert_eq!(uniforms.denoise_blur_beta, 2.2);
+    assert_eq!(uniforms.sample_distribution_power, 2.5);
+    assert_eq!(uniforms.thin_occluder_compensation, 0.3);
+    assert_eq!(uniforms.depth_mip_offset, 6.5);
+    assert_eq!(uniforms.slice_count, 5);
+    assert_eq!(uniforms.steps_per_slice, 7);
     assert_eq!(uniforms.noise_index, 0);
 
-    // Reversed-Z infinite depth unpacks to positive linear view-space depth.
     let sample_z = 3.0_f32;
     let screen_depth = Camera::NEAR / sample_z;
     let unpacked =
         uniforms.depth_unpack_consts[0] / (uniforms.depth_unpack_consts[1] - screen_depth);
     assert!((unpacked - sample_z).abs() < 1e-5, "unpacked = {unpacked}");
 
-    // Center pixel UV (0.5, 0.5) maps to (0, 0, +z) in XeGTAO view space.
     let center_x = 0.5 * uniforms.ndc_to_view_mul[0] + uniforms.ndc_to_view_add[0];
     let center_y = 0.5 * uniforms.ndc_to_view_mul[1] + uniforms.ndc_to_view_add[1];
     assert!(center_x.abs() < 1e-6, "center_x = {center_x}");
     assert!(center_y.abs() < 1e-6, "center_y = {center_y}");
 
-    // Top-right corner UV (1.0, 0.0) maps to (+tan_half_x, +tan_half_y).
     let tan_y = (30.0_f32.to_radians()).tan();
     let tan_x = tan_y * (1920.0 / 1080.0);
     assert!((uniforms.camera_tan_half_fov[0] - tan_x).abs() < 1e-5);
@@ -83,7 +113,6 @@ fn gtao_uniforms_matches_intel_xegtao_constants_and_projection() {
     assert!((tr_x - tan_x).abs() < 1e-5, "tr_x = {tr_x}, expected {tan_x}");
     assert!((tr_y - tan_y).abs() < 1e-5, "tr_y = {tr_y}, expected {tan_y}");
 
-    // NDCToViewMul_x_PixelSize matches Intel's pixel viewspace step formula.
     let expected_px_x = uniforms.ndc_to_view_mul[0] * uniforms.viewport_pixel_size[0];
     let expected_px_y = uniforms.ndc_to_view_mul[1] * uniforms.viewport_pixel_size[1];
     assert!((uniforms.ndc_to_view_mul_x_pixel_size[0] - expected_px_x).abs() < 1e-8);
@@ -154,7 +183,6 @@ fn gtao_mip_count_and_budget_scale_with_resolution() {
     assert_eq!(gtao_mip_size(1920, 1080, 4), (120, 67));
 
     let bytes_1080p = gtao_targets_bytes(1920, 1080);
-    // 3 full-res 4-byte targets + 5-mip depth pyramid (~1.333x) â‰ˆ 35.9 MiB.
     assert!(bytes_1080p > 35_000_000 && bytes_1080p < 37_000_000, "bytes_1080p = {bytes_1080p}");
 }
 
@@ -163,10 +191,10 @@ fn gtao_uniforms_cycles_noise_index_modulo_64() {
     let camera =
         Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: 60.0_f32.to_radians() };
     for frame in 0..130u32 {
-        let uniforms = GtaoUniforms::new(&camera, 1280, 720, frame);
+        let uniforms = GtaoUniforms::new(&camera, 1280, 720, frame, &medium_ao());
         assert_eq!(uniforms.noise_index, frame % 64, "frame {frame}");
     }
-    assert_eq!(GtaoUniforms::new(&camera, 1280, 720, u32::MAX).noise_index, 63);
+    assert_eq!(GtaoUniforms::new(&camera, 1280, 720, u32::MAX, &medium_ao()).noise_index, 63);
     let sample0 = spatio_temporal_noise(17, 29, 0);
     let sample1 = spatio_temporal_noise(17, 29, 1);
     let sample64 = spatio_temporal_noise(17, 29, 64);
@@ -554,14 +582,14 @@ return 0.05 / d;
 
     for frame in 0..FRAMES {
         let write_index = (frame as usize) % 2;
-        let uniforms = GtaoUniforms::new(&camera, WIDTH, HEIGHT, frame);
+        let uniforms = GtaoUniforms::new(&camera, WIDTH, HEIGHT, frame, &medium_ao());
         let taa_params = ScalarTaaParams::new(
             inv_view_projection,
             view_projection,
             WIDTH,
             HEIGHT,
             frame == 0,
-            GTAO_TEMPORAL_BLEND,
+            TemporalBlend { alpha: medium_ao().temporal.alpha, clamp: HistoryClamp::MinMax },
         );
         queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         queue.write_buffer(&taa_uniform_buffer, 0, bytemuck::bytes_of(&taa_params));

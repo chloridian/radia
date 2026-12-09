@@ -26,7 +26,8 @@ use crate::{
     request::{
         CVarValue, CameraChange, CaptureArgs, CaptureTarget, Change, ChangeId, ChangeStatus,
         CompareCapturesArgs, LogLevel, LogQuery, MAX_READ_PIXELS, MapTarget, PAGE_LIMIT,
-        PROFILE_FRAMES, Page, ProfileQuery, Read, ReadPixelsArgs, Reply, Request, ToolError,
+        PROFILE_FRAMES, Page, ProfileQuery, Read, ReadPixelsArgs, RenderSizeChange, Reply, Request,
+        ToolError,
     },
 };
 
@@ -101,6 +102,19 @@ struct SetCameraArgs {
     position: Option<[f32; 3]>,
     #[schemars(description = "Direction to look in. Can't be zero; pitch is limited to 89°.")]
     forward: Option<[f32; 3]>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetRenderSizeArgs {
+    #[schemars(
+        description = "Fixed render width in pixels, from 256 to 4096. Give with height, or omit both to follow the window."
+    )]
+    width: Option<u32>,
+    #[schemars(
+        description = "Fixed render height in pixels, from 256 to 4096. Give with width, or omit both to follow the window."
+    )]
+    height: Option<u32>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -183,7 +197,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Gets the current frame, build type, camera, console variables, the open map's saved views, GPU capabilities, device status, benchmark status and draw errors. In dev builds, set check_shaders to run an immediate shader check first."
+        description = "Gets the current frame, build type, camera, console variables, the open map's saved views, GPU capabilities, device status, benchmark status, render size and draw errors. In dev builds, set check_shaders to run an immediate shader check first."
     )]
     async fn get_state(
         &self,
@@ -233,7 +247,27 @@ impl Tools {
     }
 
     #[tool(
-        description = "Lists console variables with their value, type, range or choices, help and the layer the value comes from."
+        description = "Renders at a fixed size, or follows the window when width and height are omitted. r.render_scale still applies. Returns the change ID and the first frame that uses it."
+    )]
+    async fn set_render_size(
+        &self,
+        Parameters(args): Parameters<SetRenderSizeArgs>,
+        cancel: CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        let size = match (args.width, args.height) {
+            (None, None) => RenderSizeChange::Window,
+            (Some(width), Some(height)) => RenderSizeChange::Fixed { width, height },
+            _ => {
+                return Ok(failed(&ToolError::InvalidArguments(
+                    "give both width and height, or neither".to_owned(),
+                )));
+            }
+        };
+        self.change(Change::RenderSize(size), cancel).await
+    }
+
+    #[tool(
+        description = "Lists console variables with their value, type, range or names, help and the layer the value comes from."
     )]
     async fn get_cvars(
         &self,

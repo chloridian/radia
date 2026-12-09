@@ -1,11 +1,12 @@
 use std::ops::RangeInclusive;
 
-use cvars::{CVar, Choice, Field, Kind, Range, Value, ValueError};
+use cvars::{CVar, Enumeration};
 use glam::Vec3;
 
 use crate::frame::SurfaceSize;
 
 pub const RENDER_SIDE: RangeInclusive<u32> = 256..=4096;
+pub const RENDER_SCALE: RangeInclusive<f64> = 0.5..=2.0;
 pub const EV100: RangeInclusive<f64> = -10.0..=24.0;
 pub const SUN_ELEVATION_DEGREES: RangeInclusive<f64> = -90.0..=90.0;
 pub const SUN_AZIMUTH_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
@@ -14,69 +15,296 @@ pub const SKY_INTENSITY: RangeInclusive<f64> = 0.0..=100_000.0;
 pub const SKY_ROTATION_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
 const SATURATION_EXPOSURE_SCALE: f32 = 1.2;
 
-pub const RENDER_CVARS: &[CVar<RenderSettings>] = &[
-    CVar::new("r.post_process.tone_mapper", "Tone mapping curve.", |s| &mut s.tone_mapper),
-    CVar::float("r.exposure.ev100", "Exposure as EV100.", EV100, |s| &mut s.ev100),
-    CVar::new("r.viewmode", "What the frame shows: the lit image or one debug view.", |s| {
-        &mut s.view_mode
-    }),
-    CVar::new("r.shadow.enabled", "Sun shadows.", |s| &mut s.shadows),
-    CVar::new("r.shadow.contact.enabled", "Screen-space contact shadows.", |s| {
-        &mut s.contact_shadows
-    }),
-    CVar::new("r.ao.enabled", "Ground-truth ambient occlusion.", |s| &mut s.ambient_occlusion),
-    CVar::new("r.render_size", "Render resolution: window, or a fixed WIDTHxHEIGHT.", |s| {
-        &mut s.render_size
-    }),
-];
+pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
+    vec![
+        CVar::enumeration("r.post_process.tone_mapper", "Tone mapping curve.", |s| {
+            &mut s.tone_mapper
+        }),
+        CVar::float("r.exposure.ev100", "Exposure as EV100.", EV100, |s| &mut s.ev100),
+        CVar::enumeration(
+            "r.view_mode",
+            "What the frame shows: the lit image or one debug view.",
+            |s| &mut s.view_mode,
+        ),
+        CVar::bool("r.shadow.enabled", "Sun shadows.", |s| &mut s.shadow.enabled),
+        CVar::bool("r.shadow.contact.enabled", "Screen-space contact shadows.", |s| {
+            &mut s.shadow.contact.enabled
+        }),
+        CVar::int(
+            "r.shadow.contact.step_count",
+            "Pixels each contact shadow ray marches toward the sun.",
+            16..=188,
+            |s| &mut s.shadow.contact.step_count,
+        ),
+        CVar::float(
+            "r.shadow.contact.thickness",
+            "Depth thickness assumed behind each surface.",
+            0.0001..=0.1,
+            |s| &mut s.shadow.contact.thickness,
+        ),
+        CVar::float(
+            "r.shadow.contact.contrast",
+            "Edge contrast of contact shadows.",
+            1.0..=16.0,
+            |s| &mut s.shadow.contact.contrast,
+        ),
+        CVar::float(
+            "r.shadow.contact.bilinear_threshold",
+            "Depth difference above which contact shadows sample without bilinear filtering.",
+            0.0..=1.0,
+            |s| &mut s.shadow.contact.bilinear_threshold,
+        ),
+        CVar::float(
+            "r.shadow.contact.opacity",
+            "Contact shadow opacity: 0 is none, 1 is full.",
+            0.0..=1.0,
+            |s| &mut s.shadow.contact.opacity,
+        ),
+        CVar::int(
+            "r.shadow.csm.resolution",
+            "Cascade shadow map resolution in texels.",
+            512..=8192,
+            |s| &mut s.shadow.csm.resolution,
+        ),
+        CVar::int(
+            "r.shadow.csm.max_cascades",
+            "Maximum number of sun shadow cascades.",
+            1..=4,
+            |s| &mut s.shadow.csm.max_cascades,
+        ),
+        CVar::float(
+            "r.shadow.csm.distance",
+            "Distance in meters that cascade shadows cover.",
+            20.0..=1000.0,
+            |s| &mut s.shadow.csm.distance,
+        ),
+        CVar::float(
+            "r.shadow.csm.split_lambda",
+            "Cascade split distribution: 0 is uniform, 1 is logarithmic.",
+            0.0..=1.0,
+            |s| &mut s.shadow.csm.split_lambda,
+        ),
+        CVar::float(
+            "r.shadow.csm.blend_fraction",
+            "Fraction of each cascade blended into the next.",
+            0.0..=0.5,
+            |s| &mut s.shadow.csm.blend_fraction,
+        ),
+        CVar::float(
+            "r.shadow.csm.fade_fraction",
+            "Fraction of the shadow distance over which cascade shadows fade out.",
+            0.0..=0.5,
+            |s| &mut s.shadow.csm.fade_fraction,
+        ),
+        CVar::bool(
+            "r.shadow.csm.cache",
+            "Reuse the static shadow casters of the far cascades across frames.",
+            |s| &mut s.shadow.csm.cache,
+        ),
+        CVar::float(
+            "r.shadow.csm.cache_margin",
+            "Radius scale of cached cascades; larger values rebuild less often at lower texel density.",
+            1.0..=2.0,
+            |s| &mut s.shadow.csm.cache_margin,
+        ),
+        CVar::float(
+            "r.shadow.csm.caster_padding",
+            "Distance in meters toward the sun beyond each cascade from which casters still cast shadows.",
+            0.0..=1000.0,
+            |s| &mut s.shadow.csm.caster_padding,
+        ),
+        CVar::int(
+            "r.shadow.filter.blocker_samples",
+            "Shadow map samples per pixel in the soft shadow blocker search.",
+            4..=64,
+            |s| &mut s.shadow.filter.blocker_samples,
+        ),
+        CVar::int(
+            "r.shadow.filter.pcf_samples",
+            "Shadow map comparisons per pixel in the soft shadow filter.",
+            4..=64,
+            |s| &mut s.shadow.filter.pcf_samples,
+        ),
+        CVar::float(
+            "r.shadow.filter.max_penumbra",
+            "Widest soft shadow penumbra in meters.",
+            0.0..=4.0,
+            |s| &mut s.shadow.filter.max_penumbra,
+        ),
+        CVar::float(
+            "r.shadow.filter.min_texels",
+            "Smallest soft shadow filter radius in shadow map texels.",
+            0.5..=8.0,
+            |s| &mut s.shadow.filter.min_texels,
+        ),
+        CVar::float(
+            "r.shadow.filter.cone_angle",
+            "Half angle in degrees of the receiver cone that separates blockers from the receiving surface.",
+            1.0..=45.0,
+            |s| &mut s.shadow.filter.cone_angle,
+        ),
+        CVar::float(
+            "r.shadow.filter.blocker_distance_scale",
+            "Scale on the estimated blocker distance; lower values give tighter penumbrae.",
+            0.1..=1.0,
+            |s| &mut s.shadow.filter.blocker_distance_scale,
+        ),
+        CVar::float(
+            "r.shadow.filter.max_compare_offset",
+            "Largest depth offset in meters that the soft shadow filter applies to a comparison.",
+            0.0..=2.0,
+            |s| &mut s.shadow.filter.max_compare_offset,
+        ),
+        CVar::float(
+            "r.shadow.filter.max_compare_offset_fraction",
+            "Largest comparison depth offset as a fraction of the blocker distance.",
+            0.0..=1.0,
+            |s| &mut s.shadow.filter.max_compare_offset_fraction,
+        ),
+        CVar::float(
+            "r.shadow.bias.normal",
+            "Receiver offset along the surface normal in shadow map texels.",
+            0.0..=4.0,
+            |s| &mut s.shadow.bias.normal,
+        ),
+        CVar::float(
+            "r.shadow.bias.normal_slope",
+            "Extra normal offset in shadow map texels at grazing sun angles.",
+            0.0..=8.0,
+            |s| &mut s.shadow.bias.normal_slope,
+        ),
+        CVar::float(
+            "r.shadow.bias.depth",
+            "Receiver depth offset toward the sun in shadow map texels.",
+            0.0..=4.0,
+            |s| &mut s.shadow.bias.depth,
+        ),
+        CVar::float(
+            "r.shadow.temporal.alpha",
+            "Weight of the current frame in the sun shadow history.",
+            0.01..=1.0,
+            |s| &mut s.shadow.temporal.alpha,
+        ),
+        CVar::float(
+            "r.shadow.temporal.variance_gamma",
+            "Width of the sun shadow history clamp in standard deviations.",
+            0.5..=4.0,
+            |s| &mut s.shadow.temporal.variance_gamma,
+        ),
+        CVar::bool("r.ao.enabled", "Ground-truth ambient occlusion.", |s| &mut s.ao.enabled),
+        CVar::int(
+            "r.ao.slices",
+            "Directions per pixel that ambient occlusion searches.",
+            1..=16,
+            |s| &mut s.ao.slices,
+        ),
+        CVar::int(
+            "r.ao.steps_per_slice",
+            "Depth samples along each ambient occlusion direction.",
+            1..=8,
+            |s| &mut s.ao.steps_per_slice,
+        ),
+        CVar::float("r.ao.radius", "Ambient occlusion search radius in meters.", 0.05..=5.0, |s| {
+            &mut s.ao.radius
+        }),
+        CVar::float(
+            "r.ao.falloff_range",
+            "Fraction of the radius over which occlusion fades out.",
+            0.05..=1.0,
+            |s| &mut s.ao.falloff_range,
+        ),
+        CVar::float(
+            "r.ao.power",
+            "Exponent on visibility; higher values darken occlusion.",
+            0.5..=5.0,
+            |s| &mut s.ao.power,
+        ),
+        CVar::float(
+            "r.ao.sample_distribution_power",
+            "Concentration of samples near the pixel; 1 is uniform.",
+            1.0..=3.0,
+            |s| &mut s.ao.sample_distribution_power,
+        ),
+        CVar::float(
+            "r.ao.thin_occluder_compensation",
+            "How much thin occluders are treated as open behind; reduces haloing.",
+            0.0..=0.7,
+            |s| &mut s.ao.thin_occluder_compensation,
+        ),
+        CVar::float(
+            "r.ao.depth_mip_offset",
+            "Bias toward finer depth mips when sampling; higher is sharper and slower.",
+            0.0..=30.0,
+            |s| &mut s.ao.depth_mip_offset,
+        ),
+        CVar::float(
+            "r.ao.denoise_blur_beta",
+            "Strength of the edge-aware ambient occlusion blur.",
+            0.0..=4.0,
+            |s| &mut s.ao.denoise_blur_beta,
+        ),
+        CVar::float(
+            "r.ao.temporal.alpha",
+            "Weight of the current frame in the ambient occlusion history.",
+            0.01..=1.0,
+            |s| &mut s.ao.temporal.alpha,
+        ),
+        CVar::float(
+            "r.render_scale",
+            "Render resolution as a multiple of the output size.",
+            RENDER_SCALE,
+            |s| &mut s.render_scale,
+        ),
+    ]
+}
 
-pub const ENVIRONMENT_CVARS: &[CVar<Environment>] = &[
-    CVar::float(
-        "env.sun.elevation",
-        "Sun height above the horizon in degrees.",
-        SUN_ELEVATION_DEGREES,
-        |s: &mut Environment| &mut s.sun.elevation_degrees,
-    )
-    .scene(),
-    CVar::float(
-        "env.sun.azimuth",
-        "Sun compass direction in degrees.",
-        SUN_AZIMUTH_DEGREES,
-        |s: &mut Environment| &mut s.sun.azimuth_degrees,
-    )
-    .scene(),
-    CVar::float(
-        "env.sun.color",
-        "Sun color, 0 to 1 per channel.",
-        0.0..=1.0,
-        |s: &mut Environment| &mut s.sun.color,
-    )
-    .scene(),
-    CVar::float(
-        "env.sun.illuminance",
-        "Sun illuminance in lux.",
-        ILLUMINANCE,
-        |s: &mut Environment| &mut s.sun.illuminance,
-    )
-    .scene(),
-    CVar::float(
-        "env.sky.intensity",
-        "Environment map intensity multiplier.",
-        SKY_INTENSITY,
-        |s: &mut Environment| &mut s.sky_intensity,
-    )
-    .scene(),
-    CVar::float(
-        "env.sky.rotation",
-        "Environment map rotation in degrees.",
-        SKY_ROTATION_DEGREES,
-        |s: &mut Environment| &mut s.sky_rotation_degrees,
-    )
-    .scene(),
-];
+pub fn environment_cvars() -> Vec<CVar<Environment>> {
+    vec![
+        CVar::float(
+            "env.sun.elevation",
+            "Sun height above the horizon in degrees.",
+            SUN_ELEVATION_DEGREES,
+            |s: &mut Environment| &mut s.sun.elevation_degrees,
+        )
+        .scene(),
+        CVar::float(
+            "env.sun.azimuth",
+            "Sun compass direction in degrees.",
+            SUN_AZIMUTH_DEGREES,
+            |s: &mut Environment| &mut s.sun.azimuth_degrees,
+        )
+        .scene(),
+        CVar::color("env.sun.color", "Sun color, 0 to 1 per channel.", |s: &mut Environment| {
+            &mut s.sun.color
+        })
+        .scene(),
+        CVar::float(
+            "env.sun.illuminance",
+            "Sun illuminance in lux.",
+            ILLUMINANCE,
+            |s: &mut Environment| &mut s.sun.illuminance,
+        )
+        .scene(),
+        CVar::float(
+            "env.sky.intensity",
+            "Environment map intensity multiplier.",
+            SKY_INTENSITY,
+            |s: &mut Environment| &mut s.sky_intensity,
+        )
+        .scene(),
+        CVar::float(
+            "env.sky.rotation",
+            "Environment map rotation in degrees.",
+            SKY_ROTATION_DEGREES,
+            |s: &mut Environment| &mut s.sky_rotation_degrees,
+        )
+        .scene(),
+    ]
+}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToneMapper {
+    #[default]
     AgX,
     PbrNeutral,
 }
@@ -90,13 +318,14 @@ impl ToneMapper {
     }
 }
 
-impl Choice for ToneMapper {
-    const CHOICES: &'static [(&'static str, Self)] =
+impl Enumeration for ToneMapper {
+    const NAMES: &'static [(&'static str, Self)] =
         &[("agx", Self::AgX), ("pbr_neutral", Self::PbrNeutral)];
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewMode {
+    #[default]
     Lit,
     BaseColor,
     WorldNormal,
@@ -128,8 +357,8 @@ impl ViewMode {
     }
 }
 
-impl Choice for ViewMode {
-    const CHOICES: &'static [(&'static str, Self)] = &[
+impl Enumeration for ViewMode {
+    const NAMES: &'static [(&'static str, Self)] = &[
         ("lit", Self::Lit),
         ("base_color", Self::BaseColor),
         ("world_normal", Self::WorldNormal),
@@ -150,37 +379,20 @@ pub enum RenderSize {
     Fixed(SurfaceSize),
 }
 
-impl Field for RenderSize {
-    fn kind(&self) -> Kind {
-        Kind::Text("window or WIDTHxHEIGHT")
-    }
-
-    fn value(&self) -> Value {
-        Value::Text(match self {
-            Self::Window => "window".to_owned(),
-            Self::Fixed(size) => format!("{}x{}", size.width, size.height),
-        })
-    }
-
-    fn set(&mut self, value: &Value, range: &Range) -> Result<(), ValueError> {
-        if *range != Range::Any {
-            return Err(ValueError::RangeMismatch);
-        }
-        let Value::Text(text) = value else {
-            return Err(ValueError::WrongType("window or WIDTHxHEIGHT"));
+impl RenderSize {
+    pub fn resolve(self, scale: f32, window: SurfaceSize) -> SurfaceSize {
+        let base = match self {
+            Self::Window => window,
+            Self::Fixed(size) => size,
         };
-        *self = parse_render_size(text).ok_or_else(|| {
-            ValueError::Invalid(format!(
-                "must be window or WIDTHxHEIGHT, each side from {} to {}",
-                RENDER_SIDE.start(),
-                RENDER_SIDE.end()
-            ))
-        })?;
-        Ok(())
+        let side = |side: u32| {
+            (((side as f32) * scale).round() as u32).clamp(*RENDER_SIDE.start(), *RENDER_SIDE.end())
+        };
+        SurfaceSize::new(side(base.width.get()), side(base.height.get())).unwrap_or(window)
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sun {
     pub elevation_degrees: f32,
     pub azimuth_degrees: f32,
@@ -196,37 +408,99 @@ impl Sun {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Environment {
     pub sun: Sun,
     pub sky_intensity: f32,
     pub sky_rotation_degrees: f32,
 }
 
-impl Default for Environment {
-    fn default() -> Self {
-        Self {
-            sun: Sun {
-                elevation_degrees: 63.4,
-                azimuth_degrees: 53.1,
-                color: Vec3::ONE,
-                illuminance: 100_000.0,
-            },
-            sky_intensity: 1.0,
-            sky_rotation_degrees: 0.0,
-        }
-    }
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ContactShadowSettings {
+    pub enabled: bool,
+    pub step_count: u32,
+    pub thickness: f32,
+    pub contrast: f32,
+    pub bilinear_threshold: f32,
+    pub opacity: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CascadeSettings {
+    pub resolution: u32,
+    pub max_cascades: u32,
+    pub distance: f32,
+    pub split_lambda: f32,
+    pub blend_fraction: f32,
+    pub fade_fraction: f32,
+    pub cache: bool,
+    pub cache_margin: f32,
+    pub caster_padding: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShadowFilterSettings {
+    pub blocker_samples: u32,
+    pub pcf_samples: u32,
+    pub max_penumbra: f32,
+    pub min_texels: f32,
+    pub cone_angle: f32,
+    pub blocker_distance_scale: f32,
+    pub max_compare_offset: f32,
+    pub max_compare_offset_fraction: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShadowBiasSettings {
+    pub normal: f32,
+    pub normal_slope: f32,
+    pub depth: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShadowTemporalSettings {
+    pub alpha: f32,
+    pub variance_gamma: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShadowSettings {
+    pub enabled: bool,
+    pub csm: CascadeSettings,
+    pub filter: ShadowFilterSettings,
+    pub bias: ShadowBiasSettings,
+    pub temporal: ShadowTemporalSettings,
+    pub contact: ContactShadowSettings,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AoTemporalSettings {
+    pub alpha: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AoSettings {
+    pub enabled: bool,
+    pub slices: u32,
+    pub steps_per_slice: u32,
+    pub radius: f32,
+    pub falloff_range: f32,
+    pub power: f32,
+    pub sample_distribution_power: f32,
+    pub thin_occluder_compensation: f32,
+    pub depth_mip_offset: f32,
+    pub denoise_blur_beta: f32,
+    pub temporal: AoTemporalSettings,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RenderSettings {
     pub tone_mapper: ToneMapper,
     pub ev100: f32,
     pub view_mode: ViewMode,
-    pub shadows: bool,
-    pub contact_shadows: bool,
-    pub ambient_occlusion: bool,
-    pub render_size: RenderSize,
+    pub shadow: ShadowSettings,
+    pub ao: AoSettings,
+    pub render_scale: f32,
 }
 
 impl RenderSettings {
@@ -235,89 +509,37 @@ impl RenderSettings {
     }
 }
 
-impl Default for RenderSettings {
-    fn default() -> Self {
-        Self {
-            tone_mapper: ToneMapper::AgX,
-            ev100: 15.0,
-            view_mode: ViewMode::Lit,
-            shadows: true,
-            contact_shadows: true,
-            ambient_occlusion: true,
-            render_size: RenderSize::Window,
-        }
-    }
-}
-
-fn parse_render_size(text: &str) -> Option<RenderSize> {
-    if text == "window" {
-        return Some(RenderSize::Window);
-    }
-    let (width, height) = text.split_once('x')?;
-    let (width, height) = (width.parse::<u32>().ok()?, height.parse::<u32>().ok()?);
-    if !RENDER_SIDE.contains(&width) || !RENDER_SIDE.contains(&height) {
-        return None;
-    }
-    SurfaceSize::new(width, height).map(RenderSize::Fixed)
-}
-
 #[cfg(test)]
 mod tests {
-    use cvars::{Registry, Section};
-
     use super::*;
 
     #[test]
-    fn default_enables_ambient_occlusion_and_maps_view_mode() {
-        assert!(RenderSettings::default().ambient_occlusion);
+    fn ambient_occlusion_view_mode_maps_to_shader_value() {
         assert_eq!(ViewMode::AmbientOcclusion.shader_value(), 10);
     }
 
     #[test]
-    fn render_size_parses_window_and_fixed_sizes() {
+    fn render_size_resolves_scale_and_clamps() {
+        let size = |width, height| SurfaceSize::new(width, height).unwrap();
         let cases = [
-            ("window", Some(RenderSize::Window)),
-            ("1920x1080", SurfaceSize::new(1920, 1080).map(RenderSize::Fixed)),
-            ("256x4096", SurfaceSize::new(256, 4096).map(RenderSize::Fixed)),
-            ("255x1080", None),
-            ("1920x0", None),
-            ("1920", None),
-            ("x", None),
-            ("big", None),
+            (RenderSize::Window, 1.0, size(1920, 1080), size(1920, 1080)),
+            (RenderSize::Window, 0.5, size(1920, 1080), size(960, 540)),
+            (RenderSize::Window, 2.0, size(1920, 1080), size(3840, 2160)),
+            (RenderSize::Window, 2.0, size(2560, 1440), size(4096, 2880)),
+            (RenderSize::Fixed(size(1920, 1080)), 0.5, size(800, 600), size(960, 540)),
+            (RenderSize::Window, 0.5, size(300, 300), size(256, 256)),
         ];
-        for (text, expected) in cases {
-            let mut size = RenderSize::Window;
-            let result = size.set(&Value::Text(text.to_owned()), &Range::Any);
-            match expected {
-                Some(expected) => {
-                    assert_eq!(result, Ok(()), "{text}");
-                    assert_eq!(size, expected, "{text}");
-                    assert_eq!(size.value(), Value::Text(text.to_owned()), "{text}");
-                }
-                None => assert!(result.is_err(), "{text} was accepted"),
-            }
+        for (render_size, scale, window, expected) in cases {
+            assert_eq!(render_size.resolve(scale, window), expected, "{render_size:?} {scale}");
         }
-    }
-
-    #[test]
-    fn render_cvars_build_a_registry() {
-        assert!(
-            Registry::new(RenderSettings::default(), [Section::new(RENDER_CVARS, |s| s)]).is_ok()
-        );
-    }
-
-    #[test]
-    fn environment_cvars_build_a_registry() {
-        assert!(
-            Registry::new(Environment::default(), [Section::new(ENVIRONMENT_CVARS, |s| s)]).is_ok()
-        );
     }
 
     #[test]
     fn sun_angles_point_toward_the_sun() {
         let cases = [(90.0, 0.0, Vec3::Y), (0.0, 0.0, Vec3::Z), (0.0, 90.0, Vec3::X)];
         for (elevation_degrees, azimuth_degrees, expected) in cases {
-            let sun = Sun { elevation_degrees, azimuth_degrees, ..Environment::default().sun };
+            let sun =
+                Sun { elevation_degrees, azimuth_degrees, color: Vec3::ONE, illuminance: 1.0 };
             let to_light = sun.to_light();
             assert!(
                 to_light.abs_diff_eq(expected, 1e-5),

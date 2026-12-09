@@ -36,10 +36,12 @@ The server only accepts requests that look like a local agent's.
 
 | Tool | What it does |
 | --- | --- |
-| `get_state` | Frame ID, build type, open map and loading status, camera, settings, per-map saved views, capabilities, draw error, device generation and recovery, recording and benchmark status. Debug builds can also run a shader check |
+| `get_state` | Frame ID, build type, open map and loading status, camera, console variables, render size (`null` follows the window), per-map saved views, capabilities, draw error, device generation and recovery, recording and benchmark status. Debug builds can also run a shader check |
 | `get_change` | Status of one of the last 256 changes: `waiting`, `applied` with its `FrameId`, `failed`, `not_applied` or `unknown` |
 | `set_camera` | Jumps to a named saved view from `get_state` (applying its field of view if set) or a validated position and forward vector. Returns a `ChangeId` and the first `FrameId` that shows it |
-| `set_settings`, `reset_settings` | Applies a validated settings patch all at once, or restores the defaults |
+| `get_cvars` | Lists console variables with value, kind (`bool`, `int`, `float`, `enumeration`, `vec2`, `vec3`, `vec4` or `color`), range or variant `names`, help and source layer (`default`, `scalability`, `map`, `user` or `session`), filtered by an optional name prefix |
+| `set_cvars`, `reset_cvars` | Sets console variables on the Session layer as one validated batch, or clears Session (and User with `user: true`). Returns a `ChangeId` |
+| `set_render_size` | Renders at a fixed `width` and `height` (both or neither, each 256 to 4096) or follows the window when both are omitted; `r.render_scale` still applies. Returns a `ChangeId` |
 | `list_maps` | Lists library map names and paths (1 to 100 per page) plus up to 10 recently opened maps |
 | `open_map` | Opens a map by library `name` (including `"test"`) or local `path`. Pass `wait: true` to wait for loading to finish within `WAIT_LIMIT` |
 | `list_objects` | Lists objects with their transforms, mesh keys and material keys, 1 to 100 per page |
@@ -68,7 +70,7 @@ Every tool failure is a `ToolError`. Its message starts with a stable code.
 | `map_loading` | The operation can't start while a map is still loading |
 | `superseded` | A newer `open_map` request replaced this one before it finished |
 | `window_hidden` | The capture's target frame can't be reached while the window is hidden |
-| `benchmark_running` | A benchmark is running. `open_map`, `capture`, `start_recording`, `stop_recording`, `set_camera`, `set_settings`, `reset_settings` and `start_benchmark` return it |
+| `benchmark_running` | A benchmark is running. `open_map`, `capture`, `start_recording`, `stop_recording`, `set_camera`, `set_cvars`, `reset_cvars`, `set_render_size`, `set_environment` and `start_benchmark` return it |
 | `no_working_shaders` | No shader has compiled yet |
 | `shader_error` | The current shaders don't compile |
 | `device_lost` | The GPU device was lost |
@@ -83,4 +85,4 @@ Every tool failure is a `ToolError`. Its message starts with a stable code.
 
 - It keeps up to `MAX_CAPTURES = 8` captures. `CaptureId`s only increase and are never reused.
 - `MAX_CAPTURE_RAM = 256 MiB` covers raw pixels, encoded PNGs, difference images and work in progress. Each job reserves its worst case before it starts. To make room, the store evicts the oldest capture that no comparison is using.
-- The `capture` thread encodes PNGs. A PNG over 16 MiB fails with a suggestion to lower the render size.
+- The `capture` thread encodes PNGs. A PNG over 16 MiB fails with a suggestion to capture at a smaller size with `set_render_size`.
