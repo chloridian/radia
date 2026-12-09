@@ -14,7 +14,6 @@ var<workgroup> g_scratch_depths: array<array<f32, 8>, 8>;
 
 fn xe_gtao_screen_space_to_view_space_depth(screen_depth: f32) -> f32 {
     let denom = params.depth_unpack_consts.y - screen_depth;
-    // Infinite reversed-Z maps sky to screen_depth == 0; avoid (-near) / +0.0 == -inf.
     if abs(denom) < 1e-7 {
         return DEPTH_CLAMP_MAX;
     }
@@ -28,9 +27,9 @@ fn xe_gtao_clamp_depth(depth: f32) -> f32 {
 fn xe_gtao_depth_mip_filter(depth0: f32, depth1: f32, depth2: f32, depth3: f32) -> f32 {
     let max_depth = max(max(depth0, depth1), max(depth2, depth3));
 
-    let effect_radius = DEPTH_RANGE_SCALE_FACTOR * params.effect_radius * params.radius_multiplier;
-    let falloff_range = params.effect_falloff_range * effect_radius;
-    let falloff_from = effect_radius * (1.0 - params.effect_falloff_range);
+    let radius = DEPTH_RANGE_SCALE_FACTOR * params.radius;
+    let falloff_range = params.falloff_range * radius;
+    let falloff_from = radius * (1.0 - params.falloff_range);
     let falloff_mul = -1.0 / falloff_range;
     let falloff_add = falloff_from / falloff_range + 1.0;
 

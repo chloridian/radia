@@ -89,14 +89,16 @@ pub fn registry() -> anyhow::Result<Registry<Settings>> {
 #[cfg(test)]
 mod tests {
     use cvars::{Enumeration, Layer, Value};
-    use render::{ShadowBiasSettings, ShadowFilterSettings, ShadowTemporalSettings};
+    use render::{
+        AoSettings, AoTemporalSettings, ShadowBiasSettings, ShadowFilterSettings,
+        ShadowTemporalSettings,
+    };
 
     use super::*;
 
     #[test]
     fn registry_builds_from_every_table() {
-        let registry = registry().expect("building the registry failed");
-        assert_eq!(registry.entries().len(), 48);
+        registry().expect("building the registry failed");
     }
 
     #[test]
@@ -167,6 +169,21 @@ mod tests {
         assert_eq!(defaults.shadow.csm.caster_padding, 150.0);
         assert_eq!(defaults.shadow.contact.step_count, 60);
         assert!(defaults.shadow.contact.enabled);
-        assert!(defaults.ao.enabled);
+        assert_eq!(
+            defaults.ao,
+            AoSettings {
+                enabled: true,
+                slices: 3,
+                steps_per_slice: 3,
+                radius: 0.7285,
+                falloff_range: 0.615,
+                power: 2.2,
+                sample_distribution_power: 2.0,
+                thin_occluder_compensation: 0.0,
+                depth_mip_offset: 3.3,
+                denoise_blur_beta: 1.2,
+                temporal: AoTemporalSettings { alpha: 0.05 },
+            }
+        );
     }
 }

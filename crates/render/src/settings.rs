@@ -192,6 +192,63 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
             |s| &mut s.shadow.temporal.variance_gamma,
         ),
         CVar::bool("r.ao.enabled", "Ground-truth ambient occlusion.", |s| &mut s.ao.enabled),
+        CVar::int(
+            "r.ao.slices",
+            "Directions per pixel that ambient occlusion searches.",
+            1..=16,
+            |s| &mut s.ao.slices,
+        ),
+        CVar::int(
+            "r.ao.steps_per_slice",
+            "Depth samples along each ambient occlusion direction.",
+            1..=8,
+            |s| &mut s.ao.steps_per_slice,
+        ),
+        CVar::float("r.ao.radius", "Ambient occlusion search radius in meters.", 0.05..=5.0, |s| {
+            &mut s.ao.radius
+        }),
+        CVar::float(
+            "r.ao.falloff_range",
+            "Fraction of the radius over which occlusion fades out.",
+            0.05..=1.0,
+            |s| &mut s.ao.falloff_range,
+        ),
+        CVar::float(
+            "r.ao.power",
+            "Exponent on visibility; higher values darken occlusion.",
+            0.5..=5.0,
+            |s| &mut s.ao.power,
+        ),
+        CVar::float(
+            "r.ao.sample_distribution_power",
+            "Concentration of samples near the pixel; 1 is uniform.",
+            1.0..=3.0,
+            |s| &mut s.ao.sample_distribution_power,
+        ),
+        CVar::float(
+            "r.ao.thin_occluder_compensation",
+            "How much thin occluders are treated as open behind; reduces haloing.",
+            0.0..=0.7,
+            |s| &mut s.ao.thin_occluder_compensation,
+        ),
+        CVar::float(
+            "r.ao.depth_mip_offset",
+            "Bias toward finer depth mips when sampling; higher is sharper and slower.",
+            0.0..=30.0,
+            |s| &mut s.ao.depth_mip_offset,
+        ),
+        CVar::float(
+            "r.ao.denoise_blur_beta",
+            "Strength of the edge-aware ambient occlusion blur.",
+            0.0..=4.0,
+            |s| &mut s.ao.denoise_blur_beta,
+        ),
+        CVar::float(
+            "r.ao.temporal.alpha",
+            "Weight of the current frame in the ambient occlusion history.",
+            0.01..=1.0,
+            |s| &mut s.ao.temporal.alpha,
+        ),
         CVar::float(
             "r.render_scale",
             "Render resolution as a multiple of the output size.",
@@ -417,8 +474,23 @@ pub struct ShadowSettings {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AoTemporalSettings {
+    pub alpha: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AoSettings {
     pub enabled: bool,
+    pub slices: u32,
+    pub steps_per_slice: u32,
+    pub radius: f32,
+    pub falloff_range: f32,
+    pub power: f32,
+    pub sample_distribution_power: f32,
+    pub thin_occluder_compensation: f32,
+    pub depth_mip_offset: f32,
+    pub denoise_blur_beta: f32,
+    pub temporal: AoTemporalSettings,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

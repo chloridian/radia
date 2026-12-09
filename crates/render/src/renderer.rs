@@ -36,9 +36,8 @@ use crate::{
     passes::{
         culling::{HiZBuild, IndirectList, hiz_mip_count},
         gtao::{
-            GTAO_DENOISE_TILE_WIDTH, GTAO_PREFILTER_TILE_SIZE, GTAO_TEMPORAL_BLEND,
-            GTAO_WORKGROUP_SIZE, GtaoError, GtaoResources, GtaoTaaResetState, GtaoUniforms,
-            should_reset_gtao_taa,
+            GTAO_DENOISE_TILE_WIDTH, GTAO_PREFILTER_TILE_SIZE, GTAO_WORKGROUP_SIZE, GtaoError,
+            GtaoResources, GtaoTaaResetState, GtaoUniforms, should_reset_gtao_taa,
         },
         ibl::{
             BRDF_LUT_SIZE, ENV_CUBE_FACES, ENV_CUBE_SIZE, EnvironmentMap, IBL_WORKGROUP_SIZE,
@@ -1156,15 +1155,20 @@ impl Renderer {
             } else {
                 self.prev_view_projection.unwrap_or(view_projection)
             };
-            let gtao_params =
-                GtaoUniforms::new(target.camera, width, height, self.gtao_frame_index);
+            let gtao_params = GtaoUniforms::new(
+                target.camera,
+                width,
+                height,
+                self.gtao_frame_index,
+                &settings.ao,
+            );
             let gtao_taa_params = ScalarTaaParams::new(
                 inv_view_projection,
                 prev_view_projection,
                 width,
                 height,
                 gtao_taa_reset,
-                GTAO_TEMPORAL_BLEND,
+                TemporalBlend { alpha: settings.ao.temporal.alpha, clamp: HistoryClamp::MinMax },
             );
             gpu.queue.write_buffer(&self.gtao_uniforms, 0, bytemuck::bytes_of(&gtao_params));
             gpu.queue.write_buffer(
