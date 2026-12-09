@@ -224,10 +224,16 @@ impl ShadowMapTargets {
     }
 }
 
+struct FailedShadowResize {
+    resolution: u32,
+    message: String,
+    available: u64,
+}
+
 #[derive(Default)]
 struct CachedShadowMap {
     targets: Option<ShadowMapTargets>,
-    failed: Option<(u32, String)>,
+    failed: Option<FailedShadowResize>,
 }
 
 impl CachedShadowMap {
@@ -242,7 +248,12 @@ impl CachedShadowMap {
             self.failed = None;
             return Ok(false);
         }
-        if self.failed.as_ref().is_some_and(|(failed, _)| *failed == resolution) {
+        let available = memory.available(MemoryCategory::RenderTargets);
+        if self
+            .failed
+            .as_ref()
+            .is_some_and(|failed| failed.resolution == resolution && available <= failed.available)
+        {
             return Ok(false);
         }
         match ShadowMapTargets::new(gpu, memory, resolution) {
@@ -260,7 +271,7 @@ impl CachedShadowMap {
                 let message =
                     format!("shadow map resize to {resolution} failed, keeping {current}: {error}");
                 error!(reason = %message, "shadow map resize failed");
-                self.failed = Some((resolution, message));
+                self.failed = Some(FailedShadowResize { resolution, message, available });
                 Ok(false)
             }
         }
@@ -278,7 +289,7 @@ impl CachedShadowMap {
     }
 
     fn resize_error(&self) -> Option<&str> {
-        self.failed.as_ref().map(|(_, message)| message.as_str())
+        self.failed.as_ref().map(|failed| failed.message.as_str())
     }
 }
 
