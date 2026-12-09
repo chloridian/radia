@@ -22,7 +22,7 @@ impl Display for Value {
         match self {
             Self::Bool(value) => write!(f, "{value}"),
             Self::Int(value) => write!(f, "{value}"),
-            Self::Float(value) => write!(f, "{value}"),
+            Self::Float(value) => write_float(f, *value),
             Self::Text(name) => f.write_str(name),
             Self::Vec2(components) => write_components(f, components),
             Self::Vec3(components) => write_components(f, components),
@@ -294,9 +294,14 @@ fn write_components(f: &mut Formatter<'_>, components: &[f64]) -> fmt::Result {
         if index > 0 {
             f.write_str(" ")?;
         }
-        write!(f, "{component}")?;
+        write_float(f, *component)?;
     }
     Ok(())
+}
+
+fn write_float(f: &mut Formatter<'_>, value: f64) -> fmt::Result {
+    let narrow = value as f32;
+    if f64::from(narrow) == value { write!(f, "{narrow}") } else { write!(f, "{value}") }
 }
 
 fn numbers<const N: usize>(text: &str, expected: &'static str) -> Result<[f64; N], ValueError> {

@@ -862,6 +862,30 @@ a.color 1 0 0.5
 }
 
 #[test]
+fn user_cfg_writes_single_precision_values_in_their_short_form() {
+    let mut registry = registry();
+    let edited = Settings {
+        scale: 0.1,
+        tint: Vec3::new(0.1, 0.2, 0.3),
+        offset: Vec2::new(0.7, 0.25),
+        ..*registry.settings()
+    };
+    assert_eq!(registry.set_changed(Layer::User, &edited), Ok(()));
+    let text = registry.user_cfg();
+    assert_eq!(
+        text,
+        "a.scale 0.1
+a.tint 0.1 0.2 0.3
+a.offset 0.7 0.25
+"
+    );
+
+    let mut reloaded = self::registry();
+    assert_eq!(reloaded.load_user(&text), Vec::new());
+    assert_eq!(*reloaded.settings(), edited);
+}
+
+#[test]
 fn user_cfg_is_empty_without_user_values() {
     let mut registry = registry();
     assert_eq!(registry.set(Layer::Session, [("a.count", Value::Int(3))]), Ok(()));
