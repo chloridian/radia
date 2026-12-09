@@ -1,4 +1,4 @@
-Radia is six workspace crates. Each one owns its state, and no crate reaches into another's. `apps/viewer` is the only crate that knows about all the others, and it translates between them.
+Radia's workspace crates each own their state, and no crate reaches into another's. `apps/viewer` is the only crate that knows about all the others, and it translates between them.
 
 ## Crates
 
@@ -6,6 +6,7 @@ Radia is six workspace crates. Each one owns its state, and no crate reaches int
 | --- | --- | --- |
 | `apps/viewer` (`radia`) | Binary, window, input, camera navigation, settings, egui UI, profiler UI, capture store and PNG worker, benchmark, log ring buffer, MCP bridge | `rmcp`, `axum`, `tokio` directly |
 | `crates/assets` | The on-disk asset cache: product files with a checked header and BLAKE3 hash, crash-safe writes, source stamps, eviction by last use | `render`, `wgpu`, `world`, `egui`, `mcp` |
+| `crates/cvars` | Console variable registry: typed declarations, cfg defaults, scalability groups, presets and layers | `render`, `wgpu`, `world`, `egui`, `winit`, `mcp` |
 | `crates/world` | `hecs` world, `Object`, `Model`, validated `Transform`, `ObjectId`, `MeshKey`, `MaterialKey` | `render`, `wgpu`, `winit`, `egui`, `mcp`, `profiler` |
 | `crates/render` | `wgpu` device and surface, render thread, render graph, texture pool, GPU memory budgets, PBR renderer, shaders and dev hot-reload, overlay host, GPU timestamps, capture readback | `world`, `egui`, `winit`, `mcp` |
 | `crates/profiler` | Thread-local CPU scopes, `GpuMarker` and `GpuTimes`, 2,000-frame history, `hierarchy` rollup, `Summary` statistics, OS RAM | `wgpu`, `egui`, `winit`, `mcp` |
@@ -13,8 +14,9 @@ Radia is six workspace crates. Each one owns its state, and no crate reaches int
 
 ## Dependencies between crates
 
-- `apps/viewer` depends on `world`, `render`, `profiler` and `mcp`.
-- `render` depends on `profiler`.
+- `apps/viewer` depends on `world`, `render`, `cvars`, `profiler` and `mcp`.
+- `render` depends on `cvars` and `profiler`.
+- `cvars` depends on no other Radia crate.
 - `world`, `render` and `mcp` don't depend on each other.
 - `assets` depends on no other Radia crate, and nothing uses it yet.
 
@@ -54,3 +56,4 @@ Radia is six workspace crates. Each one owns its state, and no crate reaches int
 - [rendering.md](rendering.md): render passes, render graph, texture pool, GPU memory budgets, shaders, overlays and capture readback.
 - [profiling.md](profiling.md): CPU and GPU timing, memory sampling, history, summaries, the profiler window and benchmark mode.
 - [mcp.md](mcp.md): the MCP server, its security limits, tools, errors and the capture store.
+- [cvars.md](cvars.md): console variable names, declarations, cfg defaults, scalability groups and layers.

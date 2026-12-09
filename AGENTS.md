@@ -33,7 +33,7 @@ Git ignores `plans/`, so other worktrees don't have it. Put what a delegated tas
 
 ## Architecture
 
-- ALWAYS read the matching file in `docs/architecture/` before adding a dependency, moving work between crates, or changing threads, rendering, profiling or MCP: `overview.md` (crate ownership, allowed dependencies, conventions, build modes), `data-flow.md`, `rendering.md`, `profiling.md` or `mcp.md`.
+- ALWAYS read the matching file in `docs/architecture/` before adding a dependency, moving work between crates, or changing threads, rendering, profiling, MCP or console variables: `overview.md` (crate ownership, allowed dependencies, conventions, build modes), `data-flow.md`, `rendering.md`, `profiling.md`, `mcp.md` or `cvars.md`.
 - ALWAYS answer every `FromRender::Ready` with exactly one `ToRender::Frame` or `ToRender::Skip`.
 - ALWAYS declare dependencies in the root `[workspace.dependencies]` and use them with `.workspace = true`. PREFER `default-features = false` with only the features in use. Run `just security` after adding one.
 
