@@ -267,7 +267,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Lists console variables with their value, type, range or choices, help and the layer the value comes from."
+        description = "Lists console variables with their value, type, range or names, help and the layer the value comes from."
     )]
     async fn get_cvars(
         &self,

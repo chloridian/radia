@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use cvars::Choice;
+use cvars::Enumeration;
 use mcp::{
     CaptureArgs, CaptureChannel, CaptureId as McpCaptureId, CaptureInfo, CaptureTarget,
     CompareCapturesArgs, CompareInfo, Pending, PixelRead, PixelSample, PixelValue, ReadPixelsArgs,
@@ -1368,10 +1368,10 @@ fn parse_view_mode(name: Option<&str>) -> Result<Option<ViewMode>, ToolError> {
     let Some(name) = name else {
         return Ok(None);
     };
-    match ViewMode::CHOICES.iter().find(|(choice, _)| *choice == name) {
+    match ViewMode::NAMES.iter().find(|(candidate, _)| *candidate == name) {
         Some((_, mode)) => Ok(Some(*mode)),
         None => {
-            let names: Vec<&str> = ViewMode::CHOICES.iter().map(|(choice, _)| *choice).collect();
+            let names: Vec<&str> = ViewMode::NAMES.iter().map(|(name, _)| *name).collect();
             Err(ToolError::InvalidArguments(format!(
                 "unknown view_mode \"{name}\"; valid names: {}",
                 names.join(", ")

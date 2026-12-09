@@ -1,8 +1,12 @@
 use std::ops::RangeInclusive;
 
+use glam::{Vec2, Vec3, Vec4};
 use thiserror::Error;
 
-use crate::field::{Field, Kind, Range, Value, ValueError};
+use crate::{
+    config::{self, Config, ConfigError, Scalability},
+    field::{Enumeration, Field, Kind, Range, Value, ValueError},
+};
 
 pub const MAX_NAME_BYTES: usize = 64;
 pub const MAX_HELP_BYTES: usize = 256;
@@ -12,41 +16,102 @@ type Access<T> = Box<dyn for<'a> Fn(&'a mut T) -> &'a mut dyn Field>;
 pub struct CVar<S: 'static> {
     name: &'static str,
     help: &'static str,
+    kind: Kind,
     range: Range,
-    field: for<'a> fn(&'a mut S) -> &'a mut dyn Field,
     scene: bool,
+    field: Access<S>,
 }
 
 impl<S: 'static> CVar<S> {
-    pub const fn new(
+    pub fn bool(
         name: &'static str,
         help: &'static str,
-        field: for<'a> fn(&'a mut S) -> &'a mut dyn Field,
+        field: for<'a> fn(&'a mut S) -> &'a mut bool,
     ) -> Self {
-        Self { name, help, range: Range::Any, field, scene: false }
+        Self::typed(name, help, Range::Any, bool::kind(), field)
     }
 
-    pub const fn int(
+    pub fn int(
         name: &'static str,
         help: &'static str,
         range: RangeInclusive<i64>,
-        field: for<'a> fn(&'a mut S) -> &'a mut dyn Field,
+        field: for<'a> fn(&'a mut S) -> &'a mut u32,
     ) -> Self {
-        Self { name, help, range: Range::Int(range), field, scene: false }
+        Self::typed(name, help, Range::Int(range), u32::kind(), field)
     }
 
-    pub const fn float(
+    pub fn float(
         name: &'static str,
         help: &'static str,
         range: RangeInclusive<f64>,
-        field: for<'a> fn(&'a mut S) -> &'a mut dyn Field,
+        field: for<'a> fn(&'a mut S) -> &'a mut f32,
     ) -> Self {
-        Self { name, help, range: Range::Float(range), field, scene: false }
+        Self::typed(name, help, Range::Float(range), f32::kind(), field)
     }
 
-    pub const fn scene(mut self) -> Self {
+    pub fn vec2(
+        name: &'static str,
+        help: &'static str,
+        range: RangeInclusive<f64>,
+        field: for<'a> fn(&'a mut S) -> &'a mut Vec2,
+    ) -> Self {
+        Self::typed(name, help, Range::Float(range), Vec2::kind(), field)
+    }
+
+    pub fn vec3(
+        name: &'static str,
+        help: &'static str,
+        range: RangeInclusive<f64>,
+        field: for<'a> fn(&'a mut S) -> &'a mut Vec3,
+    ) -> Self {
+        Self::typed(name, help, Range::Float(range), Vec3::kind(), field)
+    }
+
+    pub fn vec4(
+        name: &'static str,
+        help: &'static str,
+        range: RangeInclusive<f64>,
+        field: for<'a> fn(&'a mut S) -> &'a mut Vec4,
+    ) -> Self {
+        Self::typed(name, help, Range::Float(range), Vec4::kind(), field)
+    }
+
+    pub fn color(
+        name: &'static str,
+        help: &'static str,
+        field: for<'a> fn(&'a mut S) -> &'a mut Vec3,
+    ) -> Self {
+        Self::typed(name, help, Range::Float(0.0..=1.0), Kind::Color, field)
+    }
+
+    pub fn enumeration<C: Enumeration>(
+        name: &'static str,
+        help: &'static str,
+        field: for<'a> fn(&'a mut S) -> &'a mut C,
+    ) -> Self {
+        Self::typed(name, help, Range::Any, C::kind(), field)
+    }
+
+    pub fn scene(mut self) -> Self {
         self.scene = true;
         self
+    }
+
+    fn typed<F: Field + 'static>(
+        name: &'static str,
+        help: &'static str,
+        range: Range,
+        kind: Kind,
+        field: for<'a> fn(&'a mut S) -> &'a mut F,
+    ) -> Self {
+        Self {
+            name,
+            help,
+            kind,
+            range,
+            scene: false,
+            field: access(move |settings: &mut S| field(settings)),
+        }
     }
 }
 
@@ -55,15 +120,16 @@ pub struct Section<T> {
 }
 
 impl<T: 'static> Section<T> {
-    pub fn new<S: 'static>(cvars: &'static [CVar<S>], lens: fn(&mut T) -> &mut S) -> Self {
+    pub fn new<S: 'static>(cvars: Vec<CVar<S>>, lens: fn(&mut T) -> &mut S) -> Self {
         let vars = cvars
-            .iter()
+            .into_iter()
             .map(|cvar| {
                 let field = cvar.field;
                 Var {
                     name: cvar.name,
                     help: cvar.help,
-                    range: &cvar.range,
+                    kind: cvar.kind,
+                    range: cvar.range,
                     scene: cvar.scene,
                     access: access(move |settings: &mut T| field(lens(settings))),
                 }
@@ -82,6 +148,7 @@ pub enum Layer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Default,
+    Scalability,
     Map,
     User,
     Session,
@@ -108,8 +175,8 @@ pub enum RegistryError {
     DuplicateName(&'static str),
     #[error("{0}'s help is longer than {MAX_HELP_BYTES} bytes")]
     HelpTooLong(&'static str),
-    #[error("{name}'s default is invalid: {error}")]
-    InvalidDefault { name: &'static str, error: ValueError },
+    #[error(transparent)]
+    Config(#[from] ConfigError),
 }
 
 #[derive(Clone, Debug, Error, PartialEq)]
@@ -123,19 +190,21 @@ pub enum SetError {
 }
 
 pub struct Registry<T> {
+    declared: T,
     defaults: T,
     settings: T,
     vars: Vec<Var<T>>,
     layers: Vec<Layers>,
+    scalability: Option<Scalability>,
+    scaled: Vec<Option<Value>>,
 }
 
-impl<T: Copy + 'static> Registry<T> {
+impl<T: Copy + Default + 'static> Registry<T> {
     pub fn new(
-        defaults: T,
         sections: impl IntoIterator<Item = Section<T>>,
+        config: &Config<'_>,
     ) -> Result<Self, RegistryError> {
         let vars: Vec<Var<T>> = sections.into_iter().flat_map(|section| section.vars).collect();
-        let mut scratch = defaults;
         for (index, var) in vars.iter().enumerate() {
             if !is_valid_name(var.name) {
                 return Err(RegistryError::InvalidName(var.name));
@@ -146,18 +215,34 @@ impl<T: Copy + 'static> Registry<T> {
             if var.help.len() > MAX_HELP_BYTES {
                 return Err(RegistryError::HelpTooLong(var.name));
             }
-            let field = (var.access)(&mut scratch);
-            let default = field.value();
-            field
-                .set(&default, var.range)
-                .map_err(|error| RegistryError::InvalidDefault { name: var.name, error })?;
         }
+        let (declared, scalability) = config::load(&vars, T::default(), config)?;
         let layers = vec![Layers::default(); vars.len()];
-        Ok(Self { defaults, settings: defaults, vars, layers })
+        let mut registry = Self {
+            declared,
+            defaults: declared,
+            settings: declared,
+            vars,
+            layers,
+            scalability,
+            scaled: Vec::new(),
+        };
+        let (settings, scaled) =
+            registry.evaluate(&registry.layers).map_err(ConfigError::Resolve)?;
+        registry.defaults = settings;
+        registry.settings = settings;
+        registry.scaled = scaled;
+        Ok(registry)
     }
+}
 
+impl<T: Copy + 'static> Registry<T> {
     pub fn settings(&self) -> &T {
         &self.settings
+    }
+
+    pub fn defaults(&self) -> &T {
+        &self.defaults
     }
 
     pub fn set<N: AsRef<str>>(
@@ -246,48 +331,57 @@ impl<T: Copy + 'static> Registry<T> {
         self.vars
             .iter()
             .zip(&self.layers)
-            .map(|(var, layered)| {
-                let field = (var.access)(&mut scratch);
-                Entry {
-                    name: var.name,
-                    help: var.help,
-                    kind: field.kind(),
-                    range: var.range.clone(),
-                    value: field.value(),
-                    source: layered.source(),
-                }
+            .zip(&self.scaled)
+            .map(|((var, layered), scaled)| Entry {
+                name: var.name,
+                help: var.help,
+                kind: var.kind.clone(),
+                range: var.range.clone(),
+                value: (var.access)(&mut scratch).value(),
+                source: layered.source(scaled.is_some()),
             })
             .collect()
     }
 
     fn commit(&mut self, layers: Vec<Layers>) -> Result<(), SetError> {
-        let mut settings = self.defaults;
-        for (var, layered) in self.vars.iter().zip(&layers) {
-            if let Some(value) = layered.top() {
+        let (settings, scaled) = self.evaluate(&layers)?;
+        self.settings = settings;
+        self.layers = layers;
+        self.scaled = scaled;
+        Ok(())
+    }
+
+    fn evaluate(&self, layers: &[Layers]) -> Result<(T, Vec<Option<Value>>), SetError> {
+        let scaled = match &self.scalability {
+            Some(scalability) => scalability.resolve(&self.vars, layers)?,
+            None => vec![None; self.vars.len()],
+        };
+        let mut settings = self.declared;
+        for ((var, layered), scaled) in self.vars.iter().zip(layers).zip(&scaled) {
+            if let Some(value) = layered.top().or(scaled.as_ref()) {
                 (var.access)(&mut settings)
-                    .set(value, var.range)
+                    .set(value, &var.range)
                     .map_err(|error| SetError::Invalid { name: var.name, error })?;
             }
         }
-        self.settings = settings;
-        self.layers = layers;
-        Ok(())
+        Ok((settings, scaled))
     }
 }
 
-struct Var<T> {
-    name: &'static str,
+pub(crate) struct Var<T> {
+    pub(crate) name: &'static str,
     help: &'static str,
-    range: &'static Range,
-    scene: bool,
-    access: Access<T>,
+    pub(crate) kind: Kind,
+    pub(crate) range: Range,
+    pub(crate) scene: bool,
+    pub(crate) access: Access<T>,
 }
 
 #[derive(Clone, Debug, Default)]
-struct Layers {
+pub(crate) struct Layers {
     map: Option<Value>,
-    user: Option<Value>,
-    session: Option<Value>,
+    pub(crate) user: Option<Value>,
+    pub(crate) session: Option<Value>,
 }
 
 impl Layers {
@@ -316,11 +410,12 @@ impl Layers {
         self.session.as_ref().or(self.user.as_ref()).or(self.map.as_ref())
     }
 
-    fn source(&self) -> Source {
+    fn source(&self, scaled: bool) -> Source {
         match (&self.session, &self.user, &self.map) {
             (Some(_), _, _) => Source::Session,
             (None, Some(_), _) => Source::User,
             (None, None, Some(_)) => Source::Map,
+            (None, None, None) if scaled => Source::Scalability,
             (None, None, None) => Source::Default,
         }
     }

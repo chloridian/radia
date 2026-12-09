@@ -39,14 +39,15 @@ pub fn cvar_states(registry: &Registry<Settings>) -> Vec<CVarState> {
                 Range::Int(range) => (Some(*range.start() as f64), Some(*range.end() as f64)),
                 Range::Float(range) => (Some(*range.start()), Some(*range.end())),
             };
-            let (kind, choices, format) = match entry.kind {
-                Kind::Bool => ("bool", Vec::new(), None),
-                Kind::Int => ("int", Vec::new(), None),
-                Kind::OptionalInt => ("optional_int", Vec::new(), None),
-                Kind::Float => ("float", Vec::new(), None),
-                Kind::Choice(names) => ("choice", names, None),
-                Kind::Text(hint) => ("text", Vec::new(), Some(hint)),
-                Kind::Vec3 => ("vec3", Vec::new(), None),
+            let (kind, names) = match entry.kind {
+                Kind::Bool => ("bool", Vec::new()),
+                Kind::Int => ("int", Vec::new()),
+                Kind::Float => ("float", Vec::new()),
+                Kind::Enumeration(names) => ("enumeration", names),
+                Kind::Vec2 => ("vec2", Vec::new()),
+                Kind::Vec3 => ("vec3", Vec::new()),
+                Kind::Vec4 => ("vec4", Vec::new()),
+                Kind::Color => ("color", Vec::new()),
             };
             CVarState {
                 name: entry.name,
@@ -54,11 +55,11 @@ pub fn cvar_states(registry: &Registry<Settings>) -> Vec<CVarState> {
                 kind,
                 min,
                 max,
-                choices,
-                format,
+                names,
                 value: mcp_value(entry.value),
                 source: match entry.source {
                     Source::Default => "default",
+                    Source::Scalability => "scalability",
                     Source::Map => "map",
                     Source::User => "user",
                     Source::Session => "session",
@@ -78,7 +79,9 @@ pub fn cvar_value(value: &CVarValue) -> Value {
         CVarValue::Int(value) => Value::Int(*value),
         CVarValue::Float(value) => Value::Float(*value),
         CVarValue::Text(value) => Value::Text(value.clone()),
+        CVarValue::Vec2(value) => Value::Vec2(*value),
         CVarValue::Vec3(value) => Value::Vec3(*value),
+        CVarValue::Vec4(value) => Value::Vec4(*value),
     }
 }
 
@@ -302,7 +305,9 @@ fn mcp_value(value: Value) -> CVarValue {
         Value::Int(value) => CVarValue::Int(value),
         Value::Float(value) => CVarValue::Float(value),
         Value::Text(value) => CVarValue::Text(value),
+        Value::Vec2(value) => CVarValue::Vec2(value),
         Value::Vec3(value) => CVarValue::Vec3(value),
+        Value::Vec4(value) => CVarValue::Vec4(value),
     }
 }
 

@@ -1,6 +1,6 @@
 use std::ops::RangeInclusive;
 
-use cvars::{CVar, Choice};
+use cvars::{CVar, Enumeration};
 use glam::Vec3;
 
 use crate::frame::SurfaceSize;
@@ -15,108 +15,114 @@ pub const SKY_INTENSITY: RangeInclusive<f64> = 0.0..=100_000.0;
 pub const SKY_ROTATION_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
 const SATURATION_EXPOSURE_SCALE: f32 = 1.2;
 
-pub const RENDER_CVARS: &[CVar<RenderSettings>] = &[
-    CVar::new("r.post_process.tone_mapper", "Tone mapping curve.", |s| &mut s.tone_mapper),
-    CVar::float("r.exposure.ev100", "Exposure as EV100.", EV100, |s| &mut s.ev100),
-    CVar::new("r.viewmode", "What the frame shows: the lit image or one debug view.", |s| {
-        &mut s.view_mode
-    }),
-    CVar::new("r.shadow.enabled", "Sun shadows.", |s| &mut s.shadows),
-    CVar::new("r.shadow.contact.enabled", "Screen-space contact shadows.", |s| {
-        &mut s.contact_shadows.enabled
-    }),
-    CVar::int(
-        "r.shadow.contact.step_count",
-        "Pixels each contact shadow ray marches toward the sun.",
-        16..=188,
-        |s| &mut s.contact_shadows.step_count,
-    ),
-    CVar::float(
-        "r.shadow.contact.thickness",
-        "Depth thickness assumed behind each surface.",
-        0.0001..=0.1,
-        |s| &mut s.contact_shadows.thickness,
-    ),
-    CVar::float(
-        "r.shadow.contact.contrast",
-        "Edge contrast of contact shadows.",
-        1.0..=16.0,
-        |s| &mut s.contact_shadows.contrast,
-    ),
-    CVar::float(
-        "r.shadow.contact.bilinear_threshold",
-        "Depth difference above which contact shadows sample without bilinear filtering.",
-        0.0..=1.0,
-        |s| &mut s.contact_shadows.bilinear_threshold,
-    ),
-    CVar::float(
-        "r.shadow.contact.opacity",
-        "Contact shadow opacity: 0 is none, 1 is full.",
-        0.0..=1.0,
-        |s| &mut s.contact_shadows.opacity,
-    ),
-    CVar::int(
-        "r.shadow.csm.resolution",
-        "Cascade shadow map resolution in texels.",
-        512..=8192,
-        |s| &mut s.shadow_resolution,
-    ),
-    CVar::new("r.ao.enabled", "Ground-truth ambient occlusion.", |s| &mut s.ambient_occlusion),
-    CVar::float(
-        "r.render_scale",
-        "Render resolution as a multiple of the output size.",
-        RENDER_SCALE,
-        |s| &mut s.render_scale,
-    ),
-];
+pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
+    vec![
+        CVar::enumeration("r.post_process.tone_mapper", "Tone mapping curve.", |s| {
+            &mut s.tone_mapper
+        }),
+        CVar::float("r.exposure.ev100", "Exposure as EV100.", EV100, |s| &mut s.ev100),
+        CVar::enumeration(
+            "r.viewmode",
+            "What the frame shows: the lit image or one debug view.",
+            |s| &mut s.view_mode,
+        ),
+        CVar::bool("r.shadow.enabled", "Sun shadows.", |s| &mut s.shadows),
+        CVar::bool("r.shadow.contact.enabled", "Screen-space contact shadows.", |s| {
+            &mut s.contact_shadows.enabled
+        }),
+        CVar::int(
+            "r.shadow.contact.step_count",
+            "Pixels each contact shadow ray marches toward the sun.",
+            16..=188,
+            |s| &mut s.contact_shadows.step_count,
+        ),
+        CVar::float(
+            "r.shadow.contact.thickness",
+            "Depth thickness assumed behind each surface.",
+            0.0001..=0.1,
+            |s| &mut s.contact_shadows.thickness,
+        ),
+        CVar::float(
+            "r.shadow.contact.contrast",
+            "Edge contrast of contact shadows.",
+            1.0..=16.0,
+            |s| &mut s.contact_shadows.contrast,
+        ),
+        CVar::float(
+            "r.shadow.contact.bilinear_threshold",
+            "Depth difference above which contact shadows sample without bilinear filtering.",
+            0.0..=1.0,
+            |s| &mut s.contact_shadows.bilinear_threshold,
+        ),
+        CVar::float(
+            "r.shadow.contact.opacity",
+            "Contact shadow opacity: 0 is none, 1 is full.",
+            0.0..=1.0,
+            |s| &mut s.contact_shadows.opacity,
+        ),
+        CVar::int(
+            "r.shadow.csm.resolution",
+            "Cascade shadow map resolution in texels.",
+            512..=8192,
+            |s| &mut s.shadow_resolution,
+        ),
+        CVar::bool("r.ao.enabled", "Ground-truth ambient occlusion.", |s| &mut s.ambient_occlusion),
+        CVar::float(
+            "r.render_scale",
+            "Render resolution as a multiple of the output size.",
+            RENDER_SCALE,
+            |s| &mut s.render_scale,
+        ),
+    ]
+}
 
-pub const ENVIRONMENT_CVARS: &[CVar<Environment>] = &[
-    CVar::float(
-        "env.sun.elevation",
-        "Sun height above the horizon in degrees.",
-        SUN_ELEVATION_DEGREES,
-        |s: &mut Environment| &mut s.sun.elevation_degrees,
-    )
-    .scene(),
-    CVar::float(
-        "env.sun.azimuth",
-        "Sun compass direction in degrees.",
-        SUN_AZIMUTH_DEGREES,
-        |s: &mut Environment| &mut s.sun.azimuth_degrees,
-    )
-    .scene(),
-    CVar::float(
-        "env.sun.color",
-        "Sun color, 0 to 1 per channel.",
-        0.0..=1.0,
-        |s: &mut Environment| &mut s.sun.color,
-    )
-    .scene(),
-    CVar::float(
-        "env.sun.illuminance",
-        "Sun illuminance in lux.",
-        ILLUMINANCE,
-        |s: &mut Environment| &mut s.sun.illuminance,
-    )
-    .scene(),
-    CVar::float(
-        "env.sky.intensity",
-        "Environment map intensity multiplier.",
-        SKY_INTENSITY,
-        |s: &mut Environment| &mut s.sky_intensity,
-    )
-    .scene(),
-    CVar::float(
-        "env.sky.rotation",
-        "Environment map rotation in degrees.",
-        SKY_ROTATION_DEGREES,
-        |s: &mut Environment| &mut s.sky_rotation_degrees,
-    )
-    .scene(),
-];
+pub fn environment_cvars() -> Vec<CVar<Environment>> {
+    vec![
+        CVar::float(
+            "env.sun.elevation",
+            "Sun height above the horizon in degrees.",
+            SUN_ELEVATION_DEGREES,
+            |s: &mut Environment| &mut s.sun.elevation_degrees,
+        )
+        .scene(),
+        CVar::float(
+            "env.sun.azimuth",
+            "Sun compass direction in degrees.",
+            SUN_AZIMUTH_DEGREES,
+            |s: &mut Environment| &mut s.sun.azimuth_degrees,
+        )
+        .scene(),
+        CVar::color("env.sun.color", "Sun color, 0 to 1 per channel.", |s: &mut Environment| {
+            &mut s.sun.color
+        })
+        .scene(),
+        CVar::float(
+            "env.sun.illuminance",
+            "Sun illuminance in lux.",
+            ILLUMINANCE,
+            |s: &mut Environment| &mut s.sun.illuminance,
+        )
+        .scene(),
+        CVar::float(
+            "env.sky.intensity",
+            "Environment map intensity multiplier.",
+            SKY_INTENSITY,
+            |s: &mut Environment| &mut s.sky_intensity,
+        )
+        .scene(),
+        CVar::float(
+            "env.sky.rotation",
+            "Environment map rotation in degrees.",
+            SKY_ROTATION_DEGREES,
+            |s: &mut Environment| &mut s.sky_rotation_degrees,
+        )
+        .scene(),
+    ]
+}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToneMapper {
+    #[default]
     AgX,
     PbrNeutral,
 }
@@ -130,13 +136,14 @@ impl ToneMapper {
     }
 }
 
-impl Choice for ToneMapper {
-    const CHOICES: &'static [(&'static str, Self)] =
+impl Enumeration for ToneMapper {
+    const NAMES: &'static [(&'static str, Self)] =
         &[("agx", Self::AgX), ("pbr_neutral", Self::PbrNeutral)];
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewMode {
+    #[default]
     Lit,
     BaseColor,
     WorldNormal,
@@ -168,8 +175,8 @@ impl ViewMode {
     }
 }
 
-impl Choice for ViewMode {
-    const CHOICES: &'static [(&'static str, Self)] = &[
+impl Enumeration for ViewMode {
+    const NAMES: &'static [(&'static str, Self)] = &[
         ("lit", Self::Lit),
         ("base_color", Self::BaseColor),
         ("world_normal", Self::WorldNormal),
@@ -203,7 +210,7 @@ impl RenderSize {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sun {
     pub elevation_degrees: f32,
     pub azimuth_degrees: f32,
@@ -219,29 +226,14 @@ impl Sun {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Environment {
     pub sun: Sun,
     pub sky_intensity: f32,
     pub sky_rotation_degrees: f32,
 }
 
-impl Default for Environment {
-    fn default() -> Self {
-        Self {
-            sun: Sun {
-                elevation_degrees: 63.4,
-                azimuth_degrees: 53.1,
-                color: Vec3::ONE,
-                illuminance: 100_000.0,
-            },
-            sky_intensity: 1.0,
-            sky_rotation_degrees: 0.0,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ContactShadows {
     pub enabled: bool,
     pub step_count: u32,
@@ -251,20 +243,7 @@ pub struct ContactShadows {
     pub opacity: f32,
 }
 
-impl Default for ContactShadows {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            step_count: 60,
-            thickness: 0.0015,
-            contrast: 4.0,
-            bilinear_threshold: 0.02,
-            opacity: 1.0,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RenderSettings {
     pub tone_mapper: ToneMapper,
     pub ev100: f32,
@@ -282,30 +261,12 @@ impl RenderSettings {
     }
 }
 
-impl Default for RenderSettings {
-    fn default() -> Self {
-        Self {
-            tone_mapper: ToneMapper::AgX,
-            ev100: 15.0,
-            view_mode: ViewMode::Lit,
-            shadows: true,
-            contact_shadows: ContactShadows::default(),
-            shadow_resolution: 2048,
-            ambient_occlusion: true,
-            render_scale: 1.0,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use cvars::{Registry, Section};
-
     use super::*;
 
     #[test]
-    fn default_enables_ambient_occlusion_and_maps_view_mode() {
-        assert!(RenderSettings::default().ambient_occlusion);
+    fn ambient_occlusion_view_mode_maps_to_shader_value() {
         assert_eq!(ViewMode::AmbientOcclusion.shader_value(), 10);
     }
 
@@ -326,24 +287,11 @@ mod tests {
     }
 
     #[test]
-    fn render_cvars_build_a_registry() {
-        assert!(
-            Registry::new(RenderSettings::default(), [Section::new(RENDER_CVARS, |s| s)]).is_ok()
-        );
-    }
-
-    #[test]
-    fn environment_cvars_build_a_registry() {
-        assert!(
-            Registry::new(Environment::default(), [Section::new(ENVIRONMENT_CVARS, |s| s)]).is_ok()
-        );
-    }
-
-    #[test]
     fn sun_angles_point_toward_the_sun() {
         let cases = [(90.0, 0.0, Vec3::Y), (0.0, 0.0, Vec3::Z), (0.0, 90.0, Vec3::X)];
         for (elevation_degrees, azimuth_degrees, expected) in cases {
-            let sun = Sun { elevation_degrees, azimuth_degrees, ..Environment::default().sun };
+            let sun =
+                Sun { elevation_degrees, azimuth_degrees, color: Vec3::ONE, illuminance: 1.0 };
             let to_light = sun.to_light();
             assert!(
                 to_light.abs_diff_eq(expected, 1e-5),

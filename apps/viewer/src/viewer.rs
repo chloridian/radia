@@ -632,7 +632,7 @@ impl Viewer {
             if let Err(error) = self.cvars.set_changed(Layer::User, &output.settings) {
                 warn!(%error, "the settings weren't changed");
             }
-            self.frames.limit(self.cvars.settings().frame_limit);
+            self.frames.limit(self.cvars.settings().frame_limit());
             for action in output.actions {
                 self.handle_panel_action(action);
             }
@@ -690,7 +690,7 @@ impl Viewer {
 
     fn restore_defaults(&mut self) {
         let current = *self.cvars.settings();
-        let defaults = Settings::default();
+        let defaults = *self.cvars.defaults();
         let kept = [
             ("ui.panels", current.panels, defaults.panels),
             ("ui.profiler_window", current.profiler_window, defaults.profiler_window),
@@ -706,7 +706,7 @@ impl Viewer {
         if let Err(error) = restored {
             warn!(%error, "the default settings weren't restored");
         }
-        self.frames.limit(self.cvars.settings().frame_limit);
+        self.frames.limit(self.cvars.settings().frame_limit());
     }
 
     fn idle(&mut self) {
@@ -812,14 +812,14 @@ impl Viewer {
                 Ok(())
             }
         });
-        self.frames.limit(self.cvars.settings().frame_limit);
+        self.frames.limit(self.cvars.settings().frame_limit());
     }
 
     fn set_user(&mut self, name: &str, value: Value) {
         if let Err(error) = self.cvars.set(Layer::User, [(name, value)]) {
             warn!(%error, "the setting wasn't changed");
         }
-        self.frames.limit(self.cvars.settings().frame_limit);
+        self.frames.limit(self.cvars.settings().frame_limit());
     }
 
     fn show_profiler(&mut self, open: bool) {
@@ -841,7 +841,7 @@ impl Viewer {
     fn frame_target(&self) -> FrameTarget {
         let settings = self.cvars.settings();
         let frame_limit =
-            settings.frame_limit.map(|fps| Duration::from_secs_f64(1.0 / f64::from(fps.max(1))));
+            settings.frame_limit().map(|fps| Duration::from_secs_f64(1.0 / f64::from(fps.max(1))));
         let vsync = settings
             .vsync
             .then(|| {
@@ -1410,7 +1410,7 @@ impl McpHandler<'_> {
         );
         match result {
             Ok(()) => {
-                self.frames.limit(self.cvars.settings().frame_limit);
+                self.frames.limit(self.cvars.settings().frame_limit());
                 self.profiler.set_recording(false);
                 #[cfg(debug_assertions)]
                 {
@@ -1586,7 +1586,7 @@ fn restore_benchmark_state(
         warn!(%error, "the settings from before the benchmark weren't restored");
     }
     *last_step = None;
-    frames.limit(cvars.settings().frame_limit);
+    frames.limit(cvars.settings().frame_limit());
     profiler.set_recording(saved.recording);
     #[cfg(debug_assertions)]
     if let Err(failure) = render.send(ToRender::SetShaderReloadPaused(false)) {

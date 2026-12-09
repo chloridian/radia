@@ -39,7 +39,7 @@ The server only accepts requests that look like a local agent's.
 | `get_state` | Frame ID, build type, open map and loading status, camera, console variables, render size (`null` follows the window), per-map saved views, capabilities, draw error, device generation and recovery, recording and benchmark status. Debug builds can also run a shader check |
 | `get_change` | Status of one of the last 256 changes: `waiting`, `applied` with its `FrameId`, `failed`, `not_applied` or `unknown` |
 | `set_camera` | Jumps to a named saved view from `get_state` (applying its field of view if set) or a validated position and forward vector. Returns a `ChangeId` and the first `FrameId` that shows it |
-| `get_cvars` | Lists console variables with value, kind, range or choices, help and source layer, filtered by an optional name prefix |
+| `get_cvars` | Lists console variables with value, kind (`bool`, `int`, `float`, `enumeration`, `vec2`, `vec3`, `vec4` or `color`), range or variant `names`, help and source layer (`default`, `scalability`, `map`, `user` or `session`), filtered by an optional name prefix |
 | `set_cvars`, `reset_cvars` | Sets console variables on the Session layer as one validated batch, or clears Session (and User with `user: true`). Returns a `ChangeId` |
 | `set_render_size` | Renders at a fixed `width` and `height` (both or neither, each 256 to 4096) or follows the window when both are omitted; `r.render_scale` still applies. Returns a `ChangeId` |
 | `list_maps` | Lists library map names and paths (1 to 100 per page) plus up to 10 recently opened maps |

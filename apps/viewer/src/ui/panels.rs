@@ -35,6 +35,7 @@ const VIEW_MODES: [(ViewMode, &str); 11] = [
     (ViewMode::AmbientOcclusion, "Ambient occlusion"),
 ];
 const DEFAULT_FRAME_LIMIT: u32 = 60;
+const MIN_FRAME_LIMIT: u32 = 30;
 
 pub struct Panels<'a> {
     pub settings: &'a Settings,
@@ -132,7 +133,7 @@ fn settings_editor(
         ui.end_row();
 
         ui.label("Tone mapper");
-        choice(ui, "tone mapper", &mut render.tone_mapper, &TONE_MAPPERS);
+        dropdown(ui, "tone mapper", &mut render.tone_mapper, &TONE_MAPPERS);
         ui.end_row();
 
         ui.label("EV100");
@@ -140,7 +141,7 @@ fn settings_editor(
         ui.end_row();
 
         ui.label("View mode");
-        choice(ui, "view mode", &mut render.view_mode, &VIEW_MODES);
+        dropdown(ui, "view mode", &mut render.view_mode, &VIEW_MODES);
         ui.end_row();
 
         ui.label("Shadows");
@@ -161,7 +162,7 @@ fn settings_editor(
         ui.end_row();
 
         ui.label("Frame limit");
-        frame_limit(ui, &mut edited.frame_limit);
+        frame_limit(ui, &mut edited.max_fps);
         ui.end_row();
     });
     ui.separator();
@@ -243,7 +244,12 @@ fn settings_editor(
     }
 }
 
-fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
+fn dropdown<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    id: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+) {
     let selected = options.iter().find(|(option, _)| option == value).map_or("", |(_, name)| name);
     ComboBox::from_id_salt(id).selected_text(selected).show_ui(ui, |ui| {
         for (option, name) in options {
@@ -262,14 +268,15 @@ fn u32_range(range: &RangeInclusive<i64>) -> RangeInclusive<u32> {
     start..=end
 }
 
-fn frame_limit(ui: &mut egui::Ui, limit: &mut Option<u32>) {
+fn frame_limit(ui: &mut egui::Ui, max_fps: &mut u32) {
     ui.horizontal(|ui| {
-        let mut on = limit.is_some();
+        let mut on = *max_fps != 0;
         if ui.checkbox(&mut on, "").changed() {
-            *limit = on.then_some(DEFAULT_FRAME_LIMIT);
+            *max_fps = if on { DEFAULT_FRAME_LIMIT } else { 0 };
         }
-        if let Some(fps) = limit {
-            ui.add(Slider::new(fps, u32_range(&MAX_FPS)).suffix(" fps").logarithmic(true));
+        if on {
+            let range = MIN_FRAME_LIMIT..=*u32_range(&MAX_FPS).end();
+            ui.add(Slider::new(max_fps, range).suffix(" fps").logarithmic(true));
         }
     });
 }

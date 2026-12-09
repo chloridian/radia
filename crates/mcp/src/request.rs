@@ -134,7 +134,9 @@ pub enum CVarValue {
     Int(i64),
     Float(f64),
     Text(String),
+    Vec2([f64; 2]),
     Vec3([f64; 3]),
+    Vec4([f64; 4]),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -339,8 +341,7 @@ pub struct CVarState {
     pub min: Option<f64>,
     pub max: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub choices: Vec<&'static str>,
-    pub format: Option<&'static str>,
+    pub names: Vec<&'static str>,
     pub value: CVarValue,
     pub source: &'static str,
 }
@@ -740,7 +741,9 @@ mod tests {
             ("2", CVarValue::Int(2)),
             ("2.5", CVarValue::Float(2.5)),
             (r#""agx""#, CVarValue::Text("agx".to_owned())),
+            ("[1.0,0.5]", CVarValue::Vec2([1.0, 0.5])),
             ("[1.0,0.5,0.0]", CVarValue::Vec3([1.0, 0.5, 0.0])),
+            ("[1.0,0.5,0.0,0.25]", CVarValue::Vec4([1.0, 0.5, 0.0, 0.25])),
         ];
         for (json, expected) in cases {
             let parsed: CVarValue =

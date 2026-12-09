@@ -693,7 +693,7 @@ mod tests {
         assert!(!cvars.settings().panels);
         assert!(!cvars.settings().profiler_window);
         assert!(!cvars.settings().vsync);
-        assert_eq!(cvars.settings().frame_limit, None);
+        assert_eq!(cvars.settings().frame_limit(), None);
 
         let second = benchmark.start(
             &views,
