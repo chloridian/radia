@@ -57,6 +57,7 @@ Git ignores `plans/`, so other worktrees don't have it. Put what a delegated tas
 
 - ALWAYS read `docs/style-guide.md` before writing or refactoring Rust code, naming items, or changing an API.
 - ALWAYS make code as clear as possible through precise names, types and straightforward structure before considering comments.
+- ALWAYS finish a rename in the same change: every type, variant, trait, field, function, string, shader name, test and doc that names the concept. Search for the old name afterwards; it must have no hits.
 - NEVER use comments to narrate code, restate what an expression does, or compensate for unclear names or control flow.
 - PREFER no comment when the code already communicates its intent. Add one only when it preserves information the code cannot express clearly, such as a non-obvious reason, important invariant, limitation or workaround.
 - ALWAYS document the safety invariants of every unsafe block with a concise // SAFETY: comment.
