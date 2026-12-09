@@ -47,5 +47,5 @@ A group's level comes from its own Session or User value, else from the `sg.pres
 
 1. Add the field to the settings struct, named after the cvar's path.
 2. Declare the cvar next to its siblings.
-3. Give it a value in `defaults.cfg`, or at every level of its group in `scalability.cfg`, with medium equal to the current behavior.
+3. Give it a value in `defaults.cfg`, or at every level of its group in `scalability.cfg`, with medium equal to the current behavior. A cvar that a group sets gets a range that reaches past its lowest and highest group values, from about half the lowest to 1.5 to 2 times the highest, and stops short only at a hard limit such as an array size.
 4. Leave it out of the settings panel unless a person needs to change it there; MCP `set_cvars` reaches every cvar.
