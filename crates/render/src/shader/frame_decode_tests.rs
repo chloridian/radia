@@ -1,20 +1,24 @@
-use std::sync::mpsc;
+use std::{env, fs, process, sync::mpsc};
 
 use futures_executor::block_on;
 
+use super::{compile::compile_all, sources::slangc};
+
 const NORMAL_TOLERANCE: f32 = 1e-5;
 const TANGENT_TOLERANCE: f32 = 1e-3;
-const COMMON_WGSL: &str = include_str!("../../shaders/lib/common.wgsl");
-const KERNEL_WGSL: &str = "
-@group(1) @binding(0) var<storage, read> inputs: array<u32>;
-@group(1) @binding(1) var<storage, read_write> outputs: array<vec4f>;
+const KERNEL: &str = "
+import common;
 
-@compute @workgroup_size(1)
-fn main(@builtin(global_invocation_id) id: vec3u) {
-    let index = id.x;
-    let decoded = decode_tangent_frame(inputs[index]);
-    outputs[index * 2u] = vec4f(decoded.normal, decoded.handedness);
-    outputs[index * 2u + 1u] = vec4f(decoded.tangent, 0.0);
+[[vk::binding(0, 1)]] StructuredBuffer<uint> inputs;
+[[vk::binding(1, 1)]] RWStructuredBuffer<float4> outputs;
+
+[shader(\"compute\")]
+[numthreads(1, 1, 1)]
+void computeMain(uint3 id : SV_DispatchThreadID)
+{
+    let decoded = TangentFrame.decode(inputs[id.x]);
+    outputs[id.x * 2] = float4(decoded.normal, decoded.handedness);
+    outputs[id.x * 2 + 1] = float4(decoded.tangent, 0.0);
 }
 ";
 
@@ -66,6 +70,15 @@ const GOLDENS: [Golden; 8] = [
     },
 ];
 
+fn compile_kernel() -> String {
+    let path = env::temp_dir().join(format!("radia-frame-decode-{}.slang", process::id()));
+    fs::write(&path, KERNEL).expect("writing the kernel failed");
+    let program = path.to_str().expect("the temp path isn't UTF-8");
+    let mut results = compile_all(&slangc(), &[program], |_| Vec::new());
+    fs::remove_file(&path).expect("removing the kernel failed");
+    results.remove(0).expect("compiling the kernel failed").wgsl
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn tangent_frame_decode_matches_reference() {
@@ -89,16 +102,15 @@ fn tangent_frame_decode_matches_reference() {
     }))
     .expect("requesting a GPU device failed");
 
-    let source = format!("{COMMON_WGSL}\n{KERNEL_WGSL}");
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("frame decode test"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        source: wgpu::ShaderSource::Wgsl(compile_kernel().into()),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("frame decode test"),
         layout: None,
         module: &module,
-        entry_point: Some("main"),
+        entry_point: Some("computeMain"),
         compilation_options: wgpu::PipelineCompilationOptions::default(),
         cache: None,
     });

@@ -33,3 +33,4 @@ rustc-ice-*.txt
 
 plans/
 apps/viewer/lib/
+.tools/

@@ -16,7 +16,7 @@ Call `get_state` before anything else. It returns the frame ID, camera, settings
 
 1. Before the change, call `set_camera` with a saved view: `overview`, `materials`, `thin_edges` or `toward_light`. Saved views make captures repeatable.
 2. Call `capture` and note the returned capture ID.
-3. Make the change. A WGSL edit reloads on its own in debug builds. A Rust change needs a restart, and saved captures live in RAM, so they don't survive it. For a Rust change, note the first capture's PNG and `read_pixels` values at the points that matter, and compare those after the restart.
+3. Make the change. A Slang edit reloads on its own in debug builds. A Rust change needs a restart, and saved captures live in RAM, so they don't survive it. For a Rust change, note the first capture's PNG and `read_pixels` values at the points that matter, and compare those after the restart.
 4. Call `set_camera` with the same view, then `capture` again.
 5. Call `compare_captures` with both IDs. It returns `mae`, `rmse`, `max_abs_error`, `different_pixels` and a difference PNG. Raise `gain` to make small differences visible.
 6. Look at both PNGs yourself. The metrics say how much changed, not whether the result is right.
@@ -34,13 +34,13 @@ After `set_camera`, `set_cvars` or `reset_cvars`, pass the returned frame ID to 
 
 ## Check a shader edit
 
-In a debug build, `Reloader` picks up a saved WGSL file within about half a second.
+In a debug build, `Reloader` picks up a saved Slang file within about half a second and recompiles only the programs that import it. Compiling takes 0.4 to 0.9 s and rebuilding the pipelines about 0.9 s more, so an edit shows up 2 to 3 s after saving.
 
 1. Save the edit and call `get_state` with `check_shaders: true`. That checks the files immediately, so `draw_error` reflects the edit.
 2. If the shader has an error, `capture` returns `shader_error` with the file, line and column, instead of an old image. Pass `allow_stale_shaders: true` to capture with the last working shaders anyway.
 3. Fix the error and capture again. The view must update without a restart.
 
-Release builds embed WGSL, so an edit there changes nothing until you rebuild.
+Release builds embed the shaders `build.rs` compiled, so an edit there changes nothing until you rebuild.
 
 ## Check robustness
 

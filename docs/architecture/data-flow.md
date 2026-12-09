@@ -8,7 +8,7 @@ Each piece of authoritative mutable state has one owning thread. Threads talk th
 | `render` | `crates/render` | `wgpu` device, queue and surface, `Renderer`, render graph, `TexturePool`, `GpuMemory`, `OverlayHost`, `GpuTimer`, capture readback, device recovery |
 | `mcp` | `crates/mcp` | Single-threaded Tokio runtime, HTTP/1 accept loop, request security, `rmcp` tool handlers, bounded request queue |
 | `capture` | `apps/viewer` | PNG encoding (16 MiB cap) and `compare_captures` metrics and difference PNGs |
-| `Shader Reload` (debug only) | `crates/render` | Polls WGSL files, compiles shaders and pipelines off the render thread |
+| `Shader Reload` (debug only) | `crates/render` | Polls Slang files, compiles shaders and pipelines off the render thread |
 | `fatal error` (Windows only) | `apps/viewer` | Shows the fatal error message box. Other platforms print to stderr |
 
 The `render`, `mcp`, `capture` and `Shader Reload` threads each hold an `ExitGuard`. It records why the thread stopped and calls `WakeMain` even on panic, because a closed channel alone can't wake `winit`.
@@ -38,7 +38,7 @@ Every `FromRender::Ready` gets exactly one `ToRender::Frame` or `ToRender::Skip`
 | `Begin`, `Frame`, `Skip` | Frame handoff |
 | `Surface` | Main's reply to `FromRender::SurfaceRequest` during recovery |
 | `SimulateDeviceLoss` | Destroys the device to test recovery |
-| `SetShaderReloadPaused` (debug only) | Pauses WGSL polling during a benchmark |
+| `SetShaderReloadPaused` (debug only) | Pauses Slang polling during a benchmark |
 | `CheckShaders` (debug only) | Runs a shader check now |
 
 | `FromRender` | Purpose |

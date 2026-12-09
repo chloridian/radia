@@ -77,6 +77,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
       - uses: extractions/setup-just@v4
+      - uses: actions/cache@v6
+        with:
+          path: .tools/slang
+          key: slang-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/render/slang-version.txt') }}
+      - run: just slang
       - run: just clippy --workspace --locked
 
   machete:
@@ -118,6 +123,12 @@ jobs:
           tool: nextest@0.9
 
       - uses: extractions/setup-just@v4
+
+      - uses: actions/cache@v6
+        with:
+          path: .tools/slang
+          key: slang-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/render/slang-version.txt') }}
+      - run: just slang
 
       - run: just build --workspace --locked
       - run: just test --workspace --locked

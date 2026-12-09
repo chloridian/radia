@@ -622,27 +622,26 @@ pub(crate) fn build(
     cache: Option<&wgpu::PipelineCache>,
 ) -> Result<Pipelines, ShaderError> {
     let opaque = compile(device, sources, &shader::OPAQUE)?;
-    let tone_map = compile(device, sources, &shader::TONE_MAP)?;
-    let copy = compile(device, sources, &shader::COPY)?;
-    let cull = compile(device, sources, &shader::CULL)?;
-    let hiz = compile(device, sources, &shader::HIZ)?;
+    let tone_map = compile(device, sources, &shader::POST_TONE_MAP)?;
+    let copy = compile(device, sources, &shader::POST_COPY)?;
+    let cull = compile(device, sources, &shader::CULLING_CULL)?;
+    let hiz = compile(device, sources, &shader::CULLING_HIZ)?;
     let gtao_prefilter_module = compile(device, sources, &shader::GTAO_PREFILTER_DEPTH)?;
     let gtao_main_module = compile(device, sources, &shader::GTAO_MAIN)?;
     let gtao_denoise_module = compile(device, sources, &shader::GTAO_DENOISE)?;
-    let shadow_cull_module = compile(device, sources, &shader::SHADOW_CULL)?;
-    let shadow_depth_module = compile(device, sources, &shader::SHADOW_DEPTH)?;
-    let contact_shadows_module = compile(device, sources, &shader::CONTACT_SHADOWS)?;
-    let shadow_mask_module = compile(device, sources, &shader::SHADOW_MASK)?;
-    let scalar_taa_module = compile(device, sources, &shader::SCALAR_TAA)?;
+    let shadow_cull_module = compile(device, sources, &shader::SHADOWS_CULL)?;
+    let shadow_depth_module = compile(device, sources, &shader::SHADOWS_DEPTH)?;
+    let contact_shadows_module = compile(device, sources, &shader::SHADOWS_CONTACT)?;
+    let shadow_mask_module = compile(device, sources, &shader::SHADOWS_MASK)?;
+    let scalar_taa_module = compile(device, sources, &shader::TAA)?;
     let sky_transmittance_module = compile(device, sources, &shader::SKY_TRANSMITTANCE)?;
     let sky_multiscatter_module = compile(device, sources, &shader::SKY_MULTISCATTER)?;
     let sky_view_module = compile(device, sources, &shader::SKY_VIEW)?;
     let sky_aerial_module = compile(device, sources, &shader::SKY_AERIAL)?;
-    let sky_pass_module = compile(device, sources, &shader::SKY_PASS)?;
+    let sky_pass_module = compile(device, sources, &shader::SKY_RENDER)?;
     let ibl_brdf_lut_module = compile(device, sources, &shader::IBL_BRDF_LUT)?;
-    let ibl_env_capture_module = compile(device, sources, &shader::IBL_ENV_CAPTURE)?;
-    let ibl_env_capture_equirect_module =
-        compile(device, sources, &shader::IBL_ENV_CAPTURE_EQUIRECT)?;
+    let ibl_env_capture_module = compile(device, sources, &shader::IBL_CAPTURE_SKY)?;
+    let ibl_env_capture_equirect_module = compile(device, sources, &shader::IBL_CAPTURE_EQUIRECT)?;
     let ibl_prefilter_module = compile(device, sources, &shader::IBL_PREFILTER)?;
     let ibl_irradiance_sh_module = compile(device, sources, &shader::IBL_IRRADIANCE_SH)?;
     let scope = ErrorScope::push(device);
@@ -708,7 +707,7 @@ pub(crate) fn build(
                 layout: Some(&depth_layout),
                 vertex: wgpu::VertexState {
                     module: &opaque,
-                    entry_point: Some("vs_depth"),
+                    entry_point: Some("depthVertexMain"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     buffers: &[Some(POSITION_BUFFER), Some(FRAME_BUFFER)],
                 },
@@ -731,7 +730,7 @@ pub(crate) fn build(
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &opaque,
-                    entry_point: Some("fs_depth_normal"),
+                    entry_point: Some("depthNormalFragmentMain"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(DEPTH_NORMALS.into())],
                 }),
@@ -758,7 +757,7 @@ pub(crate) fn build(
                 layout: Some(&opaque_layout),
                 vertex: wgpu::VertexState {
                     module: &opaque,
-                    entry_point: Some("vs_opaque"),
+                    entry_point: Some("opaqueVertexMain"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     buffers: &[Some(POSITION_BUFFER), Some(SURFACE_BUFFER)],
                 },
@@ -798,7 +797,7 @@ pub(crate) fn build(
                 layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module,
-                    entry_point: Some("vs_fullscreen"),
+                    entry_point: Some("vertexMain"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     buffers: &[],
                 },
@@ -834,7 +833,7 @@ pub(crate) fn build(
                 layout: Some(&shadow_depth_layout),
                 vertex: wgpu::VertexState {
                     module: &shadow_depth_module,
-                    entry_point: Some("vs_shadow"),
+                    entry_point: Some("vertexMain"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     buffers: &[Some(POSITION_BUFFER)],
                 },
@@ -872,14 +871,26 @@ pub(crate) fn build(
             mirrored: shadow_depth("shadow depth mirrored", wgpu::FrontFace::Cw),
         },
         lit: FacePipelines {
-            normal: scene("lit", "fs_lit", &[SCENE_COLOR], wgpu::FrontFace::Ccw, fill),
-            mirrored: scene("lit mirrored", "fs_lit", &[SCENE_COLOR], wgpu::FrontFace::Cw, fill),
+            normal: scene("lit", "litFragmentMain", &[SCENE_COLOR], wgpu::FrontFace::Ccw, fill),
+            mirrored: scene(
+                "lit mirrored",
+                "litFragmentMain",
+                &[SCENE_COLOR],
+                wgpu::FrontFace::Cw,
+                fill,
+            ),
         },
         luminance: FacePipelines {
-            normal: scene("luminance", "fs_luminance", &[BRIGHTNESS], wgpu::FrontFace::Ccw, fill),
+            normal: scene(
+                "luminance",
+                "luminanceFragmentMain",
+                &[BRIGHTNESS],
+                wgpu::FrontFace::Ccw,
+                fill,
+            ),
             mirrored: scene(
                 "luminance mirrored",
-                "fs_luminance",
+                "luminanceFragmentMain",
                 &[BRIGHTNESS],
                 wgpu::FrontFace::Cw,
                 fill,
@@ -888,71 +899,71 @@ pub(crate) fn build(
         wireframe: wireframe.then(|| {
             scene(
                 "wireframe",
-                "fs_wireframe",
+                "wireframeFragmentMain",
                 &[SCENE_COLOR],
                 wgpu::FrontFace::Ccw,
                 wgpu::PolygonMode::Line,
             )
         }),
-        tone_map: fullscreen("tone map", &tone_map_layout, &tone_map, "fs_tone_map", DISPLAY),
+        tone_map: fullscreen("tone map", &tone_map_layout, &tone_map, "fragmentMain", DISPLAY),
         copy: WINDOW_FORMATS
-            .map(|format| fullscreen("copy", &copy_layout, &copy, "fs_copy", format)),
-        cull_phase1: compute("cull phase1", &cull_p1_layout, &cull, "cs_cull_phase1"),
-        cull_phase2: compute("cull phase2", &cull_p2_layout, &cull, "cs_cull_phase2"),
+            .map(|format| fullscreen("copy", &copy_layout, &copy, "fragmentMain", format)),
+        cull_phase1: compute("cull phase1", &cull_p1_layout, &cull, "cullPhase1Main"),
+        cull_phase2: compute("cull phase2", &cull_p2_layout, &cull, "cullPhase2Main"),
         shadow_cull: compute(
             "shadow cull",
             &shadow_cull_layout,
             &shadow_cull_module,
-            "cs_cull_shadows",
+            "computeMain",
         ),
         contact_shadows: compute(
             "contact shadows",
             &contact_shadows_layout,
             &contact_shadows_module,
-            "cs_contact_shadows",
+            "computeMain",
         ),
         shadow_mask: compute(
             "shadow mask",
             &shadow_mask_layout,
             &shadow_mask_module,
-            "cs_shadow_mask",
+            "computeMain",
         ),
-        hiz_copy: compute("hiz copy", &hiz_copy_layout, &hiz, "cs_copy_depth"),
-        hiz_downsample: compute("hiz downsample", &hiz_downsample_layout, &hiz, "cs_downsample"),
+        hiz_copy: compute("hiz copy", &hiz_copy_layout, &hiz, "copyDepthMain"),
+        hiz_downsample: compute("hiz downsample", &hiz_downsample_layout, &hiz, "downsampleMain"),
         gtao_prefilter_0_to_3: compute(
             "gtao prefilter 0..3",
             &gtao_prefilter_0_to_3_layout,
             &gtao_prefilter_module,
-            "cs_prefilter_0_to_3",
+            "prefilter0To3Main",
         ),
         gtao_prefilter_mip4: compute(
             "gtao prefilter mip4",
             &gtao_prefilter_mip4_layout,
             &gtao_prefilter_module,
-            "cs_prefilter_mip4",
+            "prefilterMip4Main",
         ),
-        gtao_main: compute("gtao main", &gtao_main_layout, &gtao_main_module, "cs_gtao_main"),
+        gtao_main: compute("gtao main", &gtao_main_layout, &gtao_main_module, "computeMain"),
         gtao_denoise_final: compute(
             "gtao denoise final",
             &gtao_denoise_layout,
             &gtao_denoise_module,
-            "cs_gtao_denoise_final",
+            "computeMain",
         ),
-        scalar_taa: compute("scalar taa", &scalar_taa_layout, &scalar_taa_module, "cs_scalar_taa"),
+        scalar_taa: compute("scalar taa", &scalar_taa_layout, &scalar_taa_module, "computeMain"),
         sky_transmittance: compute(
             "sky transmittance",
             &sky_transmittance_layout,
             &sky_transmittance_module,
-            "cs_sky_transmittance",
+            "computeMain",
         ),
         sky_multiscatter: compute(
             "sky multiscatter",
             &sky_multiscatter_layout,
             &sky_multiscatter_module,
-            "cs_sky_multiscatter",
+            "computeMain",
         ),
-        sky_view: compute("sky view", &sky_view_layout, &sky_view_module, "cs_sky_view"),
-        sky_aerial: compute("sky aerial", &sky_aerial_layout, &sky_aerial_module, "cs_sky_aerial"),
+        sky_view: compute("sky view", &sky_view_layout, &sky_view_module, "computeMain"),
+        sky_aerial: compute("sky aerial", &sky_aerial_layout, &sky_aerial_module, "computeMain"),
         sky_pass: Pipeline::new(
             device,
             &wgpu::RenderPipelineDescriptor {
@@ -960,7 +971,7 @@ pub(crate) fn build(
                 layout: Some(&sky_pass_layout),
                 vertex: wgpu::VertexState {
                     module: &sky_pass_module,
-                    entry_point: Some("vs_sky"),
+                    entry_point: Some("vertexMain"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     buffers: &[],
                 },
@@ -975,7 +986,7 @@ pub(crate) fn build(
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &sky_pass_module,
-                    entry_point: Some("fs_sky"),
+                    entry_point: Some("fragmentMain"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(SCENE_COLOR.into())],
                 }),
@@ -987,31 +998,31 @@ pub(crate) fn build(
             "ibl brdf lut",
             &ibl_brdf_lut_layout,
             &ibl_brdf_lut_module,
-            "cs_ibl_brdf_lut",
+            "computeMain",
         ),
         ibl_env_capture: compute(
             "ibl env capture",
             &ibl_env_capture_layout,
             &ibl_env_capture_module,
-            "cs_ibl_env_capture",
+            "computeMain",
         ),
         ibl_env_capture_equirect: compute(
             "ibl env capture equirect",
             &ibl_env_capture_layout,
             &ibl_env_capture_equirect_module,
-            "cs_ibl_env_capture_equirect",
+            "computeMain",
         ),
         ibl_prefilter: compute(
             "ibl prefilter",
             &ibl_prefilter_layout,
             &ibl_prefilter_module,
-            "cs_ibl_prefilter",
+            "computeMain",
         ),
         ibl_irradiance_sh: compute(
             "ibl irradiance sh",
             &ibl_irradiance_sh_layout,
             &ibl_irradiance_sh_module,
-            "cs_ibl_irradiance_sh",
+            "computeMain",
         ),
     };
     if let Some(error) = scope.pop() {
@@ -1025,7 +1036,7 @@ fn compile(
     sources: &Sources,
     program: &Program,
 ) -> Result<wgpu::ShaderModule, ShaderError> {
-    sources.program(program).compile(device)
+    shader::create_module(device, program, sources)
 }
 
 fn pipeline_layout(

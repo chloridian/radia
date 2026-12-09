@@ -55,15 +55,21 @@ When `TexturePool` gets a `MemoryError`, it evicts unused targets, advances comp
 
 ## Shaders
 
-Six WGSL files make up every program: `common.wgsl`, `brdf.wgsl`, `opaque.wgsl`, `fullscreen.wgsl`, `tone_map.wgsl` and `copy.wgsl`. Programs are concatenations of these files. `Source::locate` maps a line in a program back to its file, line and column, so compiler errors point at the right place.
+Shaders are Slang, and only `.slang` files are in git. `crates/render/shaders/` holds the shared modules (`common`, `brdf`, `shadows`, `atmosphere`, `gtao`, `culling`, `fullscreen`) and `passes/`, where each file is one program with its entry points. A program imports modules by name. Every global carries an explicit `[[vk::binding(binding, group)]]` that must match the hand-written bind group layouts in Rust.
 
-`ShaderError` strips the `naga` and `codespan_reporting` source excerpts and caps message length, so WGSL source never reaches logs, the UI or MCP.
+`slangc` translates each program to WGSL for `wgpu`. `build.rs` finds it through `RADIA_SLANGC`, else `.tools/slang/<version>/bin/slangc`, and fails unless its version equals the first line of `crates/render/slang-version.txt`. `just slang` installs that version and checks its archive hash. `build.rs` also generates one `Program` constant per pass file, so adding a pass file adds a program. In debug builds, `build.rs` doesn't watch the passes directories; after adding or removing a pass file, touch `build.rs` or change `slang-version.txt`.
 
-`ErrorScope` catches `Validation`, `OutOfMemory` and `Internal` errors around shader and pipeline creation, so a broken edit never replaces working pipelines. Capture readback uses it too.
+Two fixes apply to every compiled program (`wgsl_fixes`): prepend `enable wgpu_binding_array;` when it uses a binding array, and mark the vertex-output `@builtin(position)` `@invariant`. A binding array of plain `array<texture_` is an error.
 
-In debug builds, `Reloader` polls the six files every 250 ms on the `Shader Reload` thread. A file over 1 MiB or with invalid UTF-8 is a `ShaderError`. An unreadable file gets a 2-second grace period (`UNREADABLE_LIMIT`), and a change counts only after two identical reads in a row. It builds pipelines off the render thread and publishes the newest result to one `Mutex<Option<Reload>>` slot. `ToRender::CheckShaders` runs a check now, and `ToRender::SetShaderReloadPaused` pauses polling during benchmarks.
+`naga` emits an invalid SPIR-V size query for `textureNumLayers` on a storage texture array, and Slang's `GetDimensions` on one always calls it. Use `storageArrayDimensions` from `common.slang` to read the size of a write-only storage array; it emits `textureDimensions` for WGSL.
 
-In release builds, `Sources::built_in()` embeds the WGSL with `include_str!`, and `Reloader` isn't compiled.
+`ShaderError` carries `slangc`'s parsed file, line, column and message, capped in length and count, and strips source excerpts, so shader source never reaches logs, the UI or MCP. `ErrorScope` catches `Validation`, `OutOfMemory` and `Internal` errors around shader and pipeline creation, so a broken edit never replaces working pipelines. Capture readback uses it too.
+
+`shader/reflection_tests.rs` compiles every program with `-reflection-json` and compares each Slang uniform and storage struct with its `#[repr(C)]` Rust layout. A reflected buffer without a table entry fails the test, so a new buffer can't skip the check.
+
+In debug builds, startup compiles every program in parallel, bounded by the CPU count. `Reloader` then polls the `.slang` files every 250 ms on the `Shader Reload` thread and recompiles only programs whose dependency list contains a changed file. A file over 1 MiB or with invalid UTF-8 is a `ShaderError`. An unreadable file gets a 2-second grace period (`UNREADABLE_LIMIT`), and a change counts only after two identical reads in a row. A `slangc` run that takes longer than 10 s is killed. It builds pipelines off the render thread and publishes the newest result to one `Mutex<Option<Reload>>` slot. `ToRender::CheckShaders` runs a check now, and `ToRender::SetShaderReloadPaused` pauses polling during benchmarks.
+
+In release builds, `build.rs` compiles every program, applies the fixes and writes the WGSL for `include_str!`. `Reloader` isn't compiled.
 
 ## Overlay isolation
 
