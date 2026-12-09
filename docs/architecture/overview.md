@@ -46,7 +46,7 @@ Radia's workspace crates each own their state, and no crate reaches into another
 
 | | Debug (`cfg(debug_assertions)`) | Release |
 | --- | --- | --- |
-| WGSL | Loaded from disk and hot-reloaded | Embedded with `include_str!` |
+| Slang | Compiled at startup and hot-reloaded | Compiled by `build.rs` and embedded |
 | MCP | Starts on `127.0.0.1:47100/mcp` | Starts only with `--mcp` |
 | `--headless` | Hides the window and renders off-screen on demand | Ignored |
 

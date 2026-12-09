@@ -13,7 +13,10 @@ use tracing::{debug, error, warn};
 use crate::{
     frame::ShaderCheckError,
     pipelines::{self, Layouts, Pipelines},
-    shader::{ShaderError, Sources},
+    shader::{
+        ShaderError, Sources,
+        files::{self, Tree},
+    },
     thread::WakeMain,
 };
 
@@ -247,35 +250,38 @@ impl Drop for ExitGuard {
 }
 
 struct Tried {
-    sources: Sources,
+    tree: Arc<Tree>,
     error: Option<ShaderError>,
 }
 
 struct Watch {
+    built: Option<Sources>,
     tried: Option<Tried>,
-    pending: Option<Sources>,
+    pending: Option<Arc<Tree>>,
     unreadable_since: Option<Instant>,
     reported: Option<ShaderError>,
 }
 
 impl Watch {
     fn new(tried: Option<(Sources, Option<ShaderError>)>) -> Self {
-        Self {
-            tried: tried.map(|(sources, error)| Tried { sources, error }),
-            pending: None,
-            unreadable_since: None,
-            reported: None,
-        }
+        let (built, tried) = match tried {
+            Some((sources, error)) => {
+                let tried = Tried { tree: Arc::clone(sources.tree()), error };
+                (Some(sources), Some(tried))
+            }
+            None => (None, None),
+        };
+        Self { built, tried, pending: None, unreadable_since: None, reported: None }
     }
 
     fn check<P>(
         &mut self,
         now: Instant,
-        read: impl FnOnce() -> Result<Sources, ShaderError>,
-        build: impl FnOnce(&Sources) -> Result<P, ShaderError>,
+        read: impl FnOnce() -> Result<Arc<Tree>, ShaderError>,
+        build: impl FnOnce(Option<&Sources>, Arc<Tree>) -> Result<(P, Sources), ShaderError>,
     ) -> Option<Reload<P>> {
         match read() {
-            Ok(sources) => self.readable(sources, build),
+            Ok(tree) => self.readable(tree, build),
             Err(error @ ShaderError::Unreadable { .. }) => {
                 let since = *self.unreadable_since.get_or_insert(now);
                 if now.saturating_duration_since(since) >= UNREADABLE_LIMIT {
@@ -293,41 +299,36 @@ impl Watch {
 
     fn readable<P>(
         &mut self,
-        sources: Sources,
-        build: impl FnOnce(&Sources) -> Result<P, ShaderError>,
+        tree: Arc<Tree>,
+        build: impl FnOnce(Option<&Sources>, Arc<Tree>) -> Result<(P, Sources), ShaderError>,
     ) -> Option<Reload<P>> {
         self.unreadable_since = None;
-        if let Some(tried) = self.tried.as_ref().filter(|tried| tried.sources == sources) {
+        if let Some(tried) = self.tried.as_ref().filter(|tried| tried.tree == tree) {
             self.pending = None;
             return self.reported.take().map(|_| match &tried.error {
                 Some(error) => Reload::Failed(error.clone()),
                 None => Reload::Cleared,
             });
         }
-        if self.pending.as_ref() != Some(&sources) {
-            self.pending = Some(sources);
+        if self.pending.as_ref() != Some(&tree) {
+            self.pending = Some(tree);
             return None;
         }
         self.pending = None;
         self.reported = None;
-        let (reload, error) = match build(&sources) {
-            Ok(pipelines) => (Reload::Built(pipelines, sources.clone()), None),
-            Err(error) => (Reload::Failed(error.clone()), Some(error)),
-        };
-        self.tried = Some(Tried { sources, error });
-        Some(reload)
+        Some(self.build(tree, build).0)
     }
 
     fn check_now<P>(
         &mut self,
-        read: impl FnOnce() -> Result<Sources, ShaderError>,
-        build: impl FnOnce(&Sources) -> Result<P, ShaderError>,
+        read: impl FnOnce() -> Result<Arc<Tree>, ShaderError>,
+        build: impl FnOnce(Option<&Sources>, Arc<Tree>) -> Result<(P, Sources), ShaderError>,
     ) -> (Option<Reload<P>>, Result<(), ShaderCheckError>) {
         self.pending = None;
         match read() {
-            Ok(sources) => {
+            Ok(tree) => {
                 self.unreadable_since = None;
-                if let Some(tried) = self.tried.as_ref().filter(|tried| tried.sources == sources) {
+                if let Some(tried) = self.tried.as_ref().filter(|tried| tried.tree == tree) {
                     let reload = self.reported.take().map(|_| match &tried.error {
                         Some(error) => Reload::Failed(error.clone()),
                         None => Reload::Cleared,
@@ -339,18 +340,11 @@ impl Watch {
                     return (reload, result);
                 }
                 self.reported = None;
-                let (reload, error, result) = match build(&sources) {
-                    Ok(pipelines) => (Reload::Built(pipelines, sources.clone()), None, Ok(())),
-                    Err(error) => {
-                        let message = error.to_string();
-                        (
-                            Reload::Failed(error.clone()),
-                            Some(error),
-                            Err(ShaderCheckError::Shader(message)),
-                        )
-                    }
+                let (reload, error) = self.build(tree, build);
+                let result = match error {
+                    Some(error) => Err(ShaderCheckError::Shader(error.to_string())),
+                    None => Ok(()),
                 };
-                self.tried = Some(Tried { sources, error });
                 (Some(reload), result)
             }
             Err(error) => {
@@ -360,6 +354,22 @@ impl Watch {
                 (reload, Err(ShaderCheckError::Shader(message)))
             }
         }
+    }
+
+    fn build<P>(
+        &mut self,
+        tree: Arc<Tree>,
+        build: impl FnOnce(Option<&Sources>, Arc<Tree>) -> Result<(P, Sources), ShaderError>,
+    ) -> (Reload<P>, Option<ShaderError>) {
+        let (reload, error) = match build(self.built.as_ref(), Arc::clone(&tree)) {
+            Ok((pipelines, sources)) => {
+                self.built = Some(sources.clone());
+                (Reload::Built(pipelines, sources), None)
+            }
+            Err(error) => (Reload::Failed(error.clone()), Some(error)),
+        };
+        self.tried = Some(Tried { tree, error: error.clone() });
+        (reload, error)
     }
 
     fn fail<P>(&mut self, error: ShaderError) -> Option<Reload<P>> {
@@ -398,9 +408,9 @@ fn run_watch(
         match command {
             Some(Command::Check(id)) => {
                 profiler::scope!("ShaderReload.Check");
-                let (reload, result) = watch.check_now(Sources::read, |sources| {
+                let (reload, result) = watch.check_now(files::read_tree, |built, tree| {
                     profiler::scope!("ShaderReload.Build");
-                    pipelines::build(&device, &layouts, wireframe, sources, pipeline_cache.as_ref())
+                    build(&device, &layouts, wireframe, pipeline_cache.as_ref(), built, tree)
                 });
                 if let Some(reload) = reload {
                     *shared.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(reload);
@@ -414,10 +424,12 @@ fn run_watch(
                     continue;
                 }
                 profiler::scope!("ShaderReload.Check");
-                if let Some(reload) = watch.check(Instant::now(), Sources::read, |sources| {
-                    profiler::scope!("ShaderReload.Build");
-                    pipelines::build(&device, &layouts, wireframe, sources, pipeline_cache.as_ref())
-                }) {
+                if let Some(reload) =
+                    watch.check(Instant::now(), files::read_tree, |built, tree| {
+                        profiler::scope!("ShaderReload.Build");
+                        build(&device, &layouts, wireframe, pipeline_cache.as_ref(), built, tree)
+                    })
+                {
                     *shared.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(reload);
                     (shared.wake)();
                 }
@@ -426,120 +438,146 @@ fn run_watch(
     }
 }
 
+fn build(
+    device: &wgpu::Device,
+    layouts: &Layouts,
+    wireframe: bool,
+    pipeline_cache: Option<&wgpu::PipelineCache>,
+    built: Option<&Sources>,
+    tree: Arc<Tree>,
+) -> Result<(Pipelines, Sources), ShaderError> {
+    let sources = Sources::rebuild(built, tree)?;
+    let pipelines = pipelines::build(device, layouts, wireframe, &sources, pipeline_cache)?;
+    Ok((pipelines, sources))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
 
+    type BuildResult = Result<(u32, Sources), ShaderError>;
+
+    fn tree(text: &str) -> Arc<Tree> {
+        Arc::new(Tree::from([("passes/opaque.slang".to_owned(), text.to_owned())]))
+    }
+
     fn sources(text: &str) -> Sources {
-        Sources::from_texts(vec![("opaque.wgsl", text.to_owned())])
+        Sources::from_tree(tree(text))
     }
 
     fn unreadable() -> ShaderError {
-        ShaderError::Unreadable { file: "opaque.wgsl", reason: "not found".to_owned() }
+        ShaderError::Unreadable {
+            file: "passes/opaque.slang".to_owned(),
+            reason: "not found".to_owned(),
+        }
     }
 
     fn compile_error(message: &str) -> ShaderError {
         ShaderError::pipeline("opaque", message)
     }
 
+    fn building(
+        builds: &Cell<u32>,
+    ) -> impl FnOnce(Option<&Sources>, Arc<Tree>) -> BuildResult + '_ {
+        move |_, tree| {
+            builds.set(builds.get() + 1);
+            Ok((builds.get(), Sources::from_tree(tree)))
+        }
+    }
+
+    fn failing(
+        builds: &Cell<u32>,
+        error: &ShaderError,
+    ) -> impl FnOnce(Option<&Sources>, Arc<Tree>) -> BuildResult {
+        let error = error.clone();
+        move |_, _| {
+            builds.set(builds.get() + 1);
+            Err(error)
+        }
+    }
+
+    fn never_built(_: Option<&Sources>, _: Arc<Tree>) -> BuildResult {
+        panic!("should not build")
+    }
+
     #[test]
     fn check_requires_two_identical_reads_before_building() {
         let now = Instant::now();
         let mut watch = Watch::new(Some((sources("v1"), None)));
-        let mut builds = 0u32;
+        let builds = Cell::new(0);
 
-        assert!(
-            watch
-                .check(
-                    now,
-                    || Ok(sources("v2")),
-                    |_| -> Result<u32, _> {
-                        builds += 1;
-                        Ok(builds)
-                    }
-                )
-                .is_none()
-        );
-        assert_eq!(builds, 0);
+        assert!(watch.check(now, || Ok(tree("v2")), building(&builds)).is_none());
+        assert_eq!(builds.get(), 0);
 
-        assert!(
-            watch
-                .check(
-                    now,
-                    || Ok(sources("v3")),
-                    |_| -> Result<u32, _> {
-                        builds += 1;
-                        Ok(builds)
-                    }
-                )
-                .is_none()
-        );
-        assert_eq!(builds, 0);
+        assert!(watch.check(now, || Ok(tree("v3")), building(&builds)).is_none());
+        assert_eq!(builds.get(), 0);
 
-        let built = watch.check(
-            now,
-            || Ok(sources("v3")),
-            |_| {
-                builds += 1;
-                Ok(builds)
-            },
-        );
+        let built = watch.check(now, || Ok(tree("v3")), building(&builds));
         assert!(matches!(built, Some(Reload::Built(1, _))));
-        assert_eq!(builds, 1);
+        assert_eq!(builds.get(), 1);
 
-        assert!(
-            watch
-                .check(
-                    now,
-                    || Ok(sources("v3")),
-                    |_| -> Result<u32, _> {
-                        builds += 1;
-                        Ok(builds)
-                    }
-                )
-                .is_none()
-        );
-        assert_eq!(builds, 1);
+        assert!(watch.check(now, || Ok(tree("v3")), building(&builds)).is_none());
+        assert_eq!(builds.get(), 1);
+    }
+
+    #[test]
+    fn rebuild_starts_from_the_last_built_sources() {
+        let now = Instant::now();
+        let mut watch = Watch::new(Some((sources("v1"), None)));
+        let previous_trees = Cell::new(0);
+        let base = |built: Option<&Sources>, current: Arc<Tree>| -> BuildResult {
+            if built.is_some_and(|built| **built.tree() == *tree("v1")) {
+                previous_trees.set(previous_trees.get() + 1);
+            }
+            Ok((0, Sources::from_tree(current)))
+        };
+
+        assert!(watch.check(now, || Ok(tree("v2")), never_built).is_none());
+        assert!(watch.check(now, || Ok(tree("v2")), base).is_some());
+        assert_eq!(previous_trees.get(), 1);
     }
 
     #[test]
     fn unreadable_waits_for_two_second_grace_period() {
         let start = Instant::now();
         let mut watch = Watch::new(Some((sources("v1"), None)));
-        let no_build = |_: &Sources| -> Result<(), ShaderError> { panic!("should not build") };
 
-        assert!(watch.check(start, || Err(unreadable()), no_build).is_none());
+        assert!(watch.check(start, || Err(unreadable()), never_built).is_none());
         assert!(
             watch
                 .check(
                     start + UNREADABLE_LIMIT - Duration::from_millis(1),
                     || Err(unreadable()),
-                    no_build
+                    never_built
                 )
                 .is_none()
         );
-        let failed = watch.check(start + UNREADABLE_LIMIT, || Err(unreadable()), no_build);
+        let failed = watch.check(start + UNREADABLE_LIMIT, || Err(unreadable()), never_built);
         assert!(matches!(failed, Some(Reload::Failed(ShaderError::Unreadable { .. }))));
         assert!(
             watch
                 .check(
                     start + UNREADABLE_LIMIT + Duration::from_secs(1),
                     || Err(unreadable()),
-                    no_build
+                    never_built
                 )
                 .is_none()
         );
 
-        let cleared = watch.check(start + Duration::from_secs(4), || Ok(sources("v1")), no_build);
+        let cleared = watch.check(start + Duration::from_secs(4), || Ok(tree("v1")), never_built);
         assert!(matches!(cleared, Some(Reload::Cleared)));
 
         let again = start + Duration::from_secs(5);
-        assert!(watch.check(again, || Err(unreadable()), no_build).is_none());
+        assert!(watch.check(again, || Err(unreadable()), never_built).is_none());
         assert!(
-            watch.check(again + Duration::from_secs(1), || Ok(sources("v1")), no_build).is_none()
+            watch.check(again + Duration::from_secs(1), || Ok(tree("v1")), never_built).is_none()
         );
         assert!(
-            watch.check(again + Duration::from_secs(2), || Err(unreadable()), no_build).is_none()
+            watch
+                .check(again + Duration::from_secs(2), || Err(unreadable()), never_built)
+                .is_none()
         );
     }
 
@@ -547,127 +585,64 @@ mod tests {
     fn failed_reload_is_retained_and_cleared_on_revert() {
         let now = Instant::now();
         let mut watch = Watch::new(Some((sources("good"), None)));
-        let mut builds = 0u32;
+        let builds = Cell::new(0);
         let err = compile_error("bad shader");
 
-        assert!(watch.check(now, || Ok(sources("bad")), |_| Err::<(), _>(err.clone())).is_none());
-        let failed = watch.check(
-            now,
-            || Ok(sources("bad")),
-            |_| {
-                builds += 1;
-                Err::<(), _>(err.clone())
-            },
-        );
+        assert!(watch.check(now, || Ok(tree("bad")), failing(&builds, &err)).is_none());
+        let failed = watch.check(now, || Ok(tree("bad")), failing(&builds, &err));
         assert!(matches!(failed, Some(Reload::Failed(ref e)) if e == &err));
-        assert_eq!(builds, 1);
+        assert_eq!(builds.get(), 1);
 
-        assert!(
-            watch
-                .check(
-                    now,
-                    || Ok(sources("bad")),
-                    |_| {
-                        builds += 1;
-                        Ok(())
-                    }
-                )
-                .is_none()
-        );
-        assert_eq!(builds, 1);
+        assert!(watch.check(now, || Ok(tree("bad")), building(&builds)).is_none());
+        assert_eq!(builds.get(), 1);
 
-        let too_large = ShaderError::TooLarge { file: "opaque.wgsl" };
-        let transient = watch.check(now, || Err(too_large.clone()), |_| Ok(()));
+        let too_large = ShaderError::TooLarge { file: "passes/opaque.slang".to_owned() };
+        let transient = watch.check(now, || Err(too_large.clone()), never_built);
         assert!(matches!(transient, Some(Reload::Failed(ref e)) if e == &too_large));
 
-        let retained = watch.check(
-            now,
-            || Ok(sources("bad")),
-            |_| {
-                builds += 1;
-                Ok(())
-            },
-        );
+        let retained = watch.check(now, || Ok(tree("bad")), never_built);
         assert!(matches!(retained, Some(Reload::Failed(ref e)) if e == &err));
-        assert_eq!(builds, 1);
+        assert_eq!(builds.get(), 1);
 
-        assert!(watch.check(now, || Ok(sources("good")), |_| Ok(())).is_none());
-        let rebuilt = watch.check(
-            now,
-            || Ok(sources("good")),
-            |_| {
-                builds += 1;
-                Ok(())
-            },
-        );
-        assert!(matches!(rebuilt, Some(Reload::Built((), _))));
-        assert_eq!(builds, 2);
+        assert!(watch.check(now, || Ok(tree("good")), never_built).is_none());
+        let rebuilt = watch.check(now, || Ok(tree("good")), building(&builds));
+        assert!(matches!(rebuilt, Some(Reload::Built(2, _))));
+        assert_eq!(builds.get(), 2);
 
-        let transient = watch.check(now, || Err(too_large.clone()), |_| Ok(()));
+        let transient = watch.check(now, || Err(too_large.clone()), never_built);
         assert!(matches!(transient, Some(Reload::Failed(ref e)) if e == &too_large));
-        let cleared = watch.check(
-            now,
-            || Ok(sources("good")),
-            |_| {
-                builds += 1;
-                Ok(())
-            },
-        );
+        let cleared = watch.check(now, || Ok(tree("good")), never_built);
         assert!(matches!(cleared, Some(Reload::Cleared)));
-        assert_eq!(builds, 2);
+        assert_eq!(builds.get(), 2);
     }
 
     #[test]
     fn on_demand_check_builds_changed_shaders_without_debounce_and_reports_errors() {
         let mut watch = Watch::new(Some((sources("good"), None)));
-        let mut builds = 0u32;
+        let builds = Cell::new(0);
 
-        let (reload, result) = watch.check_now(
-            || Ok(sources("good")),
-            |_| {
-                builds += 1;
-                Ok(())
-            },
-        );
+        let (reload, result) = watch.check_now(|| Ok(tree("good")), never_built);
         assert!(reload.is_none());
         assert_eq!(result, Ok(()));
-        assert_eq!(builds, 0);
+        assert_eq!(builds.get(), 0);
 
         let err = compile_error("syntax error");
-        let (reload, result) = watch.check_now(
-            || Ok(sources("bad")),
-            |_| {
-                builds += 1;
-                Err::<(), _>(err.clone())
-            },
-        );
+        let (reload, result) = watch.check_now(|| Ok(tree("bad")), failing(&builds, &err));
         assert!(matches!(reload, Some(Reload::Failed(ref e)) if e == &err));
         assert!(result.is_err());
-        assert_eq!(builds, 1);
+        assert_eq!(builds.get(), 1);
 
-        let (reload, result) = watch.check_now(
-            || Ok(sources("bad")),
-            |_| {
-                builds += 1;
-                Ok(())
-            },
-        );
+        let (reload, result) = watch.check_now(|| Ok(tree("bad")), building(&builds));
         assert!(reload.is_none());
         assert!(result.is_err());
-        assert_eq!(builds, 1);
+        assert_eq!(builds.get(), 1);
 
-        let (reload, result) = watch.check_now(
-            || Ok(sources("fixed")),
-            |_| {
-                builds += 1;
-                Ok(())
-            },
-        );
-        assert!(matches!(reload, Some(Reload::Built((), _))));
+        let (reload, result) = watch.check_now(|| Ok(tree("fixed")), building(&builds));
+        assert!(matches!(reload, Some(Reload::Built(2, _))));
         assert_eq!(result, Ok(()));
-        assert_eq!(builds, 2);
+        assert_eq!(builds.get(), 2);
 
-        let (reload, result) = watch.check_now(|| Err(unreadable()), |_| Ok(()));
+        let (reload, result) = watch.check_now(|| Err(unreadable()), never_built);
         assert!(matches!(reload, Some(Reload::Failed(ShaderError::Unreadable { .. }))));
         assert!(result.is_err());
     }

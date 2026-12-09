@@ -189,6 +189,18 @@ tracing::warn!("Failed to load shader {} because: {:?}.", path.display(), err);
 tracing::warn!(path = %path.display(), error = %err, "failed to load shader");
 ```
 
+## Slang style
+
+Follow the Slang user guide and the official examples, not a transliteration of WGSL.
+
+- Name types `PascalCase`, interfaces with an `I` prefix, and functions, variables and fields `camelCase`.
+- Use Slang's types and intrinsics: `float3`, `float4x4`, `ConstantBuffer<T>`, `StructuredBuffer<T>`, `Texture2D<T>`, `mul`, `saturate`, `lerp`, `Sample`, `Load`.
+- Mark entry points with `[shader("...")]`. Mark what other modules use `public`; leave the rest at the default `internal`.
+- Put every global's `[[vk::binding(binding, group)]]` next to it, matching the Rust bind group layout.
+- Put code that two programs share in a module at the top of `shaders/`, and keep one program per file under `passes/`.
+- Keep a struct's fields in the order of its Rust `#[repr(C)]` counterpart. Leave out trailing Rust padding fields.
+- Follow the comment rules in `AGENTS.md`.
+
 ## Rust style beyond tooling
 
 `just fmt` enforces formatting, module sorting, and import grouping (`StdExternalCrate`, crate granularity). `rustc` enforces `unused_qualifications`, and Clippy enforces `absolute_paths`, `allow_attributes`, `let_underscore_must_use`, `self_named_module_files`, `undocumented_unsafe_blocks`, and `unused_result_ok`. Top-level file item order lives in `AGENTS.md`. Follow these conventions on top:

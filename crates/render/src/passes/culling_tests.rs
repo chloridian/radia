@@ -401,7 +401,7 @@ impl OcclusionHarness {
                 instance_index: 0,
                 mesh_index: 0,
                 flags: FLAG_RESIDENT,
-                _pad: 0,
+                reserved: 0,
             })
             .collect();
         let mesh = GpuMeshSpan { index_count: 3, resident: 1, ..GpuMeshSpan::default() };

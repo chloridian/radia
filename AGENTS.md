@@ -15,7 +15,8 @@ Rules start with a keyword. ALWAYS and NEVER have no exceptions. PREFER and AVOI
 - ALWAYS run `just fmt`, `just clippy` and `just test -p <crate>` after a code change. NEVER run `cargo fmt`; `rustfmt.toml` needs the nightly rustfmt that `just fmt` uses.
 - NEVER assume a clippy warning or test failure was already there. Fix it or report it.
 - `just test-gpu -p <crate>` runs the ignored GPU tests. `just bench -p <crate> -- <filter>` runs the Divan benchmarks.
-- `cargo run` hot-reloads WGSL and serves MCP on `127.0.0.1:47100/mcp`. `cargo run -- --headless` does the same off-screen. `cargo run --release` embeds WGSL and serves MCP only with `--mcp`.
+- Run `just slang` once, and again after `crates/render/slang-version.txt` changes; builds need the pinned Slang.
+- `cargo run` hot-reloads Slang and serves MCP on `127.0.0.1:47100/mcp`. `cargo run -- --headless` does the same off-screen. `cargo run --release` embeds the compiled shaders and serves MCP only with `--mcp`.
 - ALWAYS read `docs/live-checks.md` before a live check, a profile or a benchmark.
 - If a command is broken, report that check as not run and continue with work that doesn't depend on it.
 - NEVER change the toolchain, `justfile`, CI, lint or formatting settings unless asked.

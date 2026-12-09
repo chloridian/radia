@@ -40,10 +40,10 @@ const MIN_MESH_CAPACITY: usize = 64;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct GpuInstance {
-    rows: [[f32; 4]; 3],
-    material: u32,
-    mesh: u32,
-    reserved: [u32; 2],
+    pub(crate) rows: [[f32; 4]; 3],
+    pub(crate) material: u32,
+    pub(crate) mesh: u32,
+    pub(crate) reserved: [u32; 2],
 }
 
 impl GpuInstance {
@@ -65,16 +65,16 @@ impl GpuInstance {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct GpuMaterial {
-    base_color: [f32; 3],
-    metallic: f32,
-    roughness: f32,
-    normal_scale: f32,
-    base_color_texture: u32,
-    normal_texture: u32,
-    roughness_metallic_texture: u32,
-    occlusion_texture: u32,
-    occlusion_strength: f32,
-    reserved: u32,
+    pub(crate) base_color: [f32; 3],
+    pub(crate) metallic: f32,
+    pub(crate) roughness: f32,
+    pub(crate) normal_scale: f32,
+    pub(crate) base_color_texture: u32,
+    pub(crate) normal_texture: u32,
+    pub(crate) roughness_metallic_texture: u32,
+    pub(crate) occlusion_texture: u32,
+    pub(crate) occlusion_strength: f32,
+    pub(crate) reserved: u32,
 }
 
 impl GpuMaterial {
@@ -616,7 +616,7 @@ impl GpuScene {
                     instance_index: instance,
                     mesh_index: u32::try_from(mesh).unwrap_or(u32::MAX),
                     flags,
-                    _pad: 0,
+                    reserved: 0,
                 });
                 let draw = Draw { mesh, instance };
                 if is_mirrored {

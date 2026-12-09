@@ -74,7 +74,7 @@ pub(crate) struct GpuCullObject {
     pub(crate) instance_index: u32,
     pub(crate) mesh_index: u32,
     pub(crate) flags: u32,
-    pub(crate) _pad: u32,
+    pub(crate) reserved: u32,
 }
 
 #[repr(C)]
