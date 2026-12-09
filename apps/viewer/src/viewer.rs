@@ -94,6 +94,7 @@ pub struct Viewer {
     cvars: Registry<Settings>,
     saver: Option<Saver>,
     saved_revision: u64,
+    overrides: Vec<String>,
     render_size: RenderSize,
     profiler: Profiler,
     profiler_window: ProfilerWindow,
@@ -190,6 +191,7 @@ impl Viewer {
             saved_revision: cvars.user_revision(),
             cvars,
             saver,
+            overrides: launch.set.clone(),
             render_size: RenderSize::Window,
             profiler: Profiler::default(),
             profiler_window: ProfilerWindow::default(),
@@ -228,6 +230,9 @@ impl Viewer {
     pub fn close(mut self, limit: Duration) -> (CloseOutcome, Arc<Window>) {
         let deadline = Instant::now() + limit;
         self.save_user_settings();
+        if let Some(saver) = self.saver.take() {
+            saver.close(deadline);
+        }
         if let Some((_, pending)) = self.pending_device_loss.take() {
             pending.reply(Err(ToolError::Closed));
         }
@@ -247,9 +252,6 @@ impl Viewer {
         self.loader.close(loader_limit);
         let environment_limit = deadline.saturating_duration_since(Instant::now());
         self.environment.close(environment_limit);
-        if let Some(saver) = self.saver.take() {
-            saver.close(deadline);
-        }
         let outcome = if render_outcome == CloseOutcome::TimedOut
             || capture_outcome == CloseOutcome::TimedOut
         {
@@ -1210,6 +1212,9 @@ impl Viewer {
             warn!(path = %env_path.display(), %error, "failed to queue map environment load");
         }
         self.navigation = initial_view(&self.loader.views(), &mut self.cvars);
+        if let Err(error) = settings::apply_overrides(&mut self.cvars, &self.overrides) {
+            warn!(error = %format!("{error:#}"), "the --set entries weren't re-applied");
+        }
         self.last_step = None;
         Some(open)
     }

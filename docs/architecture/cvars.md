@@ -59,7 +59,7 @@ The file uses the cfg format of the embedded files: one `name value` line per cv
 
 Whenever a saved User value changes, the viewer serializes the layer and hands the text to a saver thread. The hand-off holds one pending text, and the newest replaces it. The saver writes `settings.cfg.tmp` and renames it over `settings.cfg`. `Viewer::close` flushes the pending text within the close limit.
 
-`--set name=value` is repeatable and writes the Session layer after the user file and the initial view. A bad entry fails startup with the entry named. Values parse like cfg values: `--set "env.sun.color=1 0.9 0.8"`. Opening a map later clears the Session values of scene cvars and sets `camera.fov` from the map's view.
+`--set name=value` is repeatable and writes the Session layer after the user file and the initial view. A bad entry fails startup with the entry named. Values parse like cfg values: `--set "env.sun.color=1 0.9 0.8"`. The viewer applies the entries again after every map switch, so they hold for the whole run.
 
 `--headless` neither loads nor saves `settings.cfg`, so live checks stay reproducible and `reset_cvars` with `user: true` can't wipe the owner's settings. `--set` works headless.
 
