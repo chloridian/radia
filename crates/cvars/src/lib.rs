@@ -3,6 +3,7 @@ mod config;
 mod field;
 mod registry;
 
+pub use cfg::MAX_BYTES as MAX_CFG_BYTES;
 pub use config::{Config, ConfigError, ScalabilityConfig};
 pub use field::{Enumeration, Field, Kind, Level, Range, Value, ValueError};
 pub use registry::{

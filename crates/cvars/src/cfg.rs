@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-pub(crate) const MAX_BYTES: usize = 64 * 1024;
+pub const MAX_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_LINES: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

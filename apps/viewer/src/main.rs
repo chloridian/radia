@@ -30,6 +30,7 @@ const MCP_FLAG: &str = "--mcp";
 const HEADLESS_FLAG: &str = "--headless";
 const MAP_FLAG: &str = "--map";
 const LIBRARY_FLAG: &str = "--library";
+const SET_FLAG: &str = "--set";
 
 #[derive(Clone, Debug)]
 pub struct Launch {
@@ -37,6 +38,7 @@ pub struct Launch {
     pub headless: bool,
     pub map: Option<String>,
     pub library: Option<PathBuf>,
+    pub set: Vec<String>,
 }
 
 impl Launch {
@@ -45,6 +47,7 @@ impl Launch {
         let mut mcp_flag = false;
         let mut map = None;
         let mut library = None;
+        let mut set = Vec::new();
         let mut args = env::args_os().skip(1);
         while let Some(arg) = args.next() {
             if arg == HEADLESS_FLAG {
@@ -67,6 +70,12 @@ impl Launch {
                     Some(value) => library = Some(PathBuf::from(value)),
                     None => warn!(flag = LIBRARY_FLAG, "flag needs a value, so it was ignored"),
                 }
+            } else if arg == SET_FLAG {
+                set.push(
+                    args.next()
+                        .map(|value| value.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                );
             }
         }
         if headless && !cfg!(debug_assertions) {
@@ -74,7 +83,7 @@ impl Launch {
         }
         let headless = headless && cfg!(debug_assertions);
         let mcp = cfg!(debug_assertions) || mcp_flag;
-        Self { mcp, headless, map, library }
+        Self { mcp, headless, map, library, set }
     }
 }
 
