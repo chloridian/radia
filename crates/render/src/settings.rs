@@ -16,8 +16,9 @@ const SATURATION_EXPOSURE_SCALE: f32 = 1.2;
 
 pub const RENDER_CVARS: &[CVar<RenderSettings>] = &[
     CVar::new("r.post_process.tone_mapper", "Tone mapping curve.", |s| &mut s.tone_mapper),
+    CVar::float("r.exposure.ev100", "Exposure as EV100.", EV100, |s| &mut s.ev100),
     CVar::new("r.viewmode", "What the frame shows: the lit image or one debug view.", |s| {
-        &mut s.debug_view
+        &mut s.view_mode
     }),
     CVar::new("r.shadow.enabled", "Sun shadows.", |s| &mut s.shadows),
     CVar::new("r.shadow.contact.enabled", "Screen-space contact shadows.", |s| {
@@ -29,30 +30,49 @@ pub const RENDER_CVARS: &[CVar<RenderSettings>] = &[
     }),
 ];
 
-pub const SCENE_CVARS: &[CVar<Lighting>] = &[
-    CVar::float("s.exposure.ev100", "Exposure as EV100.", EV100, |s| &mut s.ev100),
+pub const ENVIRONMENT_CVARS: &[CVar<Environment>] = &[
     CVar::float(
-        "s.sun.elevation",
+        "env.sun.elevation",
         "Sun height above the horizon in degrees.",
         SUN_ELEVATION_DEGREES,
-        |s| &mut s.sun.elevation_degrees,
-    ),
-    CVar::float("s.sun.azimuth", "Sun compass direction in degrees.", SUN_AZIMUTH_DEGREES, |s| {
-        &mut s.sun.azimuth_degrees
-    }),
-    CVar::float("s.sun.color", "Sun color, 0 to 1 per channel.", 0.0..=1.0, |s| &mut s.sun.color),
-    CVar::float("s.sun.illuminance", "Sun illuminance in lux.", ILLUMINANCE, |s| {
-        &mut s.sun.illuminance
-    }),
-    CVar::float("s.sky.intensity", "Environment map intensity multiplier.", SKY_INTENSITY, |s| {
-        &mut s.sky_intensity
-    }),
+        |s: &mut Environment| &mut s.sun.elevation_degrees,
+    )
+    .scene(),
     CVar::float(
-        "s.sky.rotation",
+        "env.sun.azimuth",
+        "Sun compass direction in degrees.",
+        SUN_AZIMUTH_DEGREES,
+        |s: &mut Environment| &mut s.sun.azimuth_degrees,
+    )
+    .scene(),
+    CVar::float(
+        "env.sun.color",
+        "Sun color, 0 to 1 per channel.",
+        0.0..=1.0,
+        |s: &mut Environment| &mut s.sun.color,
+    )
+    .scene(),
+    CVar::float(
+        "env.sun.illuminance",
+        "Sun illuminance in lux.",
+        ILLUMINANCE,
+        |s: &mut Environment| &mut s.sun.illuminance,
+    )
+    .scene(),
+    CVar::float(
+        "env.sky.intensity",
+        "Environment map intensity multiplier.",
+        SKY_INTENSITY,
+        |s: &mut Environment| &mut s.sky_intensity,
+    )
+    .scene(),
+    CVar::float(
+        "env.sky.rotation",
         "Environment map rotation in degrees.",
         SKY_ROTATION_DEGREES,
-        |s| &mut s.sky_rotation_degrees,
-    ),
+        |s: &mut Environment| &mut s.sky_rotation_degrees,
+    )
+    .scene(),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +96,7 @@ impl Choice for ToneMapper {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DebugView {
+pub enum ViewMode {
     Lit,
     BaseColor,
     WorldNormal,
@@ -90,7 +110,7 @@ pub enum DebugView {
     AmbientOcclusion,
 }
 
-impl DebugView {
+impl ViewMode {
     pub(crate) fn shader_value(self) -> u32 {
         match self {
             Self::Lit => 0,
@@ -108,7 +128,7 @@ impl DebugView {
     }
 }
 
-impl Choice for DebugView {
+impl Choice for ViewMode {
     const CHOICES: &'static [(&'static str, Self)] = &[
         ("lit", Self::Lit),
         ("base_color", Self::BaseColor),
@@ -177,23 +197,15 @@ impl Sun {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Lighting {
-    pub ev100: f32,
+pub struct Environment {
     pub sun: Sun,
     pub sky_intensity: f32,
     pub sky_rotation_degrees: f32,
 }
 
-impl Lighting {
-    pub fn exposure(&self) -> f32 {
-        1.0 / (SATURATION_EXPOSURE_SCALE * 2f32.powf(self.ev100))
-    }
-}
-
-impl Default for Lighting {
+impl Default for Environment {
     fn default() -> Self {
         Self {
-            ev100: 15.0,
             sun: Sun {
                 elevation_degrees: 63.4,
                 azimuth_degrees: 53.1,
@@ -209,18 +221,26 @@ impl Default for Lighting {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderSettings {
     pub tone_mapper: ToneMapper,
-    pub debug_view: DebugView,
+    pub ev100: f32,
+    pub view_mode: ViewMode,
     pub shadows: bool,
     pub contact_shadows: bool,
     pub ambient_occlusion: bool,
     pub render_size: RenderSize,
 }
 
+impl RenderSettings {
+    pub fn exposure(&self) -> f32 {
+        1.0 / (SATURATION_EXPOSURE_SCALE * 2f32.powf(self.ev100))
+    }
+}
+
 impl Default for RenderSettings {
     fn default() -> Self {
         Self {
             tone_mapper: ToneMapper::AgX,
-            debug_view: DebugView::Lit,
+            ev100: 15.0,
+            view_mode: ViewMode::Lit,
             shadows: true,
             contact_shadows: true,
             ambient_occlusion: true,
@@ -248,9 +268,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_enables_ambient_occlusion_and_maps_debug_view() {
+    fn default_enables_ambient_occlusion_and_maps_view_mode() {
         assert!(RenderSettings::default().ambient_occlusion);
-        assert_eq!(DebugView::AmbientOcclusion.shader_value(), 10);
+        assert_eq!(ViewMode::AmbientOcclusion.shader_value(), 10);
     }
 
     #[test]
@@ -287,15 +307,17 @@ mod tests {
     }
 
     #[test]
-    fn scene_cvars_build_a_registry() {
-        assert!(Registry::new(Lighting::default(), [Section::new(SCENE_CVARS, |s| s)]).is_ok());
+    fn environment_cvars_build_a_registry() {
+        assert!(
+            Registry::new(Environment::default(), [Section::new(ENVIRONMENT_CVARS, |s| s)]).is_ok()
+        );
     }
 
     #[test]
     fn sun_angles_point_toward_the_sun() {
         let cases = [(90.0, 0.0, Vec3::Y), (0.0, 0.0, Vec3::Z), (0.0, 90.0, Vec3::X)];
         for (elevation_degrees, azimuth_degrees, expected) in cases {
-            let sun = Sun { elevation_degrees, azimuth_degrees, ..Lighting::default().sun };
+            let sun = Sun { elevation_degrees, azimuth_degrees, ..Environment::default().sun };
             let to_light = sun.to_light();
             assert!(
                 to_light.abs_diff_eq(expected, 1e-5),

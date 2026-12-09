@@ -7,7 +7,7 @@ pub use queue::{Pending, QUEUE_LIMIT};
 pub use request::{
     BenchmarkReport, BenchmarkStatus, CVarState, CVarValue, CameraChange, CameraState,
     Capabilities, CaptureArgs, CaptureChannel, CaptureId, CaptureInfo, CaptureTarget,
-    CategoryMemory, Change, ChangeId, ChangeStatus, CompareCapturesArgs, CompareInfo, DebugView,
+    CategoryMemory, Change, ChangeId, ChangeStatus, CompareCapturesArgs, CompareInfo,
     EnvironmentState, FrameState, LogEntry, LogLevel, LogQuery, Logs, MAX_READ_PIXELS, MapEntry,
     MapList, MapLoadStatus, MapState, MapTarget, MemoryResource, ObjectState, Objects, PAGE_LIMIT,
     Page, PassMs, PassResource, PixelRead, PixelSample, PixelValue, Profile, ProfileQuery, Read,

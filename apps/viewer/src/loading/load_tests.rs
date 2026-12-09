@@ -26,7 +26,6 @@ fn test_map(models: Vec<PathBuf>) -> MapFile {
         folder: PathBuf::from("test-map"),
         models,
         light: None,
-        ev100: None,
         start: None,
         environment: None,
     }
@@ -699,7 +698,6 @@ fn compiled_map_hit_restores_views_and_submits_cached_textures() {
         map: CompiledMap {
             world: world_key,
             light: None,
-            ev100: None,
             start: None,
             views: vec![CompiledView {
                 name: "Courtyard".to_owned(),

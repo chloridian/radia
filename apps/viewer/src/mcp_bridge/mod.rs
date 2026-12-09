@@ -4,8 +4,8 @@ mod maps;
 use std::{collections::VecDeque, net::SocketAddr, time::Duration};
 
 pub use convert::{
-    capture_target, cvar_states, cvar_value, cvar_values, debug_view, map_list, map_status,
-    map_target, objects, pass_ms, profile, resources, saved_views, stats_ms, vram_state,
+    capture_target, cvar_states, cvar_value, cvar_values, map_list, map_status, map_target,
+    objects, pass_ms, profile, resources, saved_views, stats_ms, vram_state,
 };
 pub use maps::MapRequests;
 use mcp::{

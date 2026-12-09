@@ -20,7 +20,6 @@ fn empty_map(name: &str) -> MapFile {
         folder: PathBuf::from(name),
         models: Vec::new(),
         light: None,
-        ev100: None,
         start: None,
         environment: None,
     }

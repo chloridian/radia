@@ -69,7 +69,7 @@ use crate::{
     },
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
-    settings::{DebugView, Lighting, RENDER_SIDE, RenderSettings, RenderSize},
+    settings::{Environment, RENDER_SIDE, RenderSettings, RenderSize, ViewMode},
     shader::{ShaderError, Sources},
     timing::FrameQueries,
 };
@@ -263,7 +263,7 @@ pub(crate) struct DrawTarget<'t> {
     pub(crate) texture: &'t wgpu::Texture,
     pub(crate) camera: &'t Camera,
     pub(crate) settings: &'t RenderSettings,
-    pub(crate) lighting: &'t Lighting,
+    pub(crate) environment: &'t Environment,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -271,7 +271,7 @@ struct GraphKey {
     render_size: SurfaceSize,
     window_size: SurfaceSize,
     window_format: wgpu::TextureFormat,
-    debug_view: DebugView,
+    view_mode: ViewMode,
     wireframe: bool,
     shadows_enabled: bool,
     contact_shadows_enabled: bool,
@@ -867,29 +867,30 @@ impl Renderer {
     ) -> Result<Option<CaptureResult>, DrawError> {
         let pipelines = self.pipelines.as_ref().map_err(Clone::clone)?;
         let settings = target.settings;
-        let lighting = target.lighting;
+        let environment = target.environment;
         let window = SurfaceSize::new(target.texture.width(), target.texture.height())
             .ok_or(GraphError::Unsupported { texture: "window" })?;
         let size = render_size(settings.render_size, window);
         let requested_view =
-            capture.and_then(|request| request.debug_view).unwrap_or(settings.debug_view);
-        let debug_view = match (requested_view, &pipelines.wireframe) {
-            (DebugView::Wireframe, None) => DebugView::Lit,
+            capture.and_then(|request| request.view_mode).unwrap_or(settings.view_mode);
+        let view_mode = match (requested_view, &pipelines.wireframe) {
+            (ViewMode::Wireframe, None) => ViewMode::Lit,
             (view, _) => view,
         };
         let aspect = size.width.get() as f32 / size.height.get() as f32;
         let (width, height) = (size.width.get(), size.height.get());
-        let prepass = debug_view != DebugView::Wireframe;
-        let shadows_active = prepass && settings.shadows && lighting.sun.illuminance > 0.0;
+        let prepass = view_mode != ViewMode::Wireframe;
+        let shadows_active = prepass && settings.shadows && environment.sun.illuminance > 0.0;
         let contact_active = shadows_active && settings.contact_shadows;
         let gtao_active = prepass
             && settings.ambient_occlusion
-            && matches!(debug_view, DebugView::Lit | DebugView::AmbientOcclusion);
+            && matches!(view_mode, ViewMode::Lit | ViewMode::AmbientOcclusion);
         let view_projection = target.camera.view_projection(aspect);
         let inv_view_projection = view_projection.inverse();
-        let sun_dir = lighting.sun.to_light();
+        let sun_dir = environment.sun.to_light();
         let altitude_km = camera_altitude_km(target.camera.position.y);
-        let solar_irradiance = lighting.sun.color * lighting.sun.illuminance * SOLAR_EXPOSURE_SCALE;
+        let solar_irradiance =
+            environment.sun.color * environment.sun.illuminance * SOLAR_EXPOSURE_SCALE;
         let atmosphere_created = self.atmosphere.ensure(
             gpu,
             &mut self.memory,
@@ -927,8 +928,8 @@ impl Renderer {
         let uniforms = frame_uniforms(
             target.camera,
             settings,
-            lighting,
-            debug_view,
+            environment,
+            view_mode,
             view_projection,
             altitude_km,
             equirect,
@@ -941,8 +942,8 @@ impl Renderer {
             solar_irradiance,
             SkyParams {
                 mode: if equirect { SKY_MODE_EQUIRECTANGULAR } else { SKY_MODE_PROCEDURAL },
-                intensity: lighting.sky_intensity,
-                rotation_radians: lighting.sky_rotation_degrees.to_radians(),
+                intensity: environment.sky_intensity,
+                rotation_radians: environment.sky_rotation_degrees.to_radians(),
             },
         );
         gpu.queue.write_buffer(
@@ -957,8 +958,8 @@ impl Renderer {
         };
         let ibl_dirty = self.ibl.prepare(
             atmosphere_dirty.sky_view,
-            lighting.sky_intensity,
-            lighting.sky_rotation_degrees,
+            environment.sky_intensity,
+            environment.sky_rotation_degrees,
         );
         let temporal_frame = self.shadow_frame_index % 64;
         if shadows_active {
@@ -1010,7 +1011,7 @@ impl Renderer {
         let shadow_frame = self.shadow_cache.compute(&ShadowFrameInput {
             camera: target.camera,
             aspect,
-            to_sun: lighting.sun.to_light(),
+            to_sun: environment.sun.to_light(),
             enabled: shadows_active,
             contact_enabled: contact_active,
             temporal_frame,
@@ -1029,7 +1030,7 @@ impl Renderer {
             }
         }
         let bend_dispatches = contact_active.then(|| {
-            build_bend_dispatches(view_projection, lighting.sun.to_light(), width, height)
+            build_bend_dispatches(view_projection, environment.sun.to_light(), width, height)
         });
         if let Some(list) = &bend_dispatches {
             for (index, dispatch) in list.as_slice().iter().enumerate() {
@@ -1123,8 +1124,7 @@ impl Renderer {
             layers: 1,
         };
         let hiz_mips = hiz_mip_count(width, height);
-        let scene_format =
-            if debug_view == DebugView::Luminance { BRIGHTNESS } else { SCENE_COLOR };
+        let scene_format = if view_mode == ViewMode::Luminance { BRIGHTNESS } else { SCENE_COLOR };
         let scene_color = graph.texture("scene color", desc(scene_format, width, height));
         let depth = graph.texture("depth", desc(DEPTH, width, height));
         let depth_normals =
@@ -1152,9 +1152,9 @@ impl Renderer {
         let frame_group = &self.frame_group;
         let sky_pass_group = self.atmosphere.sky_pass_group();
         let gtao_targets = gtao_active.then(|| self.gtao.targets()).flatten();
-        let scene_pipelines = match (debug_view, &pipelines.wireframe) {
-            (DebugView::Luminance, _) => pipelines.luminance.as_draw(),
-            (DebugView::Wireframe, Some(wireframe)) => DrawPipelines::uniform(wireframe),
+        let scene_pipelines = match (view_mode, &pipelines.wireframe) {
+            (ViewMode::Luminance, _) => pipelines.luminance.as_draw(),
+            (ViewMode::Wireframe, Some(wireframe)) => DrawPipelines::uniform(wireframe),
             _ => pipelines.lit.as_draw(),
         };
         let depth_pipelines = pipelines.depth.as_draw();
@@ -1445,7 +1445,7 @@ impl Renderer {
                     }
                 },
             );
-            if debug_view == DebugView::Lit {
+            if view_mode == ViewMode::Lit {
                 graph.render(
                     RenderPassDesc {
                         marker: profiler::marker!("SkyPass", other),
@@ -1733,7 +1733,7 @@ impl Renderer {
             render_size: size,
             window_size: window,
             window_format: target.texture.format(),
-            debug_view,
+            view_mode,
             wireframe: pipelines.wireframe.is_some(),
             shadows_enabled: shadows_active,
             contact_shadows_enabled: contact_active,
@@ -2559,13 +2559,13 @@ fn letterbox(size: SurfaceSize, window: SurfaceSize) -> [f32; 4] {
 fn frame_uniforms(
     camera: &Camera,
     settings: &RenderSettings,
-    lighting: &Lighting,
-    debug_view: DebugView,
+    environment: &Environment,
+    view_mode: ViewMode,
     view_projection: Mat4,
     altitude_km: f32,
     equirect: bool,
 ) -> FrameUniforms {
-    let sun = lighting.sun;
+    let sun = environment.sun;
     let to_light = sun.to_light();
     let attenuated_light = if equirect {
         sun.color * sun.illuminance
@@ -2576,9 +2576,9 @@ fn frame_uniforms(
     FrameUniforms {
         view_projection: view_projection.to_cols_array_2d(),
         camera_position: camera.position.to_array(),
-        exposure: lighting.exposure(),
+        exposure: settings.exposure(),
         to_light: to_light.to_array(),
-        debug_view: debug_view.shader_value(),
+        debug_view: view_mode.shader_value(),
         light: attenuated_light.to_array(),
         tone_mapper: settings.tone_mapper.shader_value(),
     }

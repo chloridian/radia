@@ -10,8 +10,10 @@ const CVARS: &[CVar<Settings>] = &[
     CVar::float("a.scale", "Scale.", 0.0..=2.0, |s| &mut s.scale),
     CVar::new("a.mode", "Mode.", |s| &mut s.mode),
     CVar::float("a.tint", "Tint.", 0.0..=1.0, |s| &mut s.tint),
-    CVar::float("s.level", "Level.", 0.0..=10.0, |s| &mut s.level),
 ];
+
+const SCENE: &[CVar<Settings>] =
+    &[CVar::float("env.level", "Level.", 0.0..=10.0, |s: &mut Settings| &mut s.level).scene()];
 
 const NO_DOTS: &[CVar<Settings>] = &[CVar::new("nodots", "", |s| &mut s.enabled)];
 const UPPERCASE: &[CVar<Settings>] = &[CVar::new("A.b", "", |s| &mut s.enabled)];
@@ -59,7 +61,10 @@ impl Default for Settings {
 }
 
 fn registry() -> Registry<Settings> {
-    match Registry::new(Settings::default(), [Section::new(CVARS, |s| s)]) {
+    match Registry::new(
+        Settings::default(),
+        [Section::new(CVARS, |s| s), Section::new(SCENE, |s| s)],
+    ) {
         Ok(registry) => registry,
         Err(error) => panic!("test table is invalid: {error}"),
     }
@@ -208,28 +213,44 @@ fn vec3_field_validates_each_component() {
 #[test]
 fn open_map_sets_scene_values_and_drops_scene_tweaks() {
     let mut registry = registry();
-    let tweaks = [("s.level", Value::Float(2.0)), ("a.count", Value::Int(2))];
+    let tweaks = [("env.level", Value::Float(2.0)), ("a.count", Value::Int(2))];
     assert_eq!(registry.set(Layer::User, tweaks.clone()), Ok(()));
-    let tweaks = [("s.level", Value::Float(3.0)), ("a.count", Value::Int(3))];
+    let tweaks = [("env.level", Value::Float(3.0)), ("a.count", Value::Int(3))];
     assert_eq!(registry.set(Layer::Session, tweaks), Ok(()));
 
-    assert_eq!(registry.open_map([("s.level", Value::Float(5.0))]), Ok(()));
+    assert_eq!(registry.open_map([("env.level", Value::Float(5.0))]), Ok(()));
     assert_eq!(registry.settings().level, 5.0);
-    assert_eq!(source(&registry, "s.level"), Some(Source::Map));
+    assert_eq!(source(&registry, "env.level"), Some(Source::Map));
     assert_eq!(registry.settings().count, 3);
     assert_eq!(source(&registry, "a.count"), Some(Source::Session));
 
-    assert_eq!(registry.set(Layer::User, [("s.level", Value::Float(7.0))]), Ok(()));
+    assert_eq!(registry.set(Layer::User, [("env.level", Value::Float(7.0))]), Ok(()));
     assert_eq!(registry.settings().level, 7.0);
-    assert_eq!(source(&registry, "s.level"), Some(Source::User));
+    assert_eq!(source(&registry, "env.level"), Some(Source::User));
 }
 
 #[test]
 fn open_map_rejects_non_scene_names() {
     let mut registry = registry();
-    assert_eq!(registry.set(Layer::User, [("s.level", Value::Float(2.0))]), Ok(()));
+    assert_eq!(registry.set(Layer::User, [("env.level", Value::Float(2.0))]), Ok(()));
     let entries = registry.entries();
-    let values = [("s.level", Value::Float(5.0)), ("a.count", Value::Int(4))];
+    let values = [("env.level", Value::Float(5.0)), ("a.count", Value::Int(4))];
     assert_eq!(registry.open_map(values), Err(SetError::NotScene("a.count".to_owned())));
+    assert_eq!(registry.entries(), entries);
+}
+
+#[test]
+fn open_map_rejects_an_unflagged_var() {
+    const MIXED: &[CVar<Settings>] = &[
+        CVar::float("env.level", "Level.", 0.0..=10.0, |s: &mut Settings| &mut s.level).scene(),
+        CVar::float("env.other", "Other.", 0.0..=10.0, |s| &mut s.scale),
+    ];
+    let mut registry = match Registry::new(Settings::default(), [Section::new(MIXED, |s| s)]) {
+        Ok(registry) => registry,
+        Err(error) => panic!("test table is invalid: {error}"),
+    };
+    let entries = registry.entries();
+    let values = [("env.level", Value::Float(5.0)), ("env.other", Value::Float(5.0))];
+    assert_eq!(registry.open_map(values), Err(SetError::NotScene("env.other".to_owned())));
     assert_eq!(registry.entries(), entries);
 }

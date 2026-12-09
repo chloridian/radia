@@ -50,7 +50,6 @@ pub enum Job {
         bounds_min: [f32; 3],
         bounds_max: [f32; 3],
         light: Option<MapLight>,
-        ev100: Option<f32>,
         start: Option<MapStart>,
         views: Vec<CompiledView>,
     },
@@ -309,10 +308,9 @@ fn run_job(importer: &Importer, scene: SceneId, cancel: &CancelToken, job: Job) 
             let result = importer.load_cached_texture(key, cancel);
             Loaded::CachedTexture { scene, key, result }
         }
-        Job::SaveCompiledMap { file, node, bounds_min, bounds_max, light, ev100, start, views } => {
-            let products = importer.save_compiled_map(
-                &file, &node, bounds_min, bounds_max, light, ev100, start, views,
-            );
+        Job::SaveCompiledMap { file, node, bounds_min, bounds_max, light, start, views } => {
+            let products = importer
+                .save_compiled_map(&file, &node, bounds_min, bounds_max, light, start, views);
             Loaded::CompiledMapSaved { scene, products }
         }
         Job::EvictCache { budget_bytes, keep } => {

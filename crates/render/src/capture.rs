@@ -10,7 +10,7 @@ use crate::{
     frame::{FrameId, NotReady},
     graph::{CaptureCopy, CaptureTargetInfo},
     memory::{GpuMemory, GpuSerial, MemoryCategory, MemoryError, Reservation},
-    settings::DebugView,
+    settings::ViewMode,
 };
 
 pub const MAX_READBACK_BYTES: u64 = 64 * 1024 * 1024;
@@ -93,7 +93,7 @@ impl CaptureTarget {
 pub struct CaptureRequest {
     pub id: CaptureId,
     pub target: CaptureTarget,
-    pub debug_view: Option<DebugView>,
+    pub view_mode: Option<ViewMode>,
     pub allow_stale_shaders: bool,
 }
 

@@ -794,7 +794,6 @@ impl SceneLoad {
             bounds_min,
             bounds_max,
             light: self.file.light,
-            ev100: self.file.ev100,
             start: self.file.start,
             views,
         };

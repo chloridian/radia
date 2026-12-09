@@ -6,7 +6,6 @@ use crate::field::{Field, Kind, Range, Value, ValueError};
 
 pub const MAX_NAME_BYTES: usize = 64;
 pub const MAX_HELP_BYTES: usize = 256;
-pub const SCENE_PREFIX: &str = "s.";
 
 type Access<T> = Box<dyn for<'a> Fn(&'a mut T) -> &'a mut dyn Field>;
 
@@ -15,6 +14,7 @@ pub struct CVar<S: 'static> {
     help: &'static str,
     range: Range,
     field: for<'a> fn(&'a mut S) -> &'a mut dyn Field,
+    scene: bool,
 }
 
 impl<S: 'static> CVar<S> {
@@ -23,7 +23,7 @@ impl<S: 'static> CVar<S> {
         help: &'static str,
         field: for<'a> fn(&'a mut S) -> &'a mut dyn Field,
     ) -> Self {
-        Self { name, help, range: Range::Any, field }
+        Self { name, help, range: Range::Any, field, scene: false }
     }
 
     pub const fn int(
@@ -32,7 +32,7 @@ impl<S: 'static> CVar<S> {
         range: RangeInclusive<i64>,
         field: for<'a> fn(&'a mut S) -> &'a mut dyn Field,
     ) -> Self {
-        Self { name, help, range: Range::Int(range), field }
+        Self { name, help, range: Range::Int(range), field, scene: false }
     }
 
     pub const fn float(
@@ -41,7 +41,12 @@ impl<S: 'static> CVar<S> {
         range: RangeInclusive<f64>,
         field: for<'a> fn(&'a mut S) -> &'a mut dyn Field,
     ) -> Self {
-        Self { name, help, range: Range::Float(range), field }
+        Self { name, help, range: Range::Float(range), field, scene: false }
+    }
+
+    pub const fn scene(mut self) -> Self {
+        self.scene = true;
+        self
     }
 }
 
@@ -59,6 +64,7 @@ impl<T: 'static> Section<T> {
                     name: cvar.name,
                     help: cvar.help,
                     range: &cvar.range,
+                    scene: cvar.scene,
                     access: access(move |settings: &mut T| field(lens(settings))),
                 }
             })
@@ -112,7 +118,7 @@ pub enum SetError {
     UnknownName(String),
     #[error("{name} {error}")]
     Invalid { name: &'static str, error: ValueError },
-    #[error("{0} isn't a scene variable; only s.* variables come from the map")]
+    #[error("{0} isn't a scene variable; a map can set only scene variables")]
     NotScene(String),
 }
 
@@ -192,19 +198,20 @@ impl<T: Copy + 'static> Registry<T> {
         let mut layers = self.layers.clone();
         for (var, layered) in self.vars.iter().zip(&mut layers) {
             layered.map = None;
-            if var.name.starts_with(SCENE_PREFIX) {
+            if var.scene {
                 layered.user = None;
                 layered.session = None;
             }
         }
         for (name, value) in values {
             let name = name.as_ref();
-            let index = self
+            let (index, var) = self
                 .vars
                 .iter()
-                .position(|var| var.name == name)
+                .enumerate()
+                .find(|(_, var)| var.name == name)
                 .ok_or_else(|| SetError::UnknownName(name.to_owned()))?;
-            if !name.starts_with(SCENE_PREFIX) {
+            if !var.scene {
                 return Err(SetError::NotScene(name.to_owned()));
             }
             if let Some(layered) = layers.get_mut(index) {
@@ -272,6 +279,7 @@ struct Var<T> {
     name: &'static str,
     help: &'static str,
     range: &'static Range,
+    scene: bool,
     access: Access<T>,
 }
 

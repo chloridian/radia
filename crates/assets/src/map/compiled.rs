@@ -73,7 +73,6 @@ pub struct CompiledView {
 pub struct CompiledMap {
     pub world: ProductKey,
     pub light: Option<MapLight>,
-    pub ev100: Option<f32>,
     pub start: Option<MapStart>,
     pub views: Vec<CompiledView>,
 }
@@ -87,7 +86,6 @@ impl CompiledMap {
             writer.floats(&light.direction)?;
             writer.floats(&light.color)
         })?;
-        writer.option(self.ev100, |writer, ev100| writer.floats(&[ev100]))?;
         writer.option(self.start, |writer, start| {
             writer.floats(&start.position)?;
             writer.floats(&start.look_at)
@@ -111,10 +109,6 @@ impl CompiledMap {
             let color = reader.floats()?;
             Ok(MapLight { illuminance, direction, color })
         })?;
-        let ev100 = reader.option(|reader| {
-            let [value] = reader.floats()?;
-            Ok(value)
-        })?;
         let start = reader.option(|reader| {
             let position = reader.floats()?;
             let look_at = reader.floats()?;
@@ -133,7 +127,7 @@ impl CompiledMap {
             views.push(CompiledView { name, position, forward, fov_degrees });
         }
         reader.finish()?;
-        Ok(Self { world, light, ev100, start, views })
+        Ok(Self { world, light, start, views })
     }
 }
 
@@ -628,7 +622,6 @@ mod tests {
                 direction: [0.3, -1.0, 0.2],
                 color: [1.0, 0.95, 0.9],
             }),
-            ev100: Some(14.0),
             start: Some(MapStart { position: [0.0, 1.7, 5.0], look_at: [0.0, 1.7, 0.0] }),
             views: vec![
                 CompiledView {

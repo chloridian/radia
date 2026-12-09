@@ -257,7 +257,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Sets console variables for this session. s.* scene values last until the next map opens. If any value is invalid, nothing changes. Returns the change ID and the first frame that uses it."
+        description = "Sets console variables for this session. Scene values, such as env.*, last until the next map opens. If any value is invalid, nothing changes. Returns the change ID and the first frame that uses it."
     )]
     async fn set_cvars(
         &self,
@@ -426,7 +426,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Captures the final image, a debug view, or a copyable render graph texture as a PNG, and saves its raw values for read_pixels and compare_captures. Waits for map loading to finish by default; set wait_for_loading to false to capture straight away. Returns metadata JSON and a PNG image."
+        description = "Captures the final image, a view mode, or a copyable render graph texture as a PNG, and saves its raw values for read_pixels and compare_captures. Waits for map loading to finish by default; set wait_for_loading to false to capture straight away. Returns metadata JSON and a PNG image."
     )]
     async fn capture(
         &self,

@@ -1,7 +1,7 @@
 use std::ops::RangeInclusive;
 
 use cvars::{CVar, Registry, RegistryError, Section};
-use render::{Lighting, RenderSettings};
+use render::{Environment, RenderSettings};
 
 pub const FOV_DEGREES: RangeInclusive<f64> = 30.0..=100.0;
 pub const MAX_FPS: RangeInclusive<i64> = 30..=1000;
@@ -19,7 +19,7 @@ const VIEWER_CVARS: &[CVar<Settings>] = &[
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub render: RenderSettings,
-    pub lighting: Lighting,
+    pub environment: Environment,
     pub fov_degrees: f32,
     pub frame_limit: Option<u32>,
     pub vsync: bool,
@@ -31,7 +31,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             render: RenderSettings::default(),
-            lighting: Lighting::default(),
+            environment: Environment::default(),
             fov_degrees: 60.0,
             frame_limit: None,
             vsync: true,
@@ -52,7 +52,7 @@ pub fn registry() -> Result<Registry<Settings>, RegistryError> {
         Settings::default(),
         [
             Section::new(render::RENDER_CVARS, |s: &mut Settings| &mut s.render),
-            Section::new(render::SCENE_CVARS, |s: &mut Settings| &mut s.lighting),
+            Section::new(render::ENVIRONMENT_CVARS, |s: &mut Settings| &mut s.environment),
             Section::new(VIEWER_CVARS, |s| s),
         ],
     )

@@ -8,7 +8,7 @@ use mcp::{
     SavedViewState, StatsMs, TextureResource, VramState,
 };
 use profiler::{FrameRecord, GpuFrame, PassMean, Profiler, Stats, Summary, Vram};
-use render::{DebugView, MemoryCategory, ResourcesSnapshot};
+use render::{MemoryCategory, ResourcesSnapshot};
 use world::World;
 
 use crate::{
@@ -79,22 +79,6 @@ pub fn cvar_value(value: &CVarValue) -> Value {
         CVarValue::Float(value) => Value::Float(*value),
         CVarValue::Text(value) => Value::Text(value.clone()),
         CVarValue::Vec3(value) => Value::Vec3(*value),
-    }
-}
-
-pub fn debug_view(view: mcp::DebugView) -> DebugView {
-    match view {
-        mcp::DebugView::Lit => DebugView::Lit,
-        mcp::DebugView::BaseColor => DebugView::BaseColor,
-        mcp::DebugView::WorldNormal => DebugView::WorldNormal,
-        mcp::DebugView::Roughness => DebugView::Roughness,
-        mcp::DebugView::Metallic => DebugView::Metallic,
-        mcp::DebugView::Depth => DebugView::Depth,
-        mcp::DebugView::Luminance => DebugView::Luminance,
-        mcp::DebugView::Wireframe => DebugView::Wireframe,
-        mcp::DebugView::ShadowCascades => DebugView::ShadowCascades,
-        mcp::DebugView::ContactShadows => DebugView::ContactShadows,
-        mcp::DebugView::AmbientOcclusion => DebugView::AmbientOcclusion,
     }
 }
 
@@ -329,6 +313,7 @@ fn ms(duration: Duration) -> f64 {
 #[cfg(test)]
 mod tests {
     use cvars::Layer;
+    use render::ViewMode;
 
     use super::*;
     use crate::settings;
@@ -344,6 +329,6 @@ mod tests {
             .set(Layer::Session, values.iter().map(|(name, value)| (name, cvar_value(value))));
         assert_eq!(applied, Ok(()));
         assert!(!registry.settings().render.ambient_occlusion);
-        assert_eq!(registry.settings().render.debug_view, DebugView::AmbientOcclusion);
+        assert_eq!(registry.settings().render.view_mode, ViewMode::AmbientOcclusion);
     }
 }

@@ -583,7 +583,7 @@ impl Viewer {
             vsync: self.cvars.settings().vsync,
             camera,
             settings: self.cvars.settings().render,
-            lighting: self.cvars.settings().lighting,
+            environment: self.cvars.settings().environment,
             scene,
             overlay,
             profiler_window,
@@ -1125,7 +1125,7 @@ impl Viewer {
         let mut map_environment = None;
         let open = match map {
             OpenedMap::File(file) => {
-                open_map_scene(&mut self.cvars, Some(&file));
+                open_map_environment(&mut self.cvars, Some(&file));
                 map_environment = file.environment.as_ref().map(|env| env.path.clone());
                 self.loader.open_map(*file, &mut self.world)
             }
@@ -1137,7 +1137,7 @@ impl Viewer {
                         return None;
                     }
                 };
-                open_map_scene(&mut self.cvars, None);
+                open_map_environment(&mut self.cvars, None);
                 let scene_changes = scene::scene_changes(&test_scene.world, test_scene.assets);
                 self.world = test_scene.world;
                 self.loader.open_test(scene_changes, default::views())
@@ -1150,7 +1150,7 @@ impl Viewer {
                         return None;
                     }
                 };
-                open_map_scene(&mut self.cvars, None);
+                open_map_environment(&mut self.cvars, None);
                 let scene_changes = scene::scene_changes(&shadows.world, shadows.assets);
                 self.world = shadows.world;
                 self.loader.open_procedural("shadow_test", scene_changes, shadows::views())
@@ -1163,7 +1163,7 @@ impl Viewer {
                         return None;
                     }
                 };
-                open_map_scene(&mut self.cvars, None);
+                open_map_environment(&mut self.cvars, None);
                 let scene_changes = scene::scene_changes(&stress.world, stress.assets);
                 self.world = stress.world;
                 self.loader.open_procedural("culling_stress", scene_changes, culling::views())
@@ -1626,27 +1626,24 @@ fn open_test_scene(loader: &mut Loader, world: &mut World) -> anyhow::Result<Ope
     Ok(loader.open_test(scene_changes, default::views()))
 }
 
-fn open_map_scene(cvars: &mut Registry<Settings>, map: Option<&MapFile>) {
-    if let Err(error) = cvars.open_map(map_scene_values(map)) {
+fn open_map_environment(cvars: &mut Registry<Settings>, map: Option<&MapFile>) {
+    if let Err(error) = cvars.open_map(map_environment_values(map)) {
         let name = map.map_or("test", |file| file.name.as_str());
-        warn!(map = %name, %error, "the map's lighting wasn't applied");
+        warn!(map = %name, %error, "the map's environment wasn't applied");
         if let Err(error) = cvars.open_map::<&str>([]) {
-            warn!(map = %name, %error, "the default lighting wasn't applied");
+            warn!(map = %name, %error, "the default environment wasn't applied");
         }
     }
 }
 
-fn map_scene_values(map: Option<&MapFile>) -> Vec<(&'static str, Value)> {
+fn map_environment_values(map: Option<&MapFile>) -> Vec<(&'static str, Value)> {
     let Some(file) = map else {
         return Vec::new();
     };
     let mut values = Vec::new();
-    if let Some(ev100) = file.ev100 {
-        values.push(("s.exposure.ev100", Value::Float(f64::from(ev100))));
-    }
     if let Some(environment) = &file.environment {
-        values.push(("s.sky.intensity", Value::Float(f64::from(environment.intensity))));
-        values.push(("s.sky.rotation", Value::Float(f64::from(environment.rotation_degrees))));
+        values.push(("env.sky.intensity", Value::Float(f64::from(environment.intensity))));
+        values.push(("env.sky.rotation", Value::Float(f64::from(environment.rotation_degrees))));
     }
     if let Some(light) = file.light {
         let direction = Vec3::from_array(light.direction);
@@ -1655,10 +1652,10 @@ fn map_scene_values(map: Option<&MapFile>) -> Vec<(&'static str, Value)> {
         } else if let Some(to_light) = (-direction).try_normalize() {
             let elevation = to_light.y.clamp(-1.0, 1.0).asin().to_degrees();
             let azimuth = to_light.x.atan2(to_light.z).to_degrees().rem_euclid(360.0);
-            values.push(("s.sun.elevation", Value::Float(f64::from(elevation))));
-            values.push(("s.sun.azimuth", Value::Float(f64::from(azimuth))));
-            values.push(("s.sun.color", Value::Vec3(light.color.map(f64::from))));
-            values.push(("s.sun.illuminance", Value::Float(f64::from(light.illuminance))));
+            values.push(("env.sun.elevation", Value::Float(f64::from(elevation))));
+            values.push(("env.sun.azimuth", Value::Float(f64::from(azimuth))));
+            values.push(("env.sun.color", Value::Vec3(light.color.map(f64::from))));
+            values.push(("env.sun.illuminance", Value::Float(f64::from(light.illuminance))));
         } else {
             warn!(map = %file.name, "skipped map light with zero direction");
         }
@@ -1682,6 +1679,7 @@ fn open_in_file_manager(path: &Path) {
 #[cfg(test)]
 mod tests {
     use assets::MapLight;
+    use cvars::Source;
 
     use super::*;
 
@@ -1692,7 +1690,6 @@ mod tests {
             folder: PathBuf::from("lit"),
             models: Vec::new(),
             light: Some(MapLight { illuminance: 50_000.0, direction, color: [1.0, 0.9, 0.8] }),
-            ev100: None,
             start: None,
             environment: None,
         }
@@ -1706,15 +1703,45 @@ mod tests {
     }
 
     #[test]
-    fn map_scene_values_convert_the_light_to_sun_angles() {
-        let overhead = map_scene_values(Some(&map_with_light([0.0, -1.0, 0.0])));
-        let elevation = float(&overhead, "s.sun.elevation");
+    fn map_environment_values_convert_the_light_to_sun_angles() {
+        let overhead = map_environment_values(Some(&map_with_light([0.0, -1.0, 0.0])));
+        let elevation = float(&overhead, "env.sun.elevation");
         assert!(elevation.is_some_and(|degrees| (degrees - 90.0).abs() < 1e-4), "{elevation:?}");
 
-        let east = map_scene_values(Some(&map_with_light([-1.0, 0.0, 0.0])));
-        let elevation = float(&east, "s.sun.elevation");
-        let azimuth = float(&east, "s.sun.azimuth");
+        let east = map_environment_values(Some(&map_with_light([-1.0, 0.0, 0.0])));
+        let elevation = float(&east, "env.sun.elevation");
+        let azimuth = float(&east, "env.sun.azimuth");
         assert!(elevation.is_some_and(|degrees| degrees.abs() < 1e-4), "{elevation:?}");
         assert!(azimuth.is_some_and(|degrees| (degrees - 90.0).abs() < 1e-4), "{azimuth:?}");
+    }
+
+    #[test]
+    fn opening_a_map_keeps_an_exposure_tweak() {
+        let mut cvars = match settings::registry() {
+            Ok(cvars) => cvars,
+            Err(error) => panic!("the settings registry is invalid: {error}"),
+        };
+        let tweaks = [
+            ("r.exposure.ev100", Value::Float(12.0)),
+            ("env.sun.illuminance", Value::Float(1_000.0)),
+        ];
+        assert_eq!(cvars.set(Layer::User, tweaks), Ok(()));
+        let map = map_with_light([0.0, -1.0, 0.0]);
+        open_map_environment(&mut cvars, Some(&map));
+        let entries = cvars.entries();
+        let entry = |name: &str| entries.iter().find(|entry| entry.name == name);
+        let exposure = entry("r.exposure.ev100");
+        assert_eq!(
+            exposure.map(|entry| (&entry.value, entry.source)),
+            Some((&Value::Float(12.0), Source::User))
+        );
+        let elevation = entry("env.sun.elevation");
+        assert!(
+            elevation.is_some_and(|entry| entry.source == Source::Map
+                && matches!(entry.value, Value::Float(degrees) if (degrees - 90.0).abs() < 1e-4)),
+            "{elevation:?}"
+        );
+        let illuminance = entry("env.sun.illuminance");
+        assert!(illuminance.is_some_and(|entry| entry.source != Source::User), "{illuminance:?}");
     }
 }

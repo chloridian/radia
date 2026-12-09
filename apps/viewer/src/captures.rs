@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+use cvars::Choice;
 use mcp::{
     CaptureArgs, CaptureChannel, CaptureId as McpCaptureId, CaptureInfo, CaptureTarget,
     CompareCapturesArgs, CompareInfo, Pending, PixelRead, PixelSample, PixelValue, ReadPixelsArgs,
@@ -22,7 +23,7 @@ use png::{BitDepth, ColorType, Encoder};
 use render::ShaderCheckError;
 use render::{
     CaptureData, CaptureError, CaptureFormat, CaptureId, CaptureRequest, CaptureResult,
-    CloseOutcome, FrameId, MAX_READBACK_BYTES, WakeMain,
+    CloseOutcome, FrameId, MAX_READBACK_BYTES, ViewMode, WakeMain,
 };
 use tracing::{debug, error, warn};
 
@@ -422,12 +423,12 @@ enum CaptureStage {
         started: Instant,
         after_frame: Option<u64>,
         target: render::CaptureTarget,
-        debug_view: Option<render::DebugView>,
+        view_mode: Option<ViewMode>,
     },
     Waiting {
         after_frame: Option<u64>,
         target: render::CaptureTarget,
-        debug_view: Option<render::DebugView>,
+        view_mode: Option<ViewMode>,
         allow_stale_shaders: bool,
     },
     Gpu,
@@ -578,7 +579,7 @@ impl Captures {
         let Some(mut active) = self.active.take() else {
             return;
         };
-        let CaptureStage::CheckingShaders { after_frame, target, debug_view, .. } = active.stage
+        let CaptureStage::CheckingShaders { after_frame, target, view_mode, .. } = active.stage
         else {
             self.active = Some(active);
             return;
@@ -588,7 +589,7 @@ impl Captures {
                 active.stage = CaptureStage::Waiting {
                     after_frame,
                     target,
-                    debug_view,
+                    view_mode,
                     allow_stale_shaders: false,
                 };
                 self.active = Some(active);
@@ -628,7 +629,7 @@ impl Captures {
     pub fn take_gpu_request(&mut self, frame: FrameId) -> Option<CaptureRequest> {
         self.prune_abandoned();
         let active = self.active.as_mut()?;
-        let CaptureStage::Waiting { after_frame, target, debug_view, allow_stale_shaders } =
+        let CaptureStage::Waiting { after_frame, target, view_mode, allow_stale_shaders } =
             &active.stage
         else {
             return None;
@@ -641,7 +642,7 @@ impl Captures {
         let request = CaptureRequest {
             id: active.id,
             target: target.clone(),
-            debug_view: *debug_view,
+            view_mode: *view_mode,
             allow_stale_shaders: *allow_stale_shaders,
         };
         active.stage = CaptureStage::Gpu;
@@ -772,6 +773,13 @@ impl Captures {
             )));
             return false;
         }
+        let view_mode = match parse_view_mode(args.view_mode.as_deref()) {
+            Ok(view_mode) => view_mode,
+            Err(error) => {
+                pending.reply(Err(error));
+                return false;
+            }
+        };
         if off_screen
             && let Some(after_frame) = args.after_frame
             && after_frame > next_frame
@@ -798,7 +806,6 @@ impl Captures {
         };
         let mcp_target = args.target.unwrap_or_default();
         let target = mcp_bridge::capture_target(&mcp_target);
-        let debug_view = args.debug_view.map(mcp_bridge::debug_view);
         let id = self.store.next_id();
         #[cfg(debug_assertions)]
         let (stage, needs_shader_check) = if check_shaders {
@@ -807,7 +814,7 @@ impl Captures {
                     started: now,
                     after_frame: args.after_frame,
                     target,
-                    debug_view,
+                    view_mode,
                 },
                 true,
             )
@@ -816,7 +823,7 @@ impl Captures {
                 CaptureStage::Waiting {
                     after_frame: args.after_frame,
                     target,
-                    debug_view,
+                    view_mode,
                     allow_stale_shaders,
                 },
                 false,
@@ -827,7 +834,7 @@ impl Captures {
             CaptureStage::Waiting {
                 after_frame: args.after_frame,
                 target,
-                debug_view,
+                view_mode,
                 allow_stale_shaders,
             },
             false,
@@ -1356,6 +1363,22 @@ fn same_non_finite(a: f32, b: f32) -> bool {
     (a.is_nan() && b.is_nan()) || (a.is_infinite() && b.is_infinite() && a.signum() == b.signum())
 }
 
+fn parse_view_mode(name: Option<&str>) -> Result<Option<ViewMode>, ToolError> {
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    match ViewMode::CHOICES.iter().find(|(choice, _)| *choice == name) {
+        Some((_, mode)) => Ok(Some(*mode)),
+        None => {
+            let names: Vec<&str> = ViewMode::CHOICES.iter().map(|(choice, _)| *choice).collect();
+            Err(ToolError::InvalidArguments(format!(
+                "unknown view_mode \"{name}\"; valid names: {}",
+                names.join(", ")
+            )))
+        }
+    }
+}
+
 fn map_capture_error(error: CaptureError) -> ToolError {
     match error {
         CaptureError::Busy => ToolError::Busy,
@@ -1398,6 +1421,18 @@ mod tests {
         };
         store.insert(saved, 0).expect("insert failed");
         id
+    }
+
+    #[test]
+    fn capture_rejects_unknown_view_mode() {
+        let args = CaptureArgs { view_mode: Some("nope".into()), ..CaptureArgs::default() };
+        match parse_view_mode(args.view_mode.as_deref()) {
+            Err(ToolError::InvalidArguments(message)) => {
+                assert!(message.contains("ao"), "{message}")
+            }
+            other => panic!("expected InvalidArguments, got {other:?}"),
+        }
+        assert!(matches!(parse_view_mode(Some("ao")), Ok(Some(ViewMode::AmbientOcclusion))));
     }
 
     #[test]

@@ -130,23 +130,6 @@ pub enum CVarValue {
     Vec3([f64; 3]),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DebugView {
-    Lit,
-    BaseColor,
-    WorldNormal,
-    Roughness,
-    Metallic,
-    Depth,
-    Luminance,
-    Wireframe,
-    ShadowCascades,
-    ContactShadows,
-    #[serde(rename = "ao")]
-    AmbientOcclusion,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptureTarget {
@@ -173,8 +156,10 @@ pub struct CaptureArgs {
         description = "What to capture: \"final\" (default) or {\"texture\": \"<name>\"} from list_resources."
     )]
     pub target: Option<CaptureTarget>,
-    #[schemars(description = "Optional debug view override for this capture only.")]
-    pub debug_view: Option<DebugView>,
+    #[schemars(
+        description = "Optional view mode for this capture only, using r.viewmode's names (for example \"ao\")."
+    )]
+    pub view_mode: Option<String>,
     #[schemars(
         description = "Channel to visualize in the PNG: \"rgb\" (default), \"r\", \"g\", \"b\", or \"a\"."
     )]
@@ -738,16 +723,6 @@ mod tests {
             json.contains(r#""recent":[{"name":"bistro","path":"other/bistro.map"}]"#),
             "{json}"
         );
-    }
-
-    #[test]
-    fn ambient_occlusion_debug_view_round_trips_json() {
-        let view_json = serde_json::to_string(&DebugView::AmbientOcclusion)
-            .expect("serialize ambient occlusion debug view failed");
-        assert_eq!(view_json, r#""ao""#);
-        let parsed_view: DebugView =
-            serde_json::from_str(&view_json).expect("deserialize debug view failed");
-        assert_eq!(parsed_view, DebugView::AmbientOcclusion);
     }
 
     #[test]

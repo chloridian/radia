@@ -62,7 +62,6 @@ pub struct MapFile {
     pub folder: PathBuf,
     pub models: Vec<PathBuf>,
     pub light: Option<MapLight>,
-    pub ev100: Option<f32>,
     pub start: Option<MapStart>,
     pub environment: Option<MapEnvironment>,
 }
@@ -105,7 +104,6 @@ struct RawMap {
     version: u32,
     models: Vec<String>,
     light: Option<MapLight>,
-    ev100: Option<f32>,
     start: Option<MapStart>,
     environment: Option<RawMapEnvironment>,
 }
@@ -175,7 +173,6 @@ pub fn read_map(path: &Path) -> Result<MapFile, MapError> {
         folder,
         models,
         light: raw.light,
-        ev100: raw.ev100,
         start: raw.start,
         environment,
     })
@@ -251,7 +248,6 @@ mod tests {
         "version": 1,
         "models": ["sponza.gltf", "sponza_curtains.gltf"],
         "light": { "illuminance": 100000, "direction": [0.3, -1.0, 0.2], "color": [1, 1, 1] },
-        "ev100": 14,
         "start": { "position": [0, 1.7, 5], "look_at": [0, 1.7, 0] },
         "environment": { "path": "sky.hdr", "intensity": 2.5, "rotation_degrees": 90 }
     }"#;
@@ -285,7 +281,6 @@ mod tests {
                 direction: [0.3, -1.0, 0.2],
                 color: [1.0, 1.0, 1.0],
             }),
-            ev100: Some(14.0),
             start: Some(MapStart { position: [0.0, 1.7, 5.0], look_at: [0.0, 1.7, 0.0] }),
         };
         assert_eq!(read_map(&path).expect("reading the map failed"), expected);
@@ -298,7 +293,6 @@ mod tests {
         let map = read_map(&path).expect("reading the map failed");
         assert_eq!(map.models, Vec::<PathBuf>::new());
         assert_eq!(map.light, None);
-        assert_eq!(map.ev100, None);
         assert_eq!(map.start, None);
         assert_eq!(map.environment, None);
     }

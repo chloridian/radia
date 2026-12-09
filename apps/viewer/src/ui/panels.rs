@@ -7,8 +7,8 @@ use egui::{
 use glam::Vec3;
 use profiler::Profiler;
 use render::{
-    DebugView, EV100, ILLUMINANCE, RENDER_SIDE, RenderSize, SKY_INTENSITY, SKY_ROTATION_DEGREES,
-    SUN_AZIMUTH_DEGREES, SUN_ELEVATION_DEGREES, SurfaceSize, ToneMapper,
+    EV100, ILLUMINANCE, RENDER_SIDE, RenderSize, SKY_INTENSITY, SKY_ROTATION_DEGREES,
+    SUN_AZIMUTH_DEGREES, SUN_ELEVATION_DEGREES, SurfaceSize, ToneMapper, ViewMode,
 };
 use world::World;
 
@@ -22,18 +22,18 @@ use crate::{
 
 const TONE_MAPPERS: [(ToneMapper, &str); 2] =
     [(ToneMapper::AgX, "AgX"), (ToneMapper::PbrNeutral, "PBR Neutral")];
-const DEBUG_VIEWS: [(DebugView, &str); 11] = [
-    (DebugView::Lit, "Lit"),
-    (DebugView::BaseColor, "Base color"),
-    (DebugView::WorldNormal, "World normal"),
-    (DebugView::Roughness, "Roughness"),
-    (DebugView::Metallic, "Metallic"),
-    (DebugView::Depth, "Depth"),
-    (DebugView::Luminance, "Luminance"),
-    (DebugView::Wireframe, "Wireframe"),
-    (DebugView::ShadowCascades, "Shadow cascades"),
-    (DebugView::ContactShadows, "Contact shadows"),
-    (DebugView::AmbientOcclusion, "Ambient occlusion"),
+const VIEW_MODES: [(ViewMode, &str); 11] = [
+    (ViewMode::Lit, "Lit"),
+    (ViewMode::BaseColor, "Base color"),
+    (ViewMode::WorldNormal, "World normal"),
+    (ViewMode::Roughness, "Roughness"),
+    (ViewMode::Metallic, "Metallic"),
+    (ViewMode::Depth, "Depth"),
+    (ViewMode::Luminance, "Luminance"),
+    (ViewMode::Wireframe, "Wireframe"),
+    (ViewMode::ShadowCascades, "Shadow cascades"),
+    (ViewMode::ContactShadows, "Contact shadows"),
+    (ViewMode::AmbientOcclusion, "Ambient occlusion"),
 ];
 const DEFAULT_FRAME_LIMIT: u32 = 60;
 
@@ -128,10 +128,6 @@ fn settings_editor(
 ) {
     let render = &mut edited.render;
     Grid::new("settings").num_columns(2).show(ui, |ui| {
-        ui.label("EV100");
-        ui.add(Slider::new(&mut edited.lighting.ev100, f32_range(&EV100)).step_by(0.1));
-        ui.end_row();
-
         ui.label("Field of view");
         ui.add(Slider::new(&mut edited.fov_degrees, f32_range(&FOV_DEGREES)).suffix("°"));
         ui.end_row();
@@ -140,8 +136,12 @@ fn settings_editor(
         choice(ui, "tone mapper", &mut render.tone_mapper, &TONE_MAPPERS);
         ui.end_row();
 
-        ui.label("Debug view");
-        choice(ui, "debug view", &mut render.debug_view, &DEBUG_VIEWS);
+        ui.label("EV100");
+        ui.add(Slider::new(&mut render.ev100, f32_range(&EV100)).step_by(0.1));
+        ui.end_row();
+
+        ui.label("View mode");
+        choice(ui, "view mode", &mut render.view_mode, &VIEW_MODES);
         ui.end_row();
 
         ui.label("Shadows");
@@ -171,7 +171,7 @@ fn settings_editor(
     });
     ui.separator();
     ui.label("Sun");
-    let sun = &mut edited.lighting.sun;
+    let sun = &mut edited.environment.sun;
     Grid::new("sun").num_columns(2).show(ui, |ui| {
         ui.label("Illuminance");
         ui.add(
@@ -213,14 +213,14 @@ fn settings_editor(
             Grid::new("environment").num_columns(2).show(ui, |ui| {
                 ui.label("Sky intensity");
                 ui.add(
-                    Slider::new(&mut edited.lighting.sky_intensity, f32_range(&SKY_INTENSITY))
+                    Slider::new(&mut edited.environment.sky_intensity, f32_range(&SKY_INTENSITY))
                         .logarithmic(true),
                 );
                 ui.end_row();
                 ui.label("Sky rotation");
                 ui.add(
                     Slider::new(
-                        &mut edited.lighting.sky_rotation_degrees,
+                        &mut edited.environment.sky_rotation_degrees,
                         f32_range(&SKY_ROTATION_DEGREES),
                     )
                     .suffix("°"),

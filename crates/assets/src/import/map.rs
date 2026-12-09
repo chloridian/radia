@@ -176,7 +176,6 @@ impl Importer {
         bounds_min: [f32; 3],
         bounds_max: [f32; 3],
         light: Option<MapLight>,
-        ev100: Option<f32>,
         start: Option<MapStart>,
         views: Vec<CompiledView>,
     ) -> Vec<(ProductKind, ProductKey)> {
@@ -213,7 +212,7 @@ impl Importer {
             self.cache_failed(&error);
             return Vec::new();
         }
-        let map = CompiledMap { world: world_key, light, ev100, start, views };
+        let map = CompiledMap { world: world_key, light, start, views };
         let map_bytes = match map.to_bytes() {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -383,7 +382,6 @@ mod tests {
             SAMPLE_BOUNDS_MAX,
             None,
             None,
-            None,
             views.to_vec(),
         )
     }
@@ -416,7 +414,7 @@ mod tests {
         assert_eq!(loaded.key, key_before);
         assert_eq!(
             loaded.map,
-            CompiledMap { world: loaded.map.world, light: None, ev100: None, start: None, views }
+            CompiledMap { world: loaded.map.world, light: None, start: None, views }
         );
         assert_eq!(
             loaded.world,
