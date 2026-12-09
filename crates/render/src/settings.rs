@@ -90,6 +90,107 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
             0.0..=0.5,
             |s| &mut s.shadow.csm.blend_fraction,
         ),
+        CVar::float(
+            "r.shadow.csm.fade_fraction",
+            "Fraction of the shadow distance over which cascade shadows fade out.",
+            0.0..=0.5,
+            |s| &mut s.shadow.csm.fade_fraction,
+        ),
+        CVar::bool(
+            "r.shadow.csm.cache",
+            "Reuse the static shadow casters of the far cascades across frames.",
+            |s| &mut s.shadow.csm.cache,
+        ),
+        CVar::float(
+            "r.shadow.csm.cache_margin",
+            "Radius scale of cached cascades; larger values rebuild less often at lower texel density.",
+            1.0..=2.0,
+            |s| &mut s.shadow.csm.cache_margin,
+        ),
+        CVar::float(
+            "r.shadow.csm.caster_padding",
+            "Distance in meters toward the sun beyond each cascade from which casters still cast shadows.",
+            0.0..=1000.0,
+            |s| &mut s.shadow.csm.caster_padding,
+        ),
+        CVar::int(
+            "r.shadow.filter.blocker_samples",
+            "Shadow map samples per pixel in the soft shadow blocker search.",
+            4..=64,
+            |s| &mut s.shadow.filter.blocker_samples,
+        ),
+        CVar::int(
+            "r.shadow.filter.pcf_samples",
+            "Shadow map comparisons per pixel in the soft shadow filter.",
+            4..=64,
+            |s| &mut s.shadow.filter.pcf_samples,
+        ),
+        CVar::float(
+            "r.shadow.filter.max_penumbra",
+            "Widest soft shadow penumbra in meters.",
+            0.0..=4.0,
+            |s| &mut s.shadow.filter.max_penumbra,
+        ),
+        CVar::float(
+            "r.shadow.filter.min_texels",
+            "Smallest soft shadow filter radius in shadow map texels.",
+            0.5..=8.0,
+            |s| &mut s.shadow.filter.min_texels,
+        ),
+        CVar::float(
+            "r.shadow.filter.cone_angle",
+            "Half angle in degrees of the receiver cone that separates blockers from the receiving surface.",
+            1.0..=45.0,
+            |s| &mut s.shadow.filter.cone_angle,
+        ),
+        CVar::float(
+            "r.shadow.filter.blocker_distance_scale",
+            "Scale on the estimated blocker distance; lower values give tighter penumbrae.",
+            0.1..=1.0,
+            |s| &mut s.shadow.filter.blocker_distance_scale,
+        ),
+        CVar::float(
+            "r.shadow.filter.max_compare_offset",
+            "Largest depth offset in meters that the soft shadow filter applies to a comparison.",
+            0.0..=2.0,
+            |s| &mut s.shadow.filter.max_compare_offset,
+        ),
+        CVar::float(
+            "r.shadow.filter.max_compare_offset_fraction",
+            "Largest comparison depth offset as a fraction of the blocker distance.",
+            0.0..=1.0,
+            |s| &mut s.shadow.filter.max_compare_offset_fraction,
+        ),
+        CVar::float(
+            "r.shadow.bias.normal",
+            "Receiver offset along the surface normal in shadow map texels.",
+            0.0..=4.0,
+            |s| &mut s.shadow.bias.normal,
+        ),
+        CVar::float(
+            "r.shadow.bias.normal_slope",
+            "Extra normal offset in shadow map texels at grazing sun angles.",
+            0.0..=8.0,
+            |s| &mut s.shadow.bias.normal_slope,
+        ),
+        CVar::float(
+            "r.shadow.bias.depth",
+            "Receiver depth offset toward the sun in shadow map texels.",
+            0.0..=4.0,
+            |s| &mut s.shadow.bias.depth,
+        ),
+        CVar::float(
+            "r.shadow.temporal.alpha",
+            "Weight of the current frame in the sun shadow history.",
+            0.01..=1.0,
+            |s| &mut s.shadow.temporal.alpha,
+        ),
+        CVar::float(
+            "r.shadow.temporal.variance_gamma",
+            "Width of the sun shadow history clamp in standard deviations.",
+            0.5..=4.0,
+            |s| &mut s.shadow.temporal.variance_gamma,
+        ),
         CVar::bool("r.ao.enabled", "Ground-truth ambient occlusion.", |s| &mut s.ao.enabled),
         CVar::float(
             "r.render_scale",
@@ -274,12 +375,44 @@ pub struct CascadeSettings {
     pub distance: f32,
     pub split_lambda: f32,
     pub blend_fraction: f32,
+    pub fade_fraction: f32,
+    pub cache: bool,
+    pub cache_margin: f32,
+    pub caster_padding: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShadowFilterSettings {
+    pub blocker_samples: u32,
+    pub pcf_samples: u32,
+    pub max_penumbra: f32,
+    pub min_texels: f32,
+    pub cone_angle: f32,
+    pub blocker_distance_scale: f32,
+    pub max_compare_offset: f32,
+    pub max_compare_offset_fraction: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShadowBiasSettings {
+    pub normal: f32,
+    pub normal_slope: f32,
+    pub depth: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShadowTemporalSettings {
+    pub alpha: f32,
+    pub variance_gamma: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ShadowSettings {
     pub enabled: bool,
     pub csm: CascadeSettings,
+    pub filter: ShadowFilterSettings,
+    pub bias: ShadowBiasSettings,
+    pub temporal: ShadowTemporalSettings,
     pub contact: ContactShadowSettings,
 }
 

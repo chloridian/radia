@@ -89,13 +89,14 @@ pub fn registry() -> anyhow::Result<Registry<Settings>> {
 #[cfg(test)]
 mod tests {
     use cvars::{Enumeration, Layer, Value};
+    use render::{ShadowBiasSettings, ShadowFilterSettings, ShadowTemporalSettings};
 
     use super::*;
 
     #[test]
     fn registry_builds_from_every_table() {
         let registry = registry().expect("building the registry failed");
-        assert_eq!(registry.entries().len(), 31);
+        assert_eq!(registry.entries().len(), 48);
     }
 
     #[test]
@@ -139,6 +140,31 @@ mod tests {
         assert_eq!(defaults.shadow.csm.distance, 160.0);
         assert_eq!(defaults.shadow.csm.split_lambda, 0.85);
         assert_eq!(defaults.shadow.csm.blend_fraction, 0.15);
+        assert_eq!(
+            defaults.shadow.filter,
+            ShadowFilterSettings {
+                blocker_samples: 16,
+                pcf_samples: 12,
+                max_penumbra: 0.56,
+                min_texels: 1.5,
+                cone_angle: 6.0,
+                blocker_distance_scale: 0.9,
+                max_compare_offset: 0.5,
+                max_compare_offset_fraction: 0.25,
+            }
+        );
+        assert_eq!(
+            defaults.shadow.bias,
+            ShadowBiasSettings { normal: 0.25, normal_slope: 1.5, depth: 0.35 }
+        );
+        assert_eq!(
+            defaults.shadow.temporal,
+            ShadowTemporalSettings { alpha: 0.12, variance_gamma: 1.25 }
+        );
+        assert_eq!(defaults.shadow.csm.fade_fraction, 0.15);
+        assert!(defaults.shadow.csm.cache);
+        assert_eq!(defaults.shadow.csm.cache_margin, 1.2);
+        assert_eq!(defaults.shadow.csm.caster_padding, 150.0);
         assert_eq!(defaults.shadow.contact.step_count, 60);
         assert!(defaults.shadow.contact.enabled);
         assert!(defaults.ao.enabled);

@@ -47,9 +47,8 @@ use crate::{
         },
         shadows::{
             CACHED_CASCADE_COUNT, CACHED_CASCADE_START, CascadeCullMode, ContactShadowParams,
-            MAX_BEND_DISPATCHES, MAX_SHADOW_CASCADES, SHADOW_TEMPORAL_BLEND, ShadowCache,
-            ShadowCascadeUniform, ShadowFrame, ShadowFrameInput, ShadowMaskParams, ShadowUniforms,
-            build_bend_dispatches,
+            MAX_BEND_DISPATCHES, MAX_SHADOW_CASCADES, ShadowCache, ShadowCascadeUniform,
+            ShadowFrame, ShadowFrameInput, ShadowMaskParams, ShadowUniforms, build_bend_dispatches,
         },
         sky::{
             AERIAL_SIZE, AERIAL_WORKGROUP_SIZE, AtmosphereDirty, AtmosphereError,
@@ -58,8 +57,8 @@ use crate::{
             SkyParams, TRANSMITTANCE_SIZE, camera_altitude_km, sun_transmittance,
         },
         taa::{
-            ScalarTaaHistory, ScalarTaaHistoryError, ScalarTaaParams, TAA_WORKGROUP_SIZE,
-            camera_jumped,
+            HistoryClamp, ScalarTaaHistory, ScalarTaaHistoryError, ScalarTaaParams,
+            TAA_WORKGROUP_SIZE, TemporalBlend, camera_jumped,
         },
     },
     pipeline_cache::PipelineCache,
@@ -1046,15 +1045,25 @@ impl Renderer {
             } else {
                 self.prev_view_projection.unwrap_or(view_projection)
             };
-            let mask_params =
-                ShadowMaskParams::new(inv_view_projection, target.camera.position, width, height);
+            let mask_params = ShadowMaskParams::new(
+                inv_view_projection,
+                target.camera.position,
+                width,
+                height,
+                &settings.shadow,
+            );
             let taa_params = ScalarTaaParams::new(
                 inv_view_projection,
                 prev_view_projection,
                 width,
                 height,
                 shadow_taa_reset,
-                SHADOW_TEMPORAL_BLEND,
+                TemporalBlend {
+                    alpha: settings.shadow.temporal.alpha,
+                    clamp: HistoryClamp::Variance {
+                        gamma: settings.shadow.temporal.variance_gamma,
+                    },
+                },
             );
             gpu.queue.write_buffer(&self.shadow_mask_uniforms, 0, bytemuck::bytes_of(&mask_params));
             gpu.queue.write_buffer(&self.shadow_taa_uniforms, 0, bytemuck::bytes_of(&taa_params));
