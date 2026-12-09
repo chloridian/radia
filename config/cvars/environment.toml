@@ -1,6 +1,0 @@
-[environment.persist_across_login]
-type = "bool"
-default = false
-persistent = true
-apply = "live"
-help = "Keep personal sky and water overrides across logins instead of resetting to Shared Environment."

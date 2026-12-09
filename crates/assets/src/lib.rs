@@ -1,36 +1,60 @@
 mod budget;
-pub mod cache;
-mod cache_policy;
-mod content;
-mod envelope;
-mod environment;
+mod cache;
+mod cancel;
+mod gltf;
+mod hdr;
+mod import;
+mod le_bytes;
+mod map;
 mod material;
-pub mod mesh;
-mod prepared_texture;
-mod store;
+mod model;
+mod paths;
+#[cfg(test)]
+mod test_dir;
+#[cfg(test)]
+mod test_gltf;
 mod texture;
+mod workers;
 
-pub(crate) use self::budget::Blob;
-pub use self::{
-    budget::{Budget, Limits, MemoryStats},
-    content::{Content, Environment, Material, MeshAsset, MeshHeaderAsset},
-    envelope::{legacy_request, split_legacy_response},
-    environment::{
-        Atmosphere, CelestialBody, Clouds, DayCycle, DensityLayer, EnvironmentDescription, EnvironmentSettings, Haze, HazeProvenance,
-        Keyframe, Sky, Water,
-    },
-    material::{
-        Filter, LegacyAlphaMode, LegacyMaterial, MaterialDescription, MaterialTexture, MinFilter, PbrAlphaMode, PbrMaterial, Sampler,
-        TextureMapping, TextureRef, Wrap,
-    },
-    prepared_texture::{PREPARED_TEXTURE_FORMAT_VERSION, PreparedTextureKey},
-    store::{
-        AdmissionError, AssetQueueStats, CacheReadCompletion, CacheReadJob, DISCARD_HISTOGRAM_BUCKETS, DecodeInput, DecodeJob, Demand,
-        Failure, FetchFailure, FetchJob, FetchResponse, Kind, LoadCompletion, LoadJob, MAX_ASSET_ROUTES, MAX_NON_MESH_FETCHES,
-        MAX_RETRY_AFTER, MAX_TEXTURE_DECODES, Priority, Request, Resource, Route, Status, Store, TextureStoreStats,
-    },
-    texture::{
-        ColorSpace, Image, ImageInfo, MAX_SOURCE_EDGE, MAX_TEXTURE_EDGE, PixelAlpha, PixelFormat, TextureDecodeJob, TextureEvents,
-        TextureHandle, TextureId, TextureSize, TextureUsage, WeakTexture,
-    },
+pub use budget::{BudgetError, CpuBudget, Reservation};
+pub use cache::{
+    Cache, CacheError, ContentHash, EvictReport, ProductKey, ProductKind, default_root,
+};
+pub use cancel::CancelToken;
+pub use gltf::{
+    AccessorProblem, Attribute, BufferProblem, CameraProblem, GltfError, Limit, MaterialProblem,
+    NodeProblem, PrimitiveProblem, SceneProblem, read_gltf,
+};
+pub use hdr::{
+    DecodedHdr, HdrError, MAX_HDR_BYTES, MAX_HDR_HEIGHT, MAX_HDR_WIDTH, decode_environment_map,
+};
+pub use import::{
+    ImportError, ImportNote, Importer, LoadedCompiledMap, ModelImport, TextureImport,
+};
+pub use map::{
+    CompiledMap, CompiledMapError, CompiledView, CompiledWorld, CompiledWorldNode, Library,
+    LibraryError, LibraryMap, MAP_COMPILER_VERSION, MAX_RECENT_MAPS, MapEnvironment, MapError,
+    MapFile, MapLight, MapStart, NodeMaterial, NodeObject, NodeTexture, RecentMap, RecentMaps,
+    WorldNodeRef, read_map,
+};
+pub use material::{
+    AlphaMode, Image, ImageProblem, MIN_ROUGHNESS, Material, MaterialTextures, TextureJob,
+    TexturePlan, plan_textures,
+};
+pub use model::{
+    Camera, CompileError, CompiledMesh, CompiledModel, CompiledPrimitive, Instance,
+    MODEL_IMPORTER_VERSION, Mesh, Model, PayloadError, Primitive, TangentFrame, VertexAttributes,
+    compile_model,
+};
+pub use paths::PathRule;
+pub use texture::{
+    Bake, BlockFormat, Channel, ChannelSource, CompiledLevel, CompiledTexture, DecodedImage,
+    ImageHeader, MipChain, MipLevel, NormalLengths, ProcessedNormal, SampleDepth,
+    TEXTURE_IMPORTER_VERSION, TexelFormat, TextureError, TextureKind, TexturePayloadError,
+    compress, decode_png, peak_bytes, process_base_color, process_normal, process_occlusion,
+    process_roughness_metallic, read_header,
+};
+pub use workers::{
+    AssetWorkers, CloseOutcome, HANDOFF_CAPACITY, JOB_CAPACITY, Job, Loaded, SceneId, SubmitError,
+    Wake,
 };

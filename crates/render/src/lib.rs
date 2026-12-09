@@ -1,25 +1,66 @@
-mod benchmark;
-pub mod environment;
-mod geometry;
-mod gpu_timing;
-mod limits;
-pub mod material;
-mod pipeline;
+mod budget;
+mod camera;
+mod capture;
+mod device;
+mod frame;
+mod graph;
+mod in_flight;
+mod memory;
+mod off_screen;
+mod overlay;
+mod pass;
+mod passes;
+mod pipeline_cache;
+mod pipelines;
+mod profiler_window;
 mod renderer;
-pub mod scene;
-#[cfg(test)]
-mod test_support;
-mod texture;
-mod workers;
+mod resources;
+mod scene;
+mod settings;
+mod shader;
+mod surface;
+mod thread;
+mod timing;
 
-#[doc(hidden)]
-pub use self::benchmark::GeometryPrepare;
-pub use self::{
-    geometry::{
-        FaceExplanation, LayoutCounts, MeshResidency, ObjectExplanation, OmissionReason, PickDetail, PickError, Stats, VisibilityStatus,
-    },
-    limits::{Limits, RESERVED_THREADS, auto_worker_threads},
-    renderer::{CaptureReadback, Error, FrameInput, Progress, Renderer, Retirement, required_features, required_limits},
-    texture::{CompressionQuality, TextureCompletion, TextureJob},
-    workers::{WorkerBudget, WorkerKind, WorkerStats},
+pub use camera::Camera;
+pub use capture::{
+    CaptureData, CaptureError, CaptureFormat, CaptureId, CaptureRequest, CaptureResult,
+    CaptureTarget, MAX_READBACK_BYTES, padded_bytes_per_row, readback_size, strip_row_padding,
 };
+pub use device::{AdapterSummary, Capabilities, DeviceGeneration, create_instance};
+pub use frame::{
+    Begin, Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output, Ready,
+    SurfaceReply, SurfaceRequestId, SurfaceSize, ToRender, UploadProgress,
+};
+#[cfg(debug_assertions)]
+pub use frame::{ShaderCheck, ShaderCheckError};
+pub use graph::{
+    ColorLoad, ColorTarget, ComputePassDesc, DepthLoad, DepthTarget, Graph, GraphError,
+    GraphLimits, MAX_PASSES, MAX_TEXTURES, PassResources, Plan, RenderPassDesc, SlotDesc,
+    TextureDesc, TextureId as GraphTextureId,
+};
+pub use memory::{MemoryCategory, MemoryError, Reservation};
+pub use overlay::{Overlay, OverlayError, OverlayGpu};
+pub use pass::{PassEncoder, Pipeline};
+pub use passes::{
+    culling::MAX_OBJECTS,
+    ibl::{EnvironmentMap, EnvironmentMapError, MAX_ENVIRONMENT_HEIGHT, MAX_ENVIRONMENT_WIDTH},
+};
+pub use profiler_window::{
+    ProfilerWindowError, ProfilerWindowFrame, ProfilerWindowOutcome, ProfilerWindowUpdate,
+};
+pub use resources::{
+    CategoryUsage, GraphPassInfo, GraphSnapshot, GraphTextureInfo, MemorySnapshot,
+    ResourcesSnapshot,
+};
+pub use scene::{
+    Material, MaterialId, Mesh, MeshId, Mobility, SceneChanges, SceneError, SceneObject,
+    SceneUpdate, Texture, TextureFormat, TextureId, TextureLevel, VertexAttributes,
+};
+pub use settings::{
+    ENVIRONMENT_CVARS, EV100, Environment, ILLUMINANCE, RENDER_CVARS, RENDER_SIDE, RenderSettings,
+    RenderSize, SKY_INTENSITY, SKY_ROTATION_DEGREES, SUN_AZIMUTH_DEGREES, SUN_ELEVATION_DEGREES,
+    Sun, ToneMapper, ViewMode,
+};
+pub use shader::{ShaderError, ShaderMessage};
+pub use thread::{CloseOutcome, RenderStart, RenderThread, SendFailure, ThreadExit, WakeMain};

@@ -1,0 +1,1041 @@
+use std::num::{NonZeroU32, NonZeroU64};
+
+use crate::{
+    device::{ErrorScope, TEXTURE_SLOTS},
+    pass::Pipeline,
+    passes::{
+        gtao::{GTAO_AO_FORMAT, GTAO_DEPTH_FORMAT, GTAO_EDGES_FORMAT},
+        ibl::IBL_LUT_FORMAT,
+        shadows::ContactShadowParams,
+        sky::ATMOSPHERE_LUT_FORMAT,
+        taa::TAA_HISTORY_FORMAT,
+    },
+    scene::VertexAttributes,
+    shader::{self, Program, ShaderError, Sources},
+};
+
+pub(crate) const SCENE_COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) const BRIGHTNESS: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_NORMALS: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
+pub(crate) const HIZ: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+pub(crate) const CONTACT_SHADOWS: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+pub(crate) const SHADOW_MASK: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+pub(crate) const DISPLAY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub(crate) const WINDOW_FORMATS: [wgpu::TextureFormat; 2] =
+    [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm];
+
+const POSITION_BUFFER: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: size_of::<[f32; 3]>() as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+};
+const FRAME_BUFFER: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: size_of::<VertexAttributes>() as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![1 => Uint32],
+};
+const SURFACE_BUFFER: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: size_of::<VertexAttributes>() as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![1 => Uint32, 2 => Float32x2],
+};
+
+#[derive(Clone)]
+pub(crate) struct Layouts {
+    pub(crate) frame: wgpu::BindGroupLayout,
+    pub(crate) scene: wgpu::BindGroupLayout,
+    pub(crate) textures: wgpu::BindGroupLayout,
+    pub(crate) shadows: wgpu::BindGroupLayout,
+    pub(crate) shadow_cascade: wgpu::BindGroupLayout,
+    pub(crate) shadow_cull: wgpu::BindGroupLayout,
+    pub(crate) contact_shadows: wgpu::BindGroupLayout,
+    pub(crate) shadow_mask: wgpu::BindGroupLayout,
+    pub(crate) tone_map: wgpu::BindGroupLayout,
+    pub(crate) copy: wgpu::BindGroupLayout,
+    pub(crate) cull: wgpu::BindGroupLayout,
+    pub(crate) cull_hiz: wgpu::BindGroupLayout,
+    pub(crate) hiz_copy: wgpu::BindGroupLayout,
+    pub(crate) hiz_downsample: wgpu::BindGroupLayout,
+    pub(crate) gtao_prefilter_0_to_3: wgpu::BindGroupLayout,
+    pub(crate) gtao_prefilter_mip4: wgpu::BindGroupLayout,
+    pub(crate) gtao_main: wgpu::BindGroupLayout,
+    pub(crate) gtao_denoise: wgpu::BindGroupLayout,
+    pub(crate) scalar_taa: wgpu::BindGroupLayout,
+    pub(crate) sky_transmittance: wgpu::BindGroupLayout,
+    pub(crate) sky_multiscatter: wgpu::BindGroupLayout,
+    pub(crate) sky_view: wgpu::BindGroupLayout,
+    pub(crate) sky_aerial: wgpu::BindGroupLayout,
+    pub(crate) sky_pass: wgpu::BindGroupLayout,
+    pub(crate) ibl_brdf_lut: wgpu::BindGroupLayout,
+    pub(crate) ibl_env_capture: wgpu::BindGroupLayout,
+    pub(crate) ibl_prefilter: wgpu::BindGroupLayout,
+    pub(crate) ibl_irradiance_sh: wgpu::BindGroupLayout,
+}
+
+impl Layouts {
+    pub(crate) fn new(device: &wgpu::Device) -> Self {
+        let uniform = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let storage = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let texture = |filterable, count| wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count,
+        };
+        let sampler = wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        let compute_uniform = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let compute_dynamic_uniform = |min_size| wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: NonZeroU64::new(min_size),
+            },
+            count: None,
+        };
+        let compute_storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let compute_texture = |binding, sample_type| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let compute_depth_array = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let compute_comparison_sampler = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+            count: None,
+        };
+        let compute_storage_texture = |binding, format| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format,
+                view_dimension: wgpu::TextureViewDimension::D2,
+            },
+            count: None,
+        };
+        let compute_storage_texture_3d = |binding, format| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format,
+                view_dimension: wgpu::TextureViewDimension::D3,
+            },
+            count: None,
+        };
+        let compute_storage_texture_2d_array = |binding, format| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format,
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+            },
+            count: None,
+        };
+        let compute_cube_texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::Cube,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let compute_texture_2d_array = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let compute_filtering_sampler = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        let compute_non_filtering_sampler = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+            count: None,
+        };
+        let fragment_filterable_texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let fragment_filterable_cube_texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::Cube,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let fragment_filterable_texture_3d = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let fragment_filtering_sampler = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        let fragment_uniform = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let vertex_uniform = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let fragment_unfilterable_texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries,
+            })
+        };
+        Self {
+            frame: layout("frame", &[uniform]),
+            scene: layout("scene", &[storage(0), storage(1)]),
+            textures: layout("textures", &[texture(true, NonZeroU32::new(TEXTURE_SLOTS)), sampler]),
+            shadows: layout(
+                "shadows",
+                &[
+                    fragment_uniform(0),
+                    fragment_unfilterable_texture(1),
+                    fragment_unfilterable_texture(2),
+                    fragment_uniform(3),
+                    fragment_filterable_cube_texture(4),
+                    fragment_filterable_texture(5),
+                    fragment_filterable_texture_3d(6),
+                    fragment_filtering_sampler(7),
+                    fragment_uniform(8),
+                    fragment_unfilterable_texture(9),
+                ],
+            ),
+            shadow_cascade: layout("shadow cascade", &[vertex_uniform]),
+            shadow_cull: layout(
+                "shadow cull",
+                &[
+                    compute_uniform(0),
+                    compute_storage(1, true),
+                    compute_storage(2, true),
+                    compute_storage(3, false),
+                    compute_storage(4, false),
+                ],
+            ),
+            contact_shadows: layout(
+                "contact shadows",
+                &[
+                    compute_dynamic_uniform(size_of::<ContactShadowParams>() as u64),
+                    compute_texture(1, wgpu::TextureSampleType::Depth),
+                    compute_storage_texture(2, HIZ),
+                ],
+            ),
+            shadow_mask: layout(
+                "shadow mask",
+                &[
+                    compute_uniform(0),
+                    compute_uniform(1),
+                    compute_uniform(2),
+                    compute_texture(3, wgpu::TextureSampleType::Depth),
+                    compute_depth_array(4),
+                    compute_comparison_sampler(5),
+                    compute_texture(6, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_storage_texture(7, SHADOW_MASK),
+                    compute_texture(8, wgpu::TextureSampleType::Float { filterable: false }),
+                ],
+            ),
+            tone_map: layout("tone map", &[texture(false, None)]),
+            copy: layout("copy", &[texture(true, None), sampler]),
+            cull: layout(
+                "cull",
+                &[
+                    compute_uniform(0),
+                    compute_storage(1, true),
+                    compute_storage(2, true),
+                    compute_storage(3, true),
+                    compute_storage(4, false),
+                    compute_storage(5, false),
+                    compute_storage(6, false),
+                ],
+            ),
+            cull_hiz: layout(
+                "cull hiz",
+                &[compute_texture(0, wgpu::TextureSampleType::Float { filterable: false })],
+            ),
+            hiz_copy: layout(
+                "hiz copy",
+                &[
+                    compute_texture(0, wgpu::TextureSampleType::Depth),
+                    compute_storage_texture(1, HIZ),
+                ],
+            ),
+            hiz_downsample: layout(
+                "hiz downsample",
+                &[
+                    compute_storage_texture(1, HIZ),
+                    compute_texture(2, wgpu::TextureSampleType::Float { filterable: false }),
+                ],
+            ),
+            gtao_prefilter_0_to_3: layout(
+                "gtao prefilter 0..3",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Depth),
+                    compute_non_filtering_sampler(2),
+                    compute_storage_texture(3, GTAO_DEPTH_FORMAT),
+                    compute_storage_texture(4, GTAO_DEPTH_FORMAT),
+                    compute_storage_texture(5, GTAO_DEPTH_FORMAT),
+                    compute_storage_texture(6, GTAO_DEPTH_FORMAT),
+                ],
+            ),
+            gtao_prefilter_mip4: layout(
+                "gtao prefilter mip4",
+                &[
+                    compute_uniform(0),
+                    compute_texture(7, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_storage_texture(8, GTAO_DEPTH_FORMAT),
+                ],
+            ),
+            gtao_main: layout(
+                "gtao main",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_non_filtering_sampler(2),
+                    compute_storage_texture(3, GTAO_AO_FORMAT),
+                    compute_storage_texture(4, GTAO_EDGES_FORMAT),
+                    compute_texture(5, wgpu::TextureSampleType::Float { filterable: false }),
+                ],
+            ),
+            gtao_denoise: layout(
+                "gtao denoise",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_texture(2, wgpu::TextureSampleType::Uint),
+                    compute_non_filtering_sampler(3),
+                    compute_storage_texture(4, GTAO_AO_FORMAT),
+                ],
+            ),
+            scalar_taa: layout(
+                "scalar taa",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_texture(2, wgpu::TextureSampleType::Depth),
+                    compute_texture(3, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_texture(4, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_storage_texture(5, TAA_HISTORY_FORMAT),
+                    compute_storage_texture(6, TAA_HISTORY_FORMAT),
+                ],
+            ),
+            sky_transmittance: layout(
+                "sky transmittance",
+                &[compute_storage_texture(0, ATMOSPHERE_LUT_FORMAT)],
+            ),
+            sky_multiscatter: layout(
+                "sky multiscatter",
+                &[
+                    compute_texture(0, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_filtering_sampler(1),
+                    compute_storage_texture(2, ATMOSPHERE_LUT_FORMAT),
+                ],
+            ),
+            sky_view: layout(
+                "sky view",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_texture(2, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_filtering_sampler(3),
+                    compute_storage_texture(4, ATMOSPHERE_LUT_FORMAT),
+                ],
+            ),
+            sky_aerial: layout(
+                "sky aerial",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_texture(2, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_filtering_sampler(3),
+                    compute_storage_texture_3d(4, ATMOSPHERE_LUT_FORMAT),
+                ],
+            ),
+            sky_pass: layout(
+                "sky pass",
+                &[
+                    fragment_uniform(0),
+                    fragment_filterable_texture(1),
+                    fragment_filterable_texture(2),
+                    fragment_filtering_sampler(3),
+                    fragment_filterable_texture(4),
+                    fragment_filtering_sampler(5),
+                ],
+            ),
+            ibl_brdf_lut: layout("ibl brdf lut", &[compute_storage_texture(0, IBL_LUT_FORMAT)]),
+            ibl_env_capture: layout(
+                "ibl env capture",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_filtering_sampler(2),
+                    compute_storage_texture_2d_array(3, IBL_LUT_FORMAT),
+                ],
+            ),
+            ibl_prefilter: layout(
+                "ibl prefilter",
+                &[
+                    compute_uniform(0),
+                    compute_cube_texture(1),
+                    compute_filtering_sampler(2),
+                    compute_storage_texture_2d_array(3, IBL_LUT_FORMAT),
+                ],
+            ),
+            ibl_irradiance_sh: layout(
+                "ibl irradiance sh",
+                &[compute_texture_2d_array(0), compute_storage(1, false)],
+            ),
+        }
+    }
+}
+
+pub(crate) struct FacePipelines {
+    normal: Pipeline,
+    mirrored: Pipeline,
+}
+
+impl FacePipelines {
+    pub(crate) fn as_draw(&self) -> DrawPipelines<'_> {
+        DrawPipelines { normal: &self.normal, mirrored: &self.mirrored }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DrawPipelines<'p> {
+    pub(crate) normal: &'p Pipeline,
+    pub(crate) mirrored: &'p Pipeline,
+}
+
+impl<'p> DrawPipelines<'p> {
+    pub(crate) fn uniform(pipeline: &'p Pipeline) -> Self {
+        Self { normal: pipeline, mirrored: pipeline }
+    }
+}
+
+pub(crate) struct Pipelines {
+    pub(crate) depth: FacePipelines,
+    pub(crate) shadow_depth: FacePipelines,
+    pub(crate) lit: FacePipelines,
+    pub(crate) luminance: FacePipelines,
+    pub(crate) wireframe: Option<Pipeline>,
+    pub(crate) tone_map: Pipeline,
+    pub(crate) copy: [Pipeline; 2],
+    pub(crate) cull_phase1: wgpu::ComputePipeline,
+    pub(crate) cull_phase2: wgpu::ComputePipeline,
+    pub(crate) shadow_cull: wgpu::ComputePipeline,
+    pub(crate) contact_shadows: wgpu::ComputePipeline,
+    pub(crate) shadow_mask: wgpu::ComputePipeline,
+    pub(crate) hiz_copy: wgpu::ComputePipeline,
+    pub(crate) hiz_downsample: wgpu::ComputePipeline,
+    pub(crate) gtao_prefilter_0_to_3: wgpu::ComputePipeline,
+    pub(crate) gtao_prefilter_mip4: wgpu::ComputePipeline,
+    pub(crate) gtao_main: wgpu::ComputePipeline,
+    pub(crate) gtao_denoise_final: wgpu::ComputePipeline,
+    pub(crate) scalar_taa: wgpu::ComputePipeline,
+    pub(crate) sky_transmittance: wgpu::ComputePipeline,
+    pub(crate) sky_multiscatter: wgpu::ComputePipeline,
+    pub(crate) sky_view: wgpu::ComputePipeline,
+    pub(crate) sky_aerial: wgpu::ComputePipeline,
+    pub(crate) sky_pass: Pipeline,
+    pub(crate) ibl_brdf_lut: wgpu::ComputePipeline,
+    pub(crate) ibl_env_capture: wgpu::ComputePipeline,
+    pub(crate) ibl_env_capture_equirect: wgpu::ComputePipeline,
+    pub(crate) ibl_prefilter: wgpu::ComputePipeline,
+    pub(crate) ibl_irradiance_sh: wgpu::ComputePipeline,
+}
+
+impl Pipelines {
+    pub(crate) fn copy_for(&self, format: wgpu::TextureFormat) -> Option<&Pipeline> {
+        WINDOW_FORMATS
+            .iter()
+            .position(|candidate| *candidate == format)
+            .map(|index| &self.copy[index])
+    }
+
+    pub(crate) fn names(&self) -> Vec<&'static str> {
+        let mut names = vec![
+            "cull_phase1",
+            "cull_phase2",
+            "shadow_cull",
+            "contact_shadows",
+            "shadow_mask",
+            "hiz_copy",
+            "hiz_downsample",
+            "gtao_prefilter_0_to_3",
+            "gtao_prefilter_mip4",
+            "gtao_main",
+            "gtao_denoise_final",
+            "scalar_taa",
+            "sky_transmittance",
+            "sky_multiscatter",
+            "sky_view",
+            "sky_aerial",
+            "ibl_brdf_lut",
+            "ibl_env_capture",
+            "ibl_env_capture_equirect",
+            "ibl_prefilter",
+            "ibl_irradiance_sh",
+            "depth_prepass",
+            "depth_prepass_mirrored",
+            "shadow_depth",
+            "shadow_depth_mirrored",
+            "lit",
+            "lit_mirrored",
+            "luminance",
+            "luminance_mirrored",
+            "sky_pass",
+            "tone_map",
+            "copy_bgra8",
+            "copy_rgba8",
+        ];
+        if self.wireframe.is_some() {
+            names.push("wireframe");
+        }
+        names
+    }
+}
+
+pub(crate) fn build(
+    device: &wgpu::Device,
+    layouts: &Layouts,
+    wireframe: bool,
+    sources: &Sources,
+    cache: Option<&wgpu::PipelineCache>,
+) -> Result<Pipelines, ShaderError> {
+    let opaque = compile(device, sources, &shader::OPAQUE)?;
+    let tone_map = compile(device, sources, &shader::TONE_MAP)?;
+    let copy = compile(device, sources, &shader::COPY)?;
+    let cull = compile(device, sources, &shader::CULL)?;
+    let hiz = compile(device, sources, &shader::HIZ)?;
+    let gtao_prefilter_module = compile(device, sources, &shader::GTAO_PREFILTER_DEPTH)?;
+    let gtao_main_module = compile(device, sources, &shader::GTAO_MAIN)?;
+    let gtao_denoise_module = compile(device, sources, &shader::GTAO_DENOISE)?;
+    let shadow_cull_module = compile(device, sources, &shader::SHADOW_CULL)?;
+    let shadow_depth_module = compile(device, sources, &shader::SHADOW_DEPTH)?;
+    let contact_shadows_module = compile(device, sources, &shader::CONTACT_SHADOWS)?;
+    let shadow_mask_module = compile(device, sources, &shader::SHADOW_MASK)?;
+    let scalar_taa_module = compile(device, sources, &shader::SCALAR_TAA)?;
+    let sky_transmittance_module = compile(device, sources, &shader::SKY_TRANSMITTANCE)?;
+    let sky_multiscatter_module = compile(device, sources, &shader::SKY_MULTISCATTER)?;
+    let sky_view_module = compile(device, sources, &shader::SKY_VIEW)?;
+    let sky_aerial_module = compile(device, sources, &shader::SKY_AERIAL)?;
+    let sky_pass_module = compile(device, sources, &shader::SKY_PASS)?;
+    let ibl_brdf_lut_module = compile(device, sources, &shader::IBL_BRDF_LUT)?;
+    let ibl_env_capture_module = compile(device, sources, &shader::IBL_ENV_CAPTURE)?;
+    let ibl_env_capture_equirect_module =
+        compile(device, sources, &shader::IBL_ENV_CAPTURE_EQUIRECT)?;
+    let ibl_prefilter_module = compile(device, sources, &shader::IBL_PREFILTER)?;
+    let ibl_irradiance_sh_module = compile(device, sources, &shader::IBL_IRRADIANCE_SH)?;
+    let scope = ErrorScope::push(device);
+    let depth_layout =
+        pipeline_layout(device, "depth", &[Some(&layouts.frame), Some(&layouts.scene)]);
+    let shadow_depth_layout = pipeline_layout(
+        device,
+        "shadow depth",
+        &[Some(&layouts.shadow_cascade), Some(&layouts.scene)],
+    );
+    let opaque_layout = pipeline_layout(
+        device,
+        "opaque",
+        &[
+            Some(&layouts.frame),
+            Some(&layouts.scene),
+            Some(&layouts.textures),
+            Some(&layouts.shadows),
+        ],
+    );
+    let tone_map_layout =
+        pipeline_layout(device, "tone map", &[Some(&layouts.frame), Some(&layouts.tone_map)]);
+    let copy_layout = pipeline_layout(device, "copy", &[Some(&layouts.copy)]);
+    let cull_p1_layout = pipeline_layout(device, "cull phase1", &[Some(&layouts.cull)]);
+    let cull_p2_layout =
+        pipeline_layout(device, "cull phase2", &[Some(&layouts.cull), Some(&layouts.cull_hiz)]);
+    let shadow_cull_layout = pipeline_layout(device, "shadow cull", &[Some(&layouts.shadow_cull)]);
+    let contact_shadows_layout =
+        pipeline_layout(device, "contact shadows", &[Some(&layouts.contact_shadows)]);
+    let shadow_mask_layout = pipeline_layout(device, "shadow mask", &[Some(&layouts.shadow_mask)]);
+    let hiz_copy_layout = pipeline_layout(device, "hiz copy", &[Some(&layouts.hiz_copy)]);
+    let hiz_downsample_layout =
+        pipeline_layout(device, "hiz downsample", &[Some(&layouts.hiz_downsample)]);
+    let gtao_prefilter_0_to_3_layout =
+        pipeline_layout(device, "gtao prefilter 0..3", &[Some(&layouts.gtao_prefilter_0_to_3)]);
+    let gtao_prefilter_mip4_layout =
+        pipeline_layout(device, "gtao prefilter mip4", &[Some(&layouts.gtao_prefilter_mip4)]);
+    let gtao_main_layout = pipeline_layout(device, "gtao main", &[Some(&layouts.gtao_main)]);
+    let gtao_denoise_layout =
+        pipeline_layout(device, "gtao denoise", &[Some(&layouts.gtao_denoise)]);
+    let scalar_taa_layout = pipeline_layout(device, "scalar taa", &[Some(&layouts.scalar_taa)]);
+    let sky_transmittance_layout =
+        pipeline_layout(device, "sky transmittance", &[Some(&layouts.sky_transmittance)]);
+    let sky_multiscatter_layout =
+        pipeline_layout(device, "sky multiscatter", &[Some(&layouts.sky_multiscatter)]);
+    let sky_view_layout = pipeline_layout(device, "sky view", &[Some(&layouts.sky_view)]);
+    let sky_aerial_layout = pipeline_layout(device, "sky aerial", &[Some(&layouts.sky_aerial)]);
+    let sky_pass_layout =
+        pipeline_layout(device, "sky pass", &[Some(&layouts.frame), Some(&layouts.sky_pass)]);
+    let ibl_brdf_lut_layout =
+        pipeline_layout(device, "ibl brdf lut", &[Some(&layouts.ibl_brdf_lut)]);
+    let ibl_env_capture_layout =
+        pipeline_layout(device, "ibl env capture", &[Some(&layouts.ibl_env_capture)]);
+    let ibl_prefilter_layout =
+        pipeline_layout(device, "ibl prefilter", &[Some(&layouts.ibl_prefilter)]);
+    let ibl_irradiance_sh_layout =
+        pipeline_layout(device, "ibl irradiance sh", &[Some(&layouts.ibl_irradiance_sh)]);
+    let depth = |label, front_face| {
+        Pipeline::new(
+            device,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&depth_layout),
+                vertex: wgpu::VertexState {
+                    module: &opaque,
+                    entry_point: Some("vs_depth"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(POSITION_BUFFER), Some(FRAME_BUFFER)],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face,
+                    cull_mode: Some(wgpu::Face::Back),
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &opaque,
+                    entry_point: Some("fs_depth_normal"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(DEPTH_NORMALS.into())],
+                }),
+                multiview_mask: None,
+                cache,
+            },
+        )
+    };
+    let scene = |label, entry, formats: &[wgpu::TextureFormat], front_face, polygon_mode| {
+        let is_wireframe = polygon_mode == wgpu::PolygonMode::Line;
+        let cull_mode = if is_wireframe { None } else { Some(wgpu::Face::Back) };
+        let depth_write_enabled = Some(is_wireframe);
+        let depth_compare = Some(if is_wireframe {
+            wgpu::CompareFunction::GreaterEqual
+        } else {
+            wgpu::CompareFunction::Equal
+        });
+        let targets: Vec<Option<wgpu::ColorTargetState>> =
+            formats.iter().copied().map(|format| Some(format.into())).collect();
+        Pipeline::new(
+            device,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&opaque_layout),
+                vertex: wgpu::VertexState {
+                    module: &opaque,
+                    entry_point: Some("vs_opaque"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(POSITION_BUFFER), Some(SURFACE_BUFFER)],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face,
+                    cull_mode,
+                    unclipped_depth: false,
+                    polygon_mode,
+                    conservative: false,
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled,
+                    depth_compare,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &opaque,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &targets,
+                }),
+                multiview_mask: None,
+                cache,
+            },
+        )
+    };
+    let fullscreen = |label, layout, module, entry, format: wgpu::TextureFormat| {
+        Pipeline::new(
+            device,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_fullscreen"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(format.into())],
+                }),
+                multiview_mask: None,
+                cache,
+            },
+        )
+    };
+    let compute = |label, layout, module, entry| {
+        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            module,
+            entry_point: Some(entry),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache,
+        })
+    };
+    let shadow_depth = |label, front_face| {
+        Pipeline::new(
+            device,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&shadow_depth_layout),
+                vertex: wgpu::VertexState {
+                    module: &shadow_depth_module,
+                    entry_point: Some("vs_shadow"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(POSITION_BUFFER)],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face,
+                    cull_mode: Some(wgpu::Face::Back),
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState { constant: 1, slope_scale: 1.25, clamp: 0.0 },
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache,
+            },
+        )
+    };
+    let fill = wgpu::PolygonMode::Fill;
+    let pipelines = Pipelines {
+        depth: FacePipelines {
+            normal: depth("depth prepass", wgpu::FrontFace::Ccw),
+            mirrored: depth("depth prepass mirrored", wgpu::FrontFace::Cw),
+        },
+        shadow_depth: FacePipelines {
+            normal: shadow_depth("shadow depth", wgpu::FrontFace::Ccw),
+            mirrored: shadow_depth("shadow depth mirrored", wgpu::FrontFace::Cw),
+        },
+        lit: FacePipelines {
+            normal: scene("lit", "fs_lit", &[SCENE_COLOR], wgpu::FrontFace::Ccw, fill),
+            mirrored: scene("lit mirrored", "fs_lit", &[SCENE_COLOR], wgpu::FrontFace::Cw, fill),
+        },
+        luminance: FacePipelines {
+            normal: scene("luminance", "fs_luminance", &[BRIGHTNESS], wgpu::FrontFace::Ccw, fill),
+            mirrored: scene(
+                "luminance mirrored",
+                "fs_luminance",
+                &[BRIGHTNESS],
+                wgpu::FrontFace::Cw,
+                fill,
+            ),
+        },
+        wireframe: wireframe.then(|| {
+            scene(
+                "wireframe",
+                "fs_wireframe",
+                &[SCENE_COLOR],
+                wgpu::FrontFace::Ccw,
+                wgpu::PolygonMode::Line,
+            )
+        }),
+        tone_map: fullscreen("tone map", &tone_map_layout, &tone_map, "fs_tone_map", DISPLAY),
+        copy: WINDOW_FORMATS
+            .map(|format| fullscreen("copy", &copy_layout, &copy, "fs_copy", format)),
+        cull_phase1: compute("cull phase1", &cull_p1_layout, &cull, "cs_cull_phase1"),
+        cull_phase2: compute("cull phase2", &cull_p2_layout, &cull, "cs_cull_phase2"),
+        shadow_cull: compute(
+            "shadow cull",
+            &shadow_cull_layout,
+            &shadow_cull_module,
+            "cs_cull_shadows",
+        ),
+        contact_shadows: compute(
+            "contact shadows",
+            &contact_shadows_layout,
+            &contact_shadows_module,
+            "cs_contact_shadows",
+        ),
+        shadow_mask: compute(
+            "shadow mask",
+            &shadow_mask_layout,
+            &shadow_mask_module,
+            "cs_shadow_mask",
+        ),
+        hiz_copy: compute("hiz copy", &hiz_copy_layout, &hiz, "cs_copy_depth"),
+        hiz_downsample: compute("hiz downsample", &hiz_downsample_layout, &hiz, "cs_downsample"),
+        gtao_prefilter_0_to_3: compute(
+            "gtao prefilter 0..3",
+            &gtao_prefilter_0_to_3_layout,
+            &gtao_prefilter_module,
+            "cs_prefilter_0_to_3",
+        ),
+        gtao_prefilter_mip4: compute(
+            "gtao prefilter mip4",
+            &gtao_prefilter_mip4_layout,
+            &gtao_prefilter_module,
+            "cs_prefilter_mip4",
+        ),
+        gtao_main: compute("gtao main", &gtao_main_layout, &gtao_main_module, "cs_gtao_main"),
+        gtao_denoise_final: compute(
+            "gtao denoise final",
+            &gtao_denoise_layout,
+            &gtao_denoise_module,
+            "cs_gtao_denoise_final",
+        ),
+        scalar_taa: compute("scalar taa", &scalar_taa_layout, &scalar_taa_module, "cs_scalar_taa"),
+        sky_transmittance: compute(
+            "sky transmittance",
+            &sky_transmittance_layout,
+            &sky_transmittance_module,
+            "cs_sky_transmittance",
+        ),
+        sky_multiscatter: compute(
+            "sky multiscatter",
+            &sky_multiscatter_layout,
+            &sky_multiscatter_module,
+            "cs_sky_multiscatter",
+        ),
+        sky_view: compute("sky view", &sky_view_layout, &sky_view_module, "cs_sky_view"),
+        sky_aerial: compute("sky aerial", &sky_aerial_layout, &sky_aerial_module, "cs_sky_aerial"),
+        sky_pass: Pipeline::new(
+            device,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some("sky pass"),
+                layout: Some(&sky_pass_layout),
+                vertex: wgpu::VertexState {
+                    module: &sky_pass_module,
+                    entry_point: Some("vs_sky"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Equal),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &sky_pass_module,
+                    entry_point: Some("fs_sky"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(SCENE_COLOR.into())],
+                }),
+                multiview_mask: None,
+                cache,
+            },
+        ),
+        ibl_brdf_lut: compute(
+            "ibl brdf lut",
+            &ibl_brdf_lut_layout,
+            &ibl_brdf_lut_module,
+            "cs_ibl_brdf_lut",
+        ),
+        ibl_env_capture: compute(
+            "ibl env capture",
+            &ibl_env_capture_layout,
+            &ibl_env_capture_module,
+            "cs_ibl_env_capture",
+        ),
+        ibl_env_capture_equirect: compute(
+            "ibl env capture equirect",
+            &ibl_env_capture_layout,
+            &ibl_env_capture_equirect_module,
+            "cs_ibl_env_capture_equirect",
+        ),
+        ibl_prefilter: compute(
+            "ibl prefilter",
+            &ibl_prefilter_layout,
+            &ibl_prefilter_module,
+            "cs_ibl_prefilter",
+        ),
+        ibl_irradiance_sh: compute(
+            "ibl irradiance sh",
+            &ibl_irradiance_sh_layout,
+            &ibl_irradiance_sh_module,
+            "cs_ibl_irradiance_sh",
+        ),
+    };
+    if let Some(error) = scope.pop() {
+        return Err(ShaderError::pipeline("pipelines", &error.to_string()));
+    }
+    Ok(pipelines)
+}
+
+fn compile(
+    device: &wgpu::Device,
+    sources: &Sources,
+    program: &Program,
+) -> Result<wgpu::ShaderModule, ShaderError> {
+    sources.program(program).compile(device)
+}
+
+fn pipeline_layout(
+    device: &wgpu::Device,
+    label: &'static str,
+    groups: &[Option<&wgpu::BindGroupLayout>],
+) -> wgpu::PipelineLayout {
+    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: groups,
+        immediate_size: 0,
+    })
+}

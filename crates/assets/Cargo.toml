@@ -2,34 +2,25 @@
 name = "assets"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
-autobenches = false
-
-[lib]
-bench = false
-
-[lints]
-workspace = true
+publish = false
 
 [dependencies]
-uuid.workspace = true
-math.workspace = true
-utils.workspace = true
-storage.workspace = true
-llsd.workspace = true
-flate2.workspace = true
-tokio.workspace = true
-tracing.workspace = true
+blake3.workspace = true
+exr.workspace = true
+glam.workspace = true
+intel_tex_2.workspace = true
+png.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-subband.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 divan.workspace = true
-test-support.workspace = true
-proptest.workspace = true
-tempfile.workspace = true
 
 [[bench]]
 name = "main"
 harness = false
+
+[lints]
+workspace = true

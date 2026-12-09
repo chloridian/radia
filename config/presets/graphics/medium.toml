@@ -1,6 +1,0 @@
-[render]
-draw_distance = 256.0
-max_texture_resolution = "1024"
-
-[scene]
-lod_factor = 1.0

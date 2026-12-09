@@ -2,32 +2,26 @@
 name = "render"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
-autobenches = false
+publish = false
 
-[lib]
-bench = false
+[dependencies]
+bytemuck.workspace = true
+cvars.workspace = true
+futures-executor.workspace = true
+glam.workspace = true
+profiler.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+divan.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+ash.workspace = true
 
 [lints]
 workspace = true
-
-[dependencies]
-assets.workspace = true
-math.workspace = true
-world.workspace = true
-utils.workspace = true
-uuid.workspace = true
-wgpu.workspace = true
-tracing.workspace = true
-intel_tex_2.workspace = true
-
-[dev-dependencies]
-wgpu = { workspace = true, features = ["noop"] }
-test-support.workspace = true
-proptest.workspace = true
-futures.workspace = true
-divan.workspace = true
-block_compression = { workspace = true, features = ["bc15", "bc7"] }
 
 [[bench]]
 name = "main"

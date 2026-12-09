@@ -1,8 +1,0 @@
-[asset.disk_cache_capacity_mib]
-type = "i64"
-default = 6144
-range = [64, 16384]
-unit = "MiB"
-persistent = true
-apply = "restart_required"
-help = "Maximum on-disk asset cache size in MiB."

@@ -1,86 +1,54 @@
-mod json;
-pub(crate) mod legacy;
-pub(crate) mod pbr;
+mod plan;
 
-use math::UvTransform;
-use utils::AssetId;
-use uuid::Uuid;
+use std::path::PathBuf;
 
-pub use self::{
-    legacy::{LegacyAlphaMode, LegacyMaterial, TextureMapping},
-    pbr::{PbrAlphaMode, PbrMaterial},
-};
+pub use plan::{MaterialTextures, TextureJob, TexturePlan, plan_textures};
+use thiserror::Error;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum Filter {
-    Nearest,
-    Linear,
-}
+use crate::paths::PathRule;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum MinFilter {
-    Nearest,
-    Linear,
-    NearestMipmapNearest,
-    LinearMipmapNearest,
-    NearestMipmapLinear,
-    LinearMipmapLinear,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub enum Wrap {
-    ClampToEdge,
-    MirroredRepeat,
-    #[default]
-    Repeat,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub struct Sampler {
-    pub mag_filter: Option<Filter>,
-    pub min_filter: Option<MinFilter>,
-    pub wrap_s: Wrap,
-    pub wrap_t: Wrap,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TextureRef {
-    Absent,
-    Clear,
-    Asset(AssetId),
-}
-
-impl From<Uuid> for TextureRef {
-    fn from(id: Uuid) -> Self {
-        if id.is_nil() || id == Uuid::max() { Self::Clear } else { Self::Asset(AssetId::new(id)) }
-    }
-}
+pub const MIN_ROUGHNESS: f32 = 0.045;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MaterialTexture {
-    pub source: TextureRef,
-    pub transform: UvTransform,
-    pub tex_coord: u32,
-    pub sampler: Sampler,
+pub enum AlphaMode {
+    Opaque,
+    Mask { cutoff: f32 },
+    Blend,
 }
 
-impl Default for MaterialTexture {
-    fn default() -> Self {
-        Self { source: TextureRef::Absent, transform: UvTransform::default(), tex_coord: 0, sampler: Sampler::default() }
-    }
+#[derive(Clone, Debug, PartialEq)]
+pub struct Material {
+    pub name: Option<String>,
+    pub base_color_factor: [f32; 4],
+    pub metallic_factor: f32,
+    pub roughness_factor: f32,
+    pub emissive_factor: [f32; 3],
+    pub normal_scale: f32,
+    pub occlusion_strength: f32,
+    pub alpha_mode: AlphaMode,
+    pub double_sided: bool,
+    pub base_color: Option<usize>,
+    pub normal: Option<usize>,
+    pub metallic_roughness: Option<usize>,
+    pub occlusion: Option<usize>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MaterialDescription {
-    Legacy(LegacyMaterial),
-    Pbr(PbrMaterial),
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Image {
+    File(PathBuf),
+    Unusable { problem: ImageProblem },
 }
 
-impl MaterialDescription {
-    pub fn base_color_texture(&self) -> &MaterialTexture {
-        match self {
-            Self::Legacy(material) => &material.diffuse,
-            Self::Pbr(material) => &material.base_color,
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum ImageProblem {
+    #[error("the image is embedded in a buffer, and only PNG files are supported")]
+    Embedded,
+    #[error("bad uri: {0}")]
+    Uri(PathRule),
+    #[error("bad percent encoding in the uri")]
+    BadPercentEncoding,
+    #[error("the image isn't a PNG file")]
+    NotPng,
+    #[error("the image file is missing or unreadable")]
+    Missing,
 }

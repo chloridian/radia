@@ -1,0 +1,98 @@
+use std::fmt;
+
+use crate::transform::Transform;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ObjectId(hecs::Entity);
+
+impl ObjectId {
+    pub fn to_bits(self) -> u64 {
+        self.0.to_bits().get()
+    }
+}
+
+impl fmt::Display for ObjectId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0.to_bits())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MeshKey(u32);
+
+impl MeshKey {
+    pub const fn new(index: u32) -> Self {
+        Self(index)
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MaterialKey(u32);
+
+impl MaterialKey {
+    pub const fn new(index: u32) -> Self {
+        Self(index)
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Model {
+    pub mesh: MeshKey,
+    pub material: MaterialKey,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Object {
+    pub id: ObjectId,
+    pub transform: Transform,
+    pub model: Model,
+}
+
+#[derive(Default)]
+pub struct World {
+    entities: hecs::World,
+}
+
+impl World {
+    pub fn spawn(&mut self, transform: Transform, model: Model) -> ObjectId {
+        ObjectId(self.entities.spawn((transform, model)))
+    }
+
+    pub fn snapshot(&self) -> Vec<Object> {
+        let mut query = self.entities.query::<(hecs::Entity, &Transform, &Model)>();
+        query
+            .iter()
+            .map(|(entity, transform, model)| Object {
+                id: ObjectId(entity),
+                transform: *transform,
+                model: *model,
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn object_id_display_uses_full_entity_bits() {
+        let mut entities = hecs::World::new();
+        let first = entities.spawn(());
+        entities.despawn(first).expect("despawn failed");
+        let second = entities.spawn(());
+        assert_eq!(first.id(), second.id());
+        assert_ne!(first, second);
+        assert_eq!(ObjectId(first).to_string(), first.to_bits().to_string());
+        assert_eq!(ObjectId(second).to_string(), second.to_bits().to_string());
+        assert_ne!(ObjectId(first).to_string(), ObjectId(second).to_string());
+    }
+}

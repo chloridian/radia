@@ -1,0 +1,56 @@
+Radia is six workspace crates. Each one owns its state, and no crate reaches into another's. `apps/viewer` is the only crate that knows about all the others, and it translates between them.
+
+## Crates
+
+| Crate | Owns | Must not depend on |
+| --- | --- | --- |
+| `apps/viewer` (`radia`) | Binary, window, input, camera navigation, settings, egui UI, profiler UI, capture store and PNG worker, benchmark, log ring buffer, MCP bridge | `rmcp`, `axum`, `tokio` directly |
+| `crates/assets` | The on-disk asset cache: product files with a checked header and BLAKE3 hash, crash-safe writes, source stamps, eviction by last use | `render`, `wgpu`, `world`, `egui`, `mcp` |
+| `crates/world` | `hecs` world, `Object`, `Model`, validated `Transform`, `ObjectId`, `MeshKey`, `MaterialKey` | `render`, `wgpu`, `winit`, `egui`, `mcp`, `profiler` |
+| `crates/render` | `wgpu` device and surface, render thread, render graph, texture pool, GPU memory budgets, PBR renderer, shaders and dev hot-reload, overlay host, GPU timestamps, capture readback | `world`, `egui`, `winit`, `mcp` |
+| `crates/profiler` | Thread-local CPU scopes, `GpuMarker` and `GpuTimes`, 2,000-frame history, `hierarchy` rollup, `Summary` statistics, OS RAM | `wgpu`, `egui`, `winit`, `mcp` |
+| `crates/mcp` | HTTP server (`rmcp`, `axum`, `hyper`), request security, request queue, concurrency and timeout limits, typed tool schemas | `world`, `render`, `wgpu`, `winit`, `egui` |
+
+## Dependencies between crates
+
+- `apps/viewer` depends on `world`, `render`, `profiler` and `mcp`.
+- `render` depends on `profiler`.
+- `world`, `render` and `mcp` don't depend on each other.
+- `assets` depends on no other Radia crate, and nothing uses it yet.
+
+`apps/viewer` does the translating. `apps/viewer/src/scene.rs` turns the `world::World` into `render::SceneData`, and `apps/viewer/src/mcp_bridge/` turns each `mcp::Request` into viewer, render or profiler actions.
+
+## Conventions
+
+| Topic | Convention |
+| --- | --- |
+| Coordinates | Right-handed, Y-up, meters, forward is `-Z` |
+| Depth | Infinite reversed-Z: `Depth32Float`, clear to `0.0`, compare `GreaterEqual`, near plane `Camera::NEAR = 0.05` m |
+| Scene color | Linear HDR `Rgba16Float` with physical exposure (`EV100`). The sun is in lux; ambient and background are in cd/m² |
+| Display | Tone-mapped to `Rgba8Unorm` with AgX or Khronos PBR Neutral |
+| Positions | `f32`, at most 10 km from the origin (`world::MAX_DISTANCE`) |
+| GPU memory | 4.5 GiB total target, sized for the RTX 2060 (6 GB) |
+
+## Camera controls
+
+`apps/viewer/src/navigation.rs` owns the camera, and `input.rs` turns window events into its one state: `Idle`, `Fly`, `Zoom` or `Pan`. The button that starts an action owns it until it's released.
+
+- **Flynav** (right mouse) follows Unity's Scene view flythrough: 9 m/s times a speed setting, growing 1.8 times per second while a key is held, easing out over 0.4 s. Velocity and distance are solved exactly per step, so the frame rate doesn't change the motion.
+- **Zoom** (Alt, then right mouse) matches `view3d.zoom` in Blender's Industry Compatible keymap with its default settings. Blender is GPL, so match its behavior and never copy its code.
+- **Pan** is middle mouse. Raw `DeviceEvent::MouseMotion` drives every action, and the pointer wraps at the window edges instead of being locked.
+- Keys are tracked by physical position, so WASD works on any layout. Losing focus releases the mouse and stops movement.
+
+## Build modes
+
+| | Debug (`cfg(debug_assertions)`) | Release |
+| --- | --- | --- |
+| WGSL | Loaded from disk and hot-reloaded | Embedded with `include_str!` |
+| MCP | Starts on `127.0.0.1:47100/mcp` | Starts only with `--mcp` |
+| `--headless` | Hides the window and renders off-screen on demand | Ignored |
+
+## Other docs
+
+- [data-flow.md](data-flow.md): threads, the frame handoff between main and render, off-screen mode, device-loss recovery and shutdown.
+- [rendering.md](rendering.md): render passes, render graph, texture pool, GPU memory budgets, shaders, overlays and capture readback.
+- [profiling.md](profiling.md): CPU and GPU timing, memory sampling, history, summaries, the profiler window and benchmark mode.
+- [mcp.md](mcp.md): the MCP server, its security limits, tools, errors and the capture store.

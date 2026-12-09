@@ -1,237 +1,306 @@
 use std::{
-    fmt,
-    ops::Deref,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
-use tokio::sync::watch;
-use utils::hardware::{AtomicPressure, Pressure};
+use thiserror::Error;
 
-const MIB: usize = 1024 * 1024;
-const DEFAULT_WORK_BYTES: usize = 512 * MIB;
-const DEFAULT_TEXTURE_WORK_BYTES: usize = 192 * MIB;
-const WORK_BYTES_PER_WORKER: usize = 128 * MIB;
-pub(crate) const WORK_BYTES: usize = 32 * MIB;
-#[cfg(test)]
-pub(crate) const ASSET_WORK_BYTES: usize = DEFAULT_WORK_BYTES;
-#[cfg(test)]
-pub(crate) const TEXTURE_WORK_BYTES: usize = DEFAULT_TEXTURE_WORK_BYTES;
+use crate::cancel::CancelToken;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Limits {
-    pub work_bytes: usize,
-    pub texture_work_bytes: usize,
-}
+const CANCEL_POLL: Duration = Duration::from_millis(20);
 
-impl Default for Limits {
-    fn default() -> Self {
-        Self { work_bytes: DEFAULT_WORK_BYTES, texture_work_bytes: DEFAULT_TEXTURE_WORK_BYTES }
-    }
-}
+#[derive(Clone, Debug)]
+pub struct CpuBudget(Arc<Shared>);
 
-impl Limits {
-    pub fn derive(workers: usize) -> Self {
-        let work_bytes = workers.saturating_mul(WORK_BYTES_PER_WORKER).max(DEFAULT_WORK_BYTES);
-        Self::from_work_bytes(work_bytes)
-    }
-
-    pub fn from_work_bytes(work_bytes: usize) -> Self {
-        let work_bytes = work_bytes / MIB * MIB;
-        let texture_work_bytes = (work_bytes * 3 / 8) / MIB * MIB;
-        Self { work_bytes, texture_work_bytes }
-    }
-}
-
-struct Accounting {
-    charged: AtomicUsize,
-    working: AtomicUsize,
-    resident: AtomicUsize,
-    high_water: AtomicUsize,
-    work_bytes: usize,
-    texture_work_bytes: usize,
-    pressure: AtomicPressure,
-    wake: watch::Sender<()>,
-}
-
-#[derive(Clone)]
-pub struct Budget(Arc<Accounting>);
-
-impl Default for Budget {
-    fn default() -> Self {
-        Self::new(Limits::default())
-    }
-}
-
-impl Budget {
-    pub fn new(limits: Limits) -> Self {
-        let (wake, _) = watch::channel(());
-        Self(Arc::new(Accounting {
-            charged: AtomicUsize::new(0),
-            working: AtomicUsize::new(0),
-            resident: AtomicUsize::new(0),
-            high_water: AtomicUsize::new(0),
-            work_bytes: limits.work_bytes,
-            texture_work_bytes: limits.texture_work_bytes.min(limits.work_bytes),
-            pressure: AtomicPressure::new(Pressure::Normal),
-            wake,
+impl CpuBudget {
+    pub fn new(total_bytes: u64) -> Self {
+        Self(Arc::new(Shared {
+            total: total_bytes,
+            state: Mutex::new(State::default()),
+            freed: Condvar::new(),
         }))
     }
 
-    pub fn set_pressure(&self, level: Pressure) {
-        if self.0.pressure.swap(level) != level {
-            self.0.wake.send_replace(());
+    pub fn total(&self) -> u64 {
+        self.0.total
+    }
+
+    pub fn in_use(&self) -> u64 {
+        self.lock().used
+    }
+
+    pub fn has_waiters(&self) -> bool {
+        self.lock().waiters > 0
+    }
+
+    pub fn reserve(&self, bytes: u64, cancel: &CancelToken) -> Result<Reservation, BudgetError> {
+        if bytes > self.0.total {
+            return Err(BudgetError::TooLarge { requested: bytes, total: self.0.total });
+        }
+        let mut state = self.lock();
+        let mut waiting = false;
+        let result = loop {
+            if cancel.is_canceled() {
+                break Err(BudgetError::Canceled);
+            }
+            if self.take_if_fits(&mut state, bytes) {
+                break Ok(Reservation { budget: self.clone(), bytes });
+            }
+            if !waiting {
+                waiting = true;
+                state.waiters = state.waiters.saturating_add(1);
+            }
+            let (guard, _) = self
+                .0
+                .freed
+                .wait_timeout(state, CANCEL_POLL)
+                .unwrap_or_else(PoisonError::into_inner);
+            state = guard;
+        };
+        if waiting {
+            state.waiters = state.waiters.saturating_sub(1);
+        }
+        result
+    }
+
+    pub fn try_reserve(&self, bytes: u64) -> Option<Reservation> {
+        let mut state = self.lock();
+        self.take_if_fits(&mut state, bytes).then(|| Reservation { budget: self.clone(), bytes })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn take_if_fits(&self, state: &mut State, bytes: u64) -> bool {
+        match state.used.checked_add(bytes) {
+            Some(next) if next <= self.0.total => {
+                state.used = next;
+                true
+            }
+            _ => false,
         }
     }
 
-    pub fn pressure(&self) -> Pressure {
-        self.0.pressure.load()
-    }
-
-    pub fn limits(&self) -> Limits {
-        Limits { work_bytes: self.0.work_bytes, texture_work_bytes: self.0.texture_work_bytes }
-    }
-
-    pub(crate) fn texture_work_bytes(&self) -> usize {
-        self.0.texture_work_bytes
-    }
-
-    pub fn stats(&self) -> MemoryStats {
-        MemoryStats {
-            charged_bytes: self.0.charged.load(Ordering::Acquire),
-            resident_bytes: self.0.resident.load(Ordering::Acquire),
-            high_water_bytes: self.0.high_water.load(Ordering::Acquire),
+    fn release(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
         }
-    }
-
-    pub(crate) fn wake(&self) -> watch::Sender<()> {
-        self.0.wake.clone()
-    }
-
-    pub(crate) fn reserve(&self, bytes: usize) -> Option<Reservation> {
-        self.reserve_with_headroom(bytes, 0)
-    }
-
-    pub(crate) fn reserve_with_headroom(&self, bytes: usize, headroom: usize) -> Option<Reservation> {
-        let limit = self.0.work_bytes;
-        self.0
-            .working
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(bytes).filter(|next| next.checked_add(headroom).is_some_and(|total| total <= limit))
-            })
-            .ok()?;
-        let used = self.0.charged.fetch_add(bytes, Ordering::AcqRel);
-        self.0.high_water.fetch_max(used + bytes, Ordering::AcqRel);
-        Some(Reservation { budget: self.clone(), bytes })
+        let mut state = self.lock();
+        state.used = state.used.saturating_sub(bytes);
+        drop(state);
+        self.0.freed.notify_all();
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct MemoryStats {
-    pub charged_bytes: usize,
-    pub resident_bytes: usize,
-    pub high_water_bytes: usize,
+#[derive(Debug)]
+struct Shared {
+    total: u64,
+    state: Mutex<State>,
+    freed: Condvar,
 }
 
-pub(crate) struct Reservation {
-    budget: Budget,
-    bytes: usize,
+#[derive(Debug, Default)]
+struct State {
+    used: u64,
+    waiters: usize,
+}
+
+#[derive(Debug)]
+pub struct Reservation {
+    budget: CpuBudget,
+    bytes: u64,
+}
+
+impl Reservation {
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    pub fn shrink_to(&mut self, bytes: u64) {
+        let target = bytes.min(self.bytes);
+        let diff = self.bytes - target;
+        self.bytes = target;
+        self.budget.release(diff);
+    }
 }
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.budget.0.working.fetch_sub(self.bytes, Ordering::AcqRel);
-        self.budget.0.charged.fetch_sub(self.bytes, Ordering::AcqRel);
-        self.budget.0.wake.send_replace(());
+        let bytes = self.bytes;
+        self.bytes = 0;
+        self.budget.release(bytes);
     }
 }
 
-impl Reservation {
-    pub(crate) fn bytes(&self) -> usize {
-        self.bytes
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum BudgetError {
+    #[error("the job needs {requested} bytes, more than the whole budget of {total} bytes")]
+    TooLarge { requested: u64, total: u64 },
+    #[error("the job was canceled while waiting for memory")]
+    Canceled,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::mpsc::{self, TryRecvError},
+        thread,
+        time::Instant,
+    };
+
+    use super::*;
+
+    fn xorshift64(state: &mut u64) -> u64 {
+        let mut x = *state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *state = x;
+        x
     }
 
-    pub(crate) fn shrink_to_at_most(&mut self, max_bytes: usize) {
-        let bytes = self.bytes.min(max_bytes);
-        let released = self.bytes - bytes;
-        self.budget.0.charged.fetch_sub(released, Ordering::AcqRel);
-        self.budget.0.working.fetch_sub(released, Ordering::AcqRel);
-        if released > 0 {
-            self.budget.0.wake.send_replace(());
+    #[test]
+    fn reserve_rejects_job_larger_than_budget() {
+        let budget = CpuBudget::new(100);
+        let cancel = CancelToken::new();
+        let err = budget.reserve(101, &cancel).expect_err("oversized job must fail");
+        assert_eq!(err, BudgetError::TooLarge { requested: 101, total: 100 });
+        assert_eq!(budget.in_use(), 0);
+    }
+
+    #[test]
+    fn try_reserve_fails_when_budget_is_full() {
+        let budget = CpuBudget::new(100);
+        let _first = budget.try_reserve(100).expect("full budget reservation succeeds");
+        assert!(budget.try_reserve(1).is_none());
+        assert_eq!(budget.in_use(), 100);
+    }
+
+    #[test]
+    fn try_reserve_succeeds_after_release() {
+        let budget = CpuBudget::new(100);
+        let first = budget.try_reserve(100).expect("full budget reservation succeeds");
+        drop(first);
+        let second = budget.try_reserve(100);
+        assert!(second.is_some());
+        assert_eq!(budget.in_use(), 100);
+    }
+
+    #[test]
+    fn reserve_waits_until_memory_is_released() {
+        let budget = CpuBudget::new(100);
+        let cancel = CancelToken::new();
+        let first = budget.reserve(100, &cancel).expect("full budget reservation succeeds");
+        let (acquired_tx, acquired_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+
+        let worker_budget = budget.clone();
+        let worker_cancel = cancel.clone();
+        let handle = thread::spawn(move || {
+            let reservation =
+                worker_budget.reserve(60, &worker_cancel).expect("second reservation succeeds");
+            acquired_tx.send(()).expect("signal acquired");
+            release_rx.recv().expect("wait for release signal");
+            drop(reservation);
+        });
+
+        assert_eq!(acquired_rx.try_recv(), Err(TryRecvError::Empty));
+        drop(first);
+        acquired_rx.recv().expect("worker acquires reservation after release");
+        assert_eq!(budget.in_use(), 60);
+        release_tx.send(()).expect("signal worker to finish");
+        handle.join().expect("worker thread joins");
+        assert_eq!(budget.in_use(), 0);
+    }
+
+    #[test]
+    fn reserve_stops_waiting_when_canceled() {
+        let budget = CpuBudget::new(100);
+        let cancel = CancelToken::new();
+        let _first = budget.reserve(100, &cancel).expect("full budget reservation succeeds");
+
+        let worker_budget = budget.clone();
+        let worker_cancel = cancel.clone();
+        let handle = thread::spawn(move || worker_budget.reserve(1, &worker_cancel));
+
+        cancel.cancel();
+        let result = handle.join().expect("worker thread joins");
+        assert_eq!(result.expect_err("canceled wait returns error"), BudgetError::Canceled);
+    }
+
+    #[test]
+    fn canceled_token_fails_even_with_room() {
+        let budget = CpuBudget::new(100);
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let err = budget.reserve(1, &cancel).expect_err("canceled token must fail");
+        assert_eq!(err, BudgetError::Canceled);
+        assert_eq!(budget.in_use(), 0);
+    }
+
+    #[test]
+    fn reservations_never_exceed_budget() {
+        let budget = CpuBudget::new(1000);
+        let cancel = CancelToken::new();
+        let handles: Vec<_> = (0u64..8)
+            .map(|id| {
+                let worker_budget = budget.clone();
+                let worker_cancel = cancel.clone();
+                thread::spawn(move || {
+                    let mut state = 0x9e37_79b9_7f4a_7c15u64 ^ (id + 1);
+                    for _ in 0..200 {
+                        let size = (xorshift64(&mut state) % 400) + 1;
+                        let mut reservation =
+                            worker_budget.reserve(size, &worker_cancel).expect("reserve succeeds");
+                        assert!(worker_budget.in_use() <= worker_budget.total());
+                        reservation.shrink_to(size / 2);
+                        assert!(worker_budget.in_use() <= worker_budget.total());
+                    }
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            handle.join().expect("worker thread joins");
         }
-        self.bytes = bytes;
+        assert_eq!(budget.in_use(), 0);
     }
 
-    pub(crate) fn resize(&mut self, bytes: usize) -> bool {
-        if bytes > self.bytes {
-            let Some(mut extra) = self.budget.reserve(bytes - self.bytes) else { return false };
-            extra.bytes = 0;
-        } else {
-            self.budget.0.charged.fetch_sub(self.bytes - bytes, Ordering::AcqRel);
-            self.budget.0.working.fetch_sub(self.bytes - bytes, Ordering::AcqRel);
-            if bytes < self.bytes {
-                self.budget.0.wake.send_replace(());
+    #[test]
+    fn has_waiters_reports_a_blocked_reserve() {
+        let budget = CpuBudget::new(100);
+        let cancel = CancelToken::new();
+        let first = budget.reserve(100, &cancel).expect("full budget reservation succeeds");
+        let worker_budget = budget.clone();
+        let worker_cancel = cancel.clone();
+        let handle = thread::spawn(move || worker_budget.reserve(1, &worker_cancel).is_ok());
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !budget.has_waiters() {
+            if Instant::now() > deadline {
+                cancel.cancel();
+                panic!("the blocked reserve never registered as a waiter");
             }
+            thread::yield_now();
         }
-        self.bytes = bytes;
-        true
+        drop(first);
+        assert!(handle.join().expect("worker thread joins"));
+        assert!(!budget.has_waiters());
     }
 
-    pub(crate) fn split(&mut self, bytes: usize) -> Result<Self, ()> {
-        if bytes > self.bytes {
-            return Err(());
-        }
-        self.bytes -= bytes;
-        Ok(Self { budget: self.budget.clone(), bytes })
-    }
-    pub(crate) fn retain(mut self, capacity: usize) -> Result<Resident, ()> {
-        if capacity > self.bytes {
-            return Err(());
-        }
-        self.budget.0.working.fetch_sub(capacity, Ordering::AcqRel);
-        self.bytes -= capacity;
-        self.budget.0.resident.fetch_add(capacity, Ordering::AcqRel);
-        Ok(Resident { budget: self.budget.clone(), bytes: capacity })
-    }
-
-    pub(crate) fn finish(self, bytes: Vec<u8>) -> Result<Blob, ()> {
-        let reservation = self.retain(bytes.capacity())?;
-        Ok(Blob(Arc::new(BlobInner { bytes, _reservation: reservation })))
-    }
-}
-
-pub(crate) struct Resident {
-    budget: Budget,
-    bytes: usize,
-}
-
-impl Drop for Resident {
-    fn drop(&mut self) {
-        self.budget.0.resident.fetch_sub(self.bytes, Ordering::AcqRel);
-        self.budget.0.charged.fetch_sub(self.bytes, Ordering::AcqRel);
-        self.budget.0.wake.send_replace(());
-    }
-}
-
-struct BlobInner {
-    bytes: Vec<u8>,
-    _reservation: Resident,
-}
-
-#[derive(Clone)]
-pub(crate) struct Blob(Arc<BlobInner>);
-
-impl Deref for Blob {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] {
-        &self.0.bytes
-    }
-}
-
-impl fmt::Debug for Blob {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Blob").field("bytes", &self.len()).finish()
+    #[test]
+    fn shrink_releases_the_difference() {
+        let budget = CpuBudget::new(100);
+        let cancel = CancelToken::new();
+        let mut reservation = budget.reserve(80, &cancel).expect("reserve succeeds");
+        reservation.shrink_to(30);
+        assert_eq!(reservation.bytes(), 30);
+        assert_eq!(budget.in_use(), 30);
+        reservation.shrink_to(50);
+        assert_eq!(reservation.bytes(), 30);
+        assert_eq!(budget.in_use(), 30);
+        drop(reservation);
+        assert_eq!(budget.in_use(), 0);
     }
 }

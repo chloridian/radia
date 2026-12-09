@@ -1,507 +1,2637 @@
 use std::{
-    error, fmt,
+    array,
+    cell::OnceCell,
+    collections::HashMap,
+    num::NonZeroU64,
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use math::DVec3;
-use utils::hardware::Pressure;
-use wgpu::{
-    AdapterInfo, Buffer, BufferDescriptor, BufferUsages, COPY_BYTES_PER_ROW_ALIGNMENT, CommandEncoderDescriptor, Device, Extent3d, LoadOp,
-    Operations, Origin3d, PollError, PollType, Queue, RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
-    RenderPassTimestampWrites, StoreOp, TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
-};
-use world::Entity;
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
+use profiler::{Allocated, GpuMarker, OsBudget, Vram};
+use thiserror::Error;
+use tracing::{error, info};
 
+#[cfg(debug_assertions)]
+use crate::frame::ShaderCheckError;
+#[cfg(debug_assertions)]
+use crate::shader::{Reload, Reloader};
+#[cfg(debug_assertions)]
+use crate::thread::WakeMain;
 use crate::{
-    Limits, WorkerBudget,
-    environment::Evaluated,
-    geometry::{GeometryRenderer, ObjectExplanation, PickDetail, PickError, Stats},
-    gpu_timing::GpuTimings,
-    pipeline::{PostProcess, SCENE_CLEAR, camera_view, projection},
-    scene::{AgentPose, Camera, SceneView},
-    texture::{TextureCompletion, TextureJob},
+    budget,
+    camera::Camera,
+    capture::{CaptureError, CaptureRequest, CaptureResult, CaptureSlot},
+    device::{ErrorScope, Gpu},
+    frame::{FrameId, SurfaceSize, UploadProgress},
+    graph::{
+        ColorLoad, ColorTarget, ComputePassDesc, DepthLoad, DepthTarget, Graph, GraphError,
+        GraphLimits, PoolError, PooledTextureId, PooledView, RenderPassDesc, TextureDesc,
+        TexturePool,
+    },
+    memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, MemoryError, Reservation, Submissions},
+    pass::PassEncoder,
+    passes::{
+        culling::{HiZBuild, IndirectList, hiz_mip_count},
+        gtao::{
+            GTAO_DENOISE_TILE_WIDTH, GTAO_PREFILTER_TILE_SIZE, GTAO_TEMPORAL_BLEND,
+            GTAO_WORKGROUP_SIZE, GtaoError, GtaoResources, GtaoTaaResetState, GtaoUniforms,
+            should_reset_gtao_taa,
+        },
+        ibl::{
+            BRDF_LUT_SIZE, ENV_CUBE_FACES, ENV_CUBE_SIZE, EnvironmentMap, IBL_WORKGROUP_SIZE,
+            IblDirty, IblEnsureOutcome, IblError, IblOpaqueBindings, SkyIblResources,
+            env_cube_mip_size,
+        },
+        shadows::{
+            CACHED_CASCADE_COUNT, CACHED_CASCADE_START, CascadeCullMode, ContactShadowParams,
+            MAX_BEND_DISPATCHES, SHADOW_CASCADES, SHADOW_RESOLUTION, SHADOW_TEMPORAL_BLEND,
+            ShadowCache, ShadowCascadeUniform, ShadowFrame, ShadowFrameInput, ShadowMaskParams,
+            ShadowUniforms, build_bend_dispatches,
+        },
+        sky::{
+            AERIAL_SIZE, AERIAL_WORKGROUP_SIZE, AtmosphereDirty, AtmosphereError,
+            AtmosphereResources, AtmosphereUniforms, MULTISCATTER_SIZE, SKY_MODE_EQUIRECTANGULAR,
+            SKY_MODE_PROCEDURAL, SKY_VIEW_SIZE, SKY_WORKGROUP_SIZE, SOLAR_EXPOSURE_SCALE,
+            SkyParams, TRANSMITTANCE_SIZE, camera_altitude_km, sun_transmittance,
+        },
+        taa::{
+            ScalarTaaHistory, ScalarTaaHistoryError, ScalarTaaParams, TAA_WORKGROUP_SIZE,
+            camera_jumped,
+        },
+    },
+    pipeline_cache::PipelineCache,
+    pipelines::{
+        self, BRIGHTNESS, CONTACT_SHADOWS, DEPTH, DEPTH_NORMALS, DISPLAY, DrawPipelines, HIZ,
+        Layouts, Pipelines, SCENE_COLOR, SHADOW_MASK,
+    },
+    resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
+    scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
+    settings::{Environment, RENDER_SIDE, RenderSettings, RenderSize, ViewMode},
+    shader::{ShaderError, Sources},
+    timing::FrameQueries,
 };
 
-pub fn required_features() -> wgpu::Features {
-    wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::INDIRECT_FIRST_INSTANCE | wgpu::Features::TIMESTAMP_QUERY
+const VRAM_INTERVAL: Duration = Duration::from_millis(500);
+const FALLBACK_CLEAR: wgpu::Color = wgpu::Color { r: 0.012, g: 0.013, b: 0.016, a: 1.0 };
+const FULLSCREEN_VERTICES: u32 = 3;
+const VIEWER_LOOP: &str = "ViewerLoop";
+const SHADOW_MAP_NAME: &str = "cached shadow map";
+const SUN_DIR_CHANGE_EPSILON_SQ: f32 = 1e-8;
+const DEPTH_NORMALS_CLEAR: wgpu::Color = wgpu::Color { r: 0.5, g: 0.5, b: 0.5, a: 0.0 };
+const SUN_SHADOW_DYNAMIC_MARKERS: [GpuMarker; CACHED_CASCADE_START] = [
+    profiler::marker!("SunShadowCascade0", shadows_and_depth),
+    profiler::marker!("SunShadowCascade1", shadows_and_depth),
+];
+const SUN_SHADOW_STATIC_MARKERS: [GpuMarker; CACHED_CASCADE_COUNT] = [
+    profiler::marker!("SunShadowCascade2Static", shadows_and_depth),
+    profiler::marker!("SunShadowCascade3Static", shadows_and_depth),
+];
+const SUN_SHADOW_OVERLAY_MARKERS: [GpuMarker; CACHED_CASCADE_COUNT] = [
+    profiler::marker!("SunShadowCascade2Dynamic", shadows_and_depth),
+    profiler::marker!("SunShadowCascade3Dynamic", shadows_and_depth),
+];
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct FrameUniforms {
+    view_projection: [[f32; 4]; 4],
+    camera_position: [f32; 3],
+    exposure: f32,
+    to_light: [f32; 3],
+    debug_view: u32,
+    light: [f32; 3],
+    tone_mapper: u32,
 }
 
-pub fn required_limits() -> wgpu::Limits {
-    wgpu::Limits::default()
+#[derive(Debug, Error)]
+enum ShadowMapError {
+    #[error(transparent)]
+    Memory(#[from] MemoryError),
+    #[error("creating {SHADOW_MAP_NAME} failed: {0}")]
+    Create(String),
 }
 
-#[derive(Debug)]
-pub enum Error {
-    Poll(PollError),
-    UnsupportedColorFormat,
-    UnsupportedSurfaceSize,
-    Gpu(wgpu::Error),
-    DeviceLost,
+#[derive(Debug, Error)]
+enum DrawError {
+    #[error(transparent)]
+    Shaders(#[from] ShaderError),
+    #[error("the frame's render graph is invalid: {0}")]
+    Graph(#[from] GraphError),
+    #[error(transparent)]
+    Targets(#[from] PoolError),
+    #[error(transparent)]
+    TaaHistory(#[from] ScalarTaaHistoryError),
+    #[error(transparent)]
+    ShadowMap(#[from] ShadowMapError),
+    #[error(transparent)]
+    Atmosphere(#[from] AtmosphereError),
+    #[error(transparent)]
+    Ibl(#[from] IblError),
+    #[error(transparent)]
+    Gtao(#[from] GtaoError),
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Poll(error) => write!(f, "Could not poll the scene GPU: {error}"),
-            Self::UnsupportedColorFormat => f.write_str("The GPU has no supported sRGB surface format."),
-            Self::UnsupportedSurfaceSize => f.write_str("The scene window exceeds the GPU's supported surface size."),
-            Self::Gpu(error) => write!(f, "GPU operation failed: {error}"),
-            Self::DeviceLost => f.write_str("The scene GPU device is unavailable."),
+struct ShadowMapTargets {
+    active: wgpu::Texture,
+    array_view: wgpu::TextureView,
+    active_layers: [wgpu::TextureView; SHADOW_CASCADES],
+    static_cache: wgpu::Texture,
+    static_layers: [wgpu::TextureView; CACHED_CASCADE_COUNT],
+    reservation: Reservation,
+}
+
+#[derive(Default)]
+struct CachedShadowMap {
+    targets: Option<ShadowMapTargets>,
+}
+
+impl CachedShadowMap {
+    fn ensure(&mut self, gpu: &Gpu, memory: &mut GpuMemory) -> Result<bool, ShadowMapError> {
+        if self.targets.is_some() {
+            return Ok(false);
         }
+        let texel =
+            u64::from(DEPTH.block_copy_size(Some(wgpu::TextureAspect::DepthOnly)).unwrap_or(4));
+        let layer_bytes = u64::from(SHADOW_RESOLUTION) * u64::from(SHADOW_RESOLUTION) * texel;
+        let total_bytes = layer_bytes * (SHADOW_CASCADES + CACHED_CASCADE_COUNT) as u64;
+        let reservation =
+            memory.reserve(SHADOW_MAP_NAME, MemoryCategory::RenderTargets, total_bytes)?;
+        let scope = ErrorScope::push(&gpu.device);
+        let active = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sun shadow active"),
+            size: wgpu::Extent3d {
+                width: SHADOW_RESOLUTION,
+                height: SHADOW_RESOLUTION,
+                depth_or_array_layers: SHADOW_CASCADES as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let static_cache = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sun shadow static cache"),
+            size: wgpu::Extent3d {
+                width: SHADOW_RESOLUTION,
+                height: SHADOW_RESOLUTION,
+                depth_or_array_layers: CACHED_CASCADE_COUNT as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let array_view = active.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("sun shadow active array"),
+            format: Some(DEPTH),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            base_array_layer: 0,
+            array_layer_count: Some(SHADOW_CASCADES as u32),
+            ..wgpu::TextureViewDescriptor::default()
+        });
+        let layer_view = |texture: &wgpu::Texture, layer: u32, label| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some(label),
+                format: Some(DEPTH),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_mip_level: 0,
+                mip_level_count: Some(1),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                ..wgpu::TextureViewDescriptor::default()
+            })
+        };
+        let active_layers: [wgpu::TextureView; SHADOW_CASCADES] =
+            array::from_fn(|layer| layer_view(&active, layer as u32, "sun shadow active layer"));
+        let static_layers: [wgpu::TextureView; CACHED_CASCADE_COUNT] = array::from_fn(|layer| {
+            layer_view(&static_cache, layer as u32, "sun shadow static layer")
+        });
+        if let Some(error) = scope.pop() {
+            memory.release_unused(reservation);
+            return Err(ShadowMapError::Create(error.to_string()));
+        }
+        self.targets = Some(ShadowMapTargets {
+            active,
+            array_view,
+            active_layers,
+            static_cache,
+            static_layers,
+            reservation,
+        });
+        Ok(true)
+    }
+
+    fn release(&mut self, memory: &mut GpuMemory, after: GpuSerial) {
+        if let Some(old) = self.targets.take() {
+            memory.release_after(old.reservation, after);
+        }
+    }
+
+    fn targets(&self) -> Option<&ShadowMapTargets> {
+        self.targets.as_ref()
     }
 }
 
-impl error::Error for Error {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
-        match self {
-            Self::Poll(error) => Some(error),
-            Self::Gpu(error) => Some(error),
-            Self::UnsupportedColorFormat | Self::UnsupportedSurfaceSize | Self::DeviceLost => None,
-        }
-    }
+struct ShadowRecordContext<'a> {
+    scene: Option<&'a GpuScene>,
+    pipelines: &'a Pipelines,
+    cascade_groups: &'a [wgpu::BindGroup; SHADOW_CASCADES],
+    targets: &'a ShadowMapTargets,
+    frame: &'a ShadowFrame,
+    multi_draw_count: bool,
 }
 
-pub struct Renderer {
-    device: Arc<Device>,
-    queue: Arc<Queue>,
-    unorm_format: TextureFormat,
-    srgb_format: TextureFormat,
-    size: [u32; 2],
-    info: AdapterInfo,
-    output_texture: Option<Arc<Texture>>,
-    output_view: Option<TextureView>,
-    geometry: GeometryRenderer,
-    gpu_timings: Option<GpuTimings>,
-    postprocess: PostProcess,
-    last_frame: Instant,
+struct ShadowDepthTarget<'a> {
+    marker: GpuMarker,
+    view: &'a wgpu::TextureView,
+    load: wgpu::LoadOp<f32>,
+    cascade: usize,
+}
+
+pub(crate) struct DrawTarget<'t> {
+    pub(crate) texture: &'t wgpu::Texture,
+    pub(crate) camera: &'t Camera,
+    pub(crate) settings: &'t RenderSettings,
+    pub(crate) environment: &'t Environment,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GraphKey {
+    render_size: SurfaceSize,
+    window_size: SurfaceSize,
+    window_format: wgpu::TextureFormat,
+    view_mode: ViewMode,
+    wireframe: bool,
+    shadows_enabled: bool,
+    contact_shadows_enabled: bool,
+    gtao_enabled: bool,
+}
+
+struct ShadowMaskBindings<'a> {
+    frame_uniforms: &'a wgpu::Buffer,
+    shadow_uniforms: &'a wgpu::Buffer,
+    mask_uniforms: &'a wgpu::Buffer,
+    shadow_sampler: &'a wgpu::Sampler,
+    depth: &'a PooledView,
+    depth_normals: &'a PooledView,
+    shadow_array: &'a wgpu::TextureView,
+    contact_id: Option<PooledTextureId>,
+    contact_view: &'a wgpu::TextureView,
+    raw_shadow: &'a PooledView,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ShadowMaskGroupKey {
+    depth: PooledTextureId,
+    depth_normals: PooledTextureId,
+    contact: Option<PooledTextureId>,
+    raw_shadow: PooledTextureId,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ShadowGroupKey {
+    shadow_mask: Option<usize>,
+    contact: Option<PooledTextureId>,
+    gtao: Option<usize>,
+}
+
+struct ShadowGroupBindings<'a> {
+    shadow_uniforms: &'a wgpu::Buffer,
+    shadow_mask_key: Option<usize>,
+    shadow_mask_view: &'a wgpu::TextureView,
+    contact_id: Option<PooledTextureId>,
+    contact_view: &'a wgpu::TextureView,
+    ibl: IblOpaqueBindings<'a>,
+    aerial_view: &'a wgpu::TextureView,
+    atmosphere_uniforms: &'a wgpu::Buffer,
+    gtao_key: Option<usize>,
+    gtao_view: &'a wgpu::TextureView,
+}
+
+#[derive(Clone, Copy)]
+struct VramSample {
+    read_at: Instant,
+    os: Option<OsBudget>,
+    allocated: Option<Allocated>,
+}
+
+pub(crate) struct Renderer {
+    layouts: Layouts,
+    pipeline_cache: Option<PipelineCache>,
+    pipelines: Result<Pipelines, ShaderError>,
+    uniforms: wgpu::Buffer,
+    frame_group: wgpu::BindGroup,
+    shadow_uniforms: wgpu::Buffer,
+    contact_shadow_uniforms: wgpu::Buffer,
+    contact_shadow_uniform_stride: u32,
+    shadow_mask_uniforms: wgpu::Buffer,
+    shadow_taa_uniforms: wgpu::Buffer,
+    shadow_cascade_uniforms: [wgpu::Buffer; SHADOW_CASCADES],
+    shadow_cascade_groups: [wgpu::BindGroup; SHADOW_CASCADES],
+    atmosphere_uniforms: wgpu::Buffer,
+    atmosphere: AtmosphereResources,
+    ibl: SkyIblResources,
+    gtao_uniforms: wgpu::Buffer,
+    gtao_taa_uniforms: wgpu::Buffer,
+    gtao: GtaoResources,
+    shadow_sampler: wgpu::Sampler,
+    sampler: wgpu::Sampler,
+    texture_defaults: TextureDefaults,
+    pool: TexturePool,
+    tone_map_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    copy_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    hiz_builds: HashMap<(PooledTextureId, PooledTextureId), HiZBuild>,
+    hiz_read_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    gtao_prefilter_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    gtao_main_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    gtao_taa_groups: HashMap<(PooledTextureId, usize), wgpu::BindGroup>,
+    contact_shadow_build_groups: HashMap<(PooledTextureId, PooledTextureId), wgpu::BindGroup>,
+    shadow_mask_groups: HashMap<ShadowMaskGroupKey, wgpu::BindGroup>,
+    shadow_taa_groups: HashMap<(PooledTextureId, PooledTextureId, usize), wgpu::BindGroup>,
+    shadow_groups: HashMap<ShadowGroupKey, wgpu::BindGroup>,
+    cached_shadow_map: CachedShadowMap,
+    shadow_cache: ShadowCache,
+    shadow_taa_history: ScalarTaaHistory,
+    gtao_taa_history: ScalarTaaHistory,
+    shadow_frame_index: u32,
+    gtao_frame_index: u32,
+    prev_view_projection: Option<Mat4>,
+    prev_camera: Option<Camera>,
+    prev_sun_dir: Option<Vec3>,
+    prev_shadows_active: bool,
+    prev_contact_active: bool,
+    prev_gtao_active: bool,
+    memory: GpuMemory,
+    submissions: Submissions,
+    scene: Option<GpuScene>,
+    vram: Option<VramSample>,
+    graph_cache: Option<(GraphKey, Arc<GraphSnapshot>)>,
+    capture: CaptureSlot,
+    draw_error: Option<String>,
+    shader_error: Option<String>,
+    #[cfg(debug_assertions)]
+    working_sources: Option<Sources>,
+    #[cfg(debug_assertions)]
+    reloader: Reloader,
+    #[cfg(debug_assertions)]
+    shader_reload_paused: bool,
 }
 
 impl Renderer {
-    pub fn new(
-        device: Arc<Device>,
-        queue: Arc<Queue>,
-        info: AdapterInfo,
-        format: TextureFormat,
-        width: u32,
-        height: u32,
-        limits: Limits,
-        workers: WorkerBudget,
-    ) -> Result<Self, Error> {
-        let srgb_format = format.add_srgb_suffix();
-        if !srgb_format.is_srgb() {
-            return Err(Error::UnsupportedColorFormat);
-        }
-        let unorm_format = format.remove_srgb_suffix();
-        let timestamp_queries = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-        tracing::info!(
-            format = ?unorm_format,
-            srgb_format = ?srgb_format,
-            timestamp_queries,
-            "scene renderer configured"
-        );
-        let geometry = GeometryRenderer::new_with_workers(&device, &queue, TextureFormat::Rgba16Float, limits, workers);
-        let gpu_timings = if timestamp_queries { GpuTimings::new(&device, queue.get_timestamp_period()) } else { None };
-        let postprocess = PostProcess::new(&device, &queue, srgb_format);
-        let mut renderer = Self {
-            device,
-            queue,
-            unorm_format,
-            srgb_format,
-            size: [0, 0],
-            info,
-            output_texture: None,
-            output_view: None,
-            geometry,
-            gpu_timings,
-            postprocess,
-            last_frame: Instant::now(),
+    pub(crate) fn new(
+        gpu: &Gpu,
+        pipeline_cache_dir: Option<&Path>,
+        #[cfg(debug_assertions)] last_working: Option<Sources>,
+        #[cfg(debug_assertions)] wake: WakeMain,
+    ) -> Self {
+        let layouts = Layouts::new(&gpu.device);
+        let wireframe = gpu.capabilities.wireframe;
+        let pipeline_cache = pipeline_cache_dir.and_then(|dir| PipelineCache::open(gpu, dir));
+        #[cfg(debug_assertions)]
+        let sources = match last_working {
+            Some(sources) => Ok(sources),
+            None => Sources::load(),
         };
-        renderer.resize(width, height);
-        Ok(renderer)
-    }
-
-    pub fn retire(self) -> Retirement {
-        let device = Arc::clone(&self.device);
-        drop(self);
-        Retirement { device }
-    }
-
-    pub fn poll(&mut self) -> Result<Progress, Error> {
-        self.geometry.release_textures();
-        let status = self.device.poll(PollType::Poll).map_err(Error::Poll)?;
-        if let Some(gpu_timings) = &mut self.gpu_timings {
-            gpu_timings.poll();
-        }
-        let now = Instant::now();
-        let redraw_at = self.geometry.redraw_deadline().filter(|deadline| *deadline > now);
-        Ok(Progress {
-            redraw: self.geometry.needs_frame(now) || self.postprocess.needs_frame(),
-            pending: !status.is_queue_empty(),
-            redraw_at,
-        })
-    }
-
-    pub fn adapter_info(&self) -> &AdapterInfo {
-        &self.info
-    }
-
-    pub fn output_texture(&self) -> Option<(Arc<Texture>, [u32; 2])> {
-        self.output_texture.as_ref().map(|texture| (Arc::clone(texture), self.size))
-    }
-
-    pub fn stats(&self) -> Stats {
-        self.geometry.stats
-    }
-
-    pub fn gpu_timings(&self) -> Option<(f64, f64)> {
-        self.gpu_timings.as_ref()?.latest()
-    }
-
-    pub fn gpu_timing_supported(&self) -> bool {
-        self.gpu_timings.is_some()
-    }
-
-    pub fn pick(&self, camera: Camera, ray: DVec3) -> Result<Option<DVec3>, PickError> {
-        self.geometry.pick(camera, ray)
-    }
-
-    pub fn pick_detailed(&self, camera: Camera, ray: DVec3) -> Result<Option<PickDetail>, PickError> {
-        self.geometry.pick_detailed(camera, ray)
-    }
-
-    pub fn explain_object(&self, view: &SceneView, entity: Entity) -> ObjectExplanation {
-        self.geometry.explain_object(view, entity)
-    }
-
-    pub fn begin_capture_rgba(&self) -> Option<CaptureReadback> {
-        let texture = self.output_texture.as_ref()?;
-        let [width, height] = self.size;
-        if width == 0 || height == 0 {
-            return None;
-        }
-        let unpadded = width.checked_mul(4)?;
-        let align = COPY_BYTES_PER_ROW_ALIGNMENT;
-        let bytes_per_row = unpadded.checked_add(align - 1)? / align * align;
-        let buffer_size = u64::from(bytes_per_row).checked_mul(u64::from(height))?;
-        let buffer = self.device.create_buffer(&BufferDescriptor {
-            label: Some("Scene capture readback"),
-            size: buffer_size,
-            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        #[cfg(not(debug_assertions))]
+        let sources = Sources::load();
+        let pipelines = sources.as_ref().map_err(Clone::clone).and_then(|sources| {
+            pipelines::build(
+                &gpu.device,
+                &layouts,
+                wireframe,
+                sources,
+                pipeline_cache.as_ref().map(PipelineCache::wgpu),
+            )
+        });
+        #[cfg(debug_assertions)]
+        let working_sources = if pipelines.is_ok() { sources.as_ref().ok().cloned() } else { None };
+        #[cfg(debug_assertions)]
+        let reloader = Reloader::spawn(
+            gpu.device.clone(),
+            layouts.clone(),
+            wireframe,
+            pipeline_cache.as_ref().map(|cache| cache.wgpu().clone()),
+            sources.ok().map(|sources| (sources, pipelines.as_ref().err().cloned())),
+            wake,
+        );
+        let uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame uniforms"),
+            size: size_of::<FrameUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor { label: Some("Scene capture") });
-        encoder.copy_texture_to_buffer(
-            TexelCopyTextureInfo { texture, mip_level: 0, origin: Origin3d::ZERO, aspect: TextureAspect::All },
-            TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes_per_row), rows_per_image: Some(height) },
-            },
-            Extent3d { width, height, depth_or_array_layers: 1 },
-        );
-        self.queue.submit([encoder.finish()]);
-        Some(CaptureReadback { device: Arc::clone(&self.device), buffer, width, height, bytes_per_row, format: self.unorm_format })
-    }
-
-    pub fn next_texture_job(&mut self) -> Option<TextureJob> {
-        self.geometry.next_texture_job()
-    }
-
-    pub fn complete_texture(&mut self, completion: TextureCompletion) {
-        self.geometry.complete_texture(completion);
-    }
-
-    pub fn texture_soft_cap_mib(&self) -> u32 {
-        self.geometry.texture_soft_cap_mib()
-    }
-
-    pub fn vram_budget_bytes(&self) -> usize {
-        self.geometry.vram_budget_bytes()
-    }
-
-    pub fn set_texture_soft_cap(&mut self, mib: u32) {
-        self.geometry.set_texture_soft_cap(mib);
-    }
-
-    pub fn set_pressure(&mut self, level: Pressure) {
-        self.geometry.set_pressure(level);
-    }
-
-    pub fn resize(&mut self, width: u32, height: u32) {
-        if self.size == [width, height] && (width == 0 || height == 0 || self.output_texture.is_some()) {
-            return;
+        let frame_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("frame"),
+            layout: &layouts.frame,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }],
+        });
+        let shadow_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow uniforms"),
+            size: size_of::<ShadowUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let uniform_align = gpu.device.limits().min_uniform_buffer_offset_alignment.max(1);
+        let contact_shadow_uniform_stride =
+            (size_of::<ContactShadowParams>() as u32).div_ceil(uniform_align) * uniform_align;
+        let contact_shadow_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("contact shadow uniforms"),
+            size: u64::from(contact_shadow_uniform_stride) * MAX_BEND_DISPATCHES as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_mask_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow mask uniforms"),
+            size: size_of::<ShadowMaskParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_taa_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow taa uniforms"),
+            size: size_of::<ScalarTaaParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_cascade_uniforms: [wgpu::Buffer; SHADOW_CASCADES] = array::from_fn(|_| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shadow cascade uniforms"),
+                size: size_of::<ShadowCascadeUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let shadow_cascade_groups: [wgpu::BindGroup; SHADOW_CASCADES] = array::from_fn(|index| {
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadow cascade"),
+                layout: &layouts.shadow_cascade,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: shadow_cascade_uniforms[index].as_entire_binding(),
+                }],
+            })
+        });
+        let atmosphere_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("atmosphere uniforms"),
+            size: size_of::<AtmosphereUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let gtao_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gtao uniforms"),
+            size: size_of::<GtaoUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let gtao_taa_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gtao taa uniforms"),
+            size: size_of::<ScalarTaaParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow comparison"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..wgpu::SamplerDescriptor::default()
+        });
+        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("copy"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..wgpu::SamplerDescriptor::default()
+        });
+        let mut memory = GpuMemory::default();
+        let texture_defaults = TextureDefaults::new(gpu, &mut memory);
+        let gtao = GtaoResources::new(gpu, &mut memory);
+        let mut renderer = Self {
+            layouts,
+            pipeline_cache,
+            pipelines,
+            uniforms,
+            frame_group,
+            shadow_uniforms,
+            contact_shadow_uniforms,
+            contact_shadow_uniform_stride,
+            shadow_mask_uniforms,
+            shadow_taa_uniforms,
+            shadow_cascade_uniforms,
+            shadow_cascade_groups,
+            atmosphere_uniforms,
+            atmosphere: AtmosphereResources::default(),
+            ibl: SkyIblResources::default(),
+            gtao_uniforms,
+            gtao_taa_uniforms,
+            gtao,
+            shadow_sampler,
+            sampler,
+            texture_defaults,
+            pool: TexturePool::default(),
+            tone_map_groups: HashMap::new(),
+            copy_groups: HashMap::new(),
+            hiz_builds: HashMap::new(),
+            hiz_read_groups: HashMap::new(),
+            gtao_prefilter_groups: HashMap::new(),
+            gtao_main_groups: HashMap::new(),
+            gtao_taa_groups: HashMap::new(),
+            contact_shadow_build_groups: HashMap::new(),
+            shadow_mask_groups: HashMap::new(),
+            shadow_taa_groups: HashMap::new(),
+            shadow_groups: HashMap::new(),
+            cached_shadow_map: CachedShadowMap::default(),
+            shadow_cache: ShadowCache::default(),
+            shadow_taa_history: ScalarTaaHistory::new("shadow taa history"),
+            gtao_taa_history: ScalarTaaHistory::new("gtao taa history"),
+            shadow_frame_index: 0,
+            gtao_frame_index: 0,
+            prev_view_projection: None,
+            prev_camera: None,
+            prev_sun_dir: None,
+            prev_shadows_active: false,
+            prev_contact_active: false,
+            prev_gtao_active: false,
+            memory,
+            submissions: Submissions::default(),
+            scene: None,
+            vram: None,
+            graph_cache: None,
+            capture: CaptureSlot::default(),
+            draw_error: None,
+            shader_error: None,
+            #[cfg(debug_assertions)]
+            working_sources,
+            #[cfg(debug_assertions)]
+            reloader,
+            #[cfg(debug_assertions)]
+            shader_reload_paused: false,
+        };
+        if let Err(error) = &renderer.pipelines {
+            report(&mut renderer.shader_error, error.to_string());
         }
-        self.size = [width, height];
-        if width == 0 || height == 0 {
-            self.output_texture = None;
-            self.output_view = None;
-            return;
-        }
-        let max_dim = self.device.limits().max_texture_dimension_2d;
-        if width > max_dim || height > max_dim {
-            self.output_texture = None;
-            self.output_view = None;
-            return;
-        }
-        let view_formats = [self.srgb_format];
-        let texture = Arc::new(self.device.create_texture(&TextureDescriptor {
-            label: Some("Scene output"),
-            size: Extent3d { width, height, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: self.unorm_format,
-            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC,
-            view_formats: &view_formats,
-        }));
-        let view = texture.create_view(&TextureViewDescriptor { format: Some(self.srgb_format), ..Default::default() });
-        self.output_texture = Some(texture);
-        self.output_view = Some(view);
-        self.postprocess.resize(&self.device, self.size);
-        let depth = self.geometry.depth(&self.device, self.size);
-        self.postprocess.set_depth_view(&self.device, depth.as_ref());
+        renderer
     }
 
-    pub fn draw(
+    #[cfg(debug_assertions)]
+    pub(crate) fn working_sources(&self) -> Option<Sources> {
+        self.working_sources.clone()
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn set_shader_reload_paused(&mut self, paused: bool) {
+        self.shader_reload_paused = paused;
+        self.reloader.set_paused(paused);
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn start_shader_check(&mut self) -> Option<Result<(), ShaderCheckError>> {
+        self.reloader.start_check()
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn has_pending_shader_check(&self) -> bool {
+        self.reloader.has_pending_check()
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn poll_shader_check(&mut self) -> Option<Result<(), ShaderCheckError>> {
+        let result = self.reloader.poll_check()?;
+        self.take_reloads();
+        Some(result)
+    }
+
+    pub(crate) fn set_environment(&mut self, environment: Option<Arc<EnvironmentMap>>) {
+        self.ibl.set_environment(environment);
+    }
+
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.draw_error.as_deref().or(self.shader_error.as_deref())
+    }
+
+    pub(crate) fn memory_mut(&mut self) -> (&mut GpuMemory, GpuSerial) {
+        (&mut self.memory, self.submissions.last_submitted())
+    }
+
+    pub(crate) fn update_scene(
         &mut self,
-        scene: Option<(&SceneView, Camera)>,
-        agent_pose: Option<AgentPose>,
-        frame_input: FrameInput<'_>,
-    ) -> Result<bool, Error> {
-        if self.size.contains(&0) {
-            return Ok(false);
+        gpu: &Gpu,
+        frame: FrameId,
+        update: Option<SceneUpdate>,
+    ) -> (Option<Result<(), SceneError>>, UploadProgress) {
+        profiler::scope!("Renderer.UpdateScene");
+        self.memory.completed(self.submissions.completed());
+        let result = update.map(|update| {
+            let changes = match update {
+                SceneUpdate::Replace(changes) => {
+                    if let Some(old) = self.scene.take() {
+                        old.release(&mut self.memory, self.submissions.last_submitted());
+                    }
+                    self.shadow_taa_history.invalidate();
+                    self.gtao_taa_history.invalidate();
+                    self.shadow_cache.invalidate();
+                    changes
+                }
+                SceneUpdate::Add(changes) => changes,
+            };
+            let scene = match &mut self.scene {
+                Some(scene) => scene,
+                None => {
+                    let created = GpuScene::new(
+                        gpu,
+                        &mut self.memory,
+                        &self.layouts,
+                        &self.texture_defaults,
+                    )?;
+                    self.scene.insert(created)
+                }
+            };
+            scene.apply(
+                gpu,
+                &mut self.memory,
+                &mut self.submissions,
+                &self.layouts,
+                &self.texture_defaults,
+                frame,
+                changes,
+            )
+        });
+        let progress = self.scene.as_mut().map_or_else(UploadProgress::default, |scene| {
+            scene.upload(gpu, &mut self.memory, &mut self.submissions)
+        });
+        (result, progress)
+    }
+
+    pub(crate) fn prepare(&mut self, gpu: &Gpu) {
+        self.memory.completed(self.submissions.completed());
+        self.read_vram(gpu);
+        #[cfg(debug_assertions)]
+        if !self.shader_reload_paused {
+            self.take_reloads();
         }
-        if self.size.into_iter().any(|n| n > self.device.limits().max_texture_dimension_2d) {
-            return Err(Error::UnsupportedSurfaceSize);
-        }
-        let Some(view) = self.output_view.as_ref() else {
-            return Ok(false);
+    }
+
+    pub(crate) fn vram(&self) -> Vram {
+        let (allocator, os) =
+            self.vram.map_or((None, None), |sample| (sample.allocated, sample.os));
+        Vram { estimated: self.memory.total(), allocator, os }
+    }
+
+    pub(crate) fn resources(&self) -> ResourcesSnapshot {
+        let graph = self
+            .graph_cache
+            .as_ref()
+            .filter(|_| self.pipelines.is_ok())
+            .map(|(_, snapshot)| Arc::clone(snapshot))
+            .unwrap_or_default();
+        let categories = MemoryCategory::ALL.map(|category| CategoryUsage {
+            category,
+            used_bytes: self.memory.used(category),
+            limit_bytes: category.limit(),
+        });
+        let memory = MemorySnapshot {
+            total_bytes: self.memory.total(),
+            limit_bytes: self.memory.limit(),
+            categories,
+            pooled_textures: self.pool.count(),
+            vram: self.vram(),
         };
-        let Some(admission) = self.geometry.admit() else {
-            return Ok(false);
-        };
-        let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor { label: Some("Scene frame") });
-        let timestamp_queries = self.gpu_timings.as_ref().filter(|timings| timings.recording()).map(GpuTimings::query_set);
-        let now = Instant::now();
-        let delta_seconds = now.duration_since(self.last_frame).as_secs_f32();
-        self.last_frame = now;
-        let depth = if let Some((scene, camera)) = scene {
-            let depth = self.geometry.depth(&self.device, self.size);
-            if depth.is_some() {
-                self.geometry.prepare_with_environment(&self.device, &mut encoder, scene, agent_pose, camera, self.size, frame_input);
+        ResourcesSnapshot { graph, memory }
+    }
+
+    pub(crate) fn has_pending_capture(&self) -> bool {
+        self.capture.is_busy()
+    }
+
+    pub(crate) fn poll_capture(&mut self) -> Option<CaptureResult> {
+        self.capture.poll(&mut self.memory, self.submissions.last_submitted())
+    }
+
+    pub(crate) fn cancel_capture_on_loss(&mut self) -> Option<CaptureResult> {
+        let last_submitted = self.submissions.last_submitted();
+        self.cached_shadow_map.release(&mut self.memory, last_submitted);
+        self.shadow_taa_history.release(&mut self.memory, last_submitted);
+        self.gtao_taa_history.release(&mut self.memory, last_submitted);
+        self.atmosphere.release(&mut self.memory, last_submitted);
+        self.ibl.release(&mut self.memory, last_submitted);
+        self.gtao.release(&mut self.memory, last_submitted);
+        self.shadow_cache.invalidate();
+        self.gtao_prefilter_groups.clear();
+        self.gtao_main_groups.clear();
+        self.gtao_taa_groups.clear();
+        self.shadow_mask_groups.clear();
+        self.shadow_taa_groups.clear();
+        self.shadow_groups.clear();
+        self.prev_view_projection = None;
+        self.prev_camera = None;
+        self.prev_sun_dir = None;
+        self.prev_shadows_active = false;
+        self.prev_gtao_active = false;
+        self.capture.cancel_on_loss(&mut self.memory)
+    }
+
+    pub(crate) fn discard_prepared_capture(&mut self) -> bool {
+        self.capture.discard_prepared(&mut self.memory)
+    }
+
+    pub(crate) fn record(
+        &mut self,
+        gpu: &Gpu,
+        target: &DrawTarget<'_>,
+        frame: FrameId,
+        queries: Option<&mut FrameQueries>,
+        capture: Option<&CaptureRequest>,
+    ) -> (wgpu::CommandEncoder, Option<CaptureResult>) {
+        profiler::scope!("Renderer.Record");
+        let view = target.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        let (encode_capture, mut immediate_capture) = match capture {
+            Some(request) if self.capture.is_busy() => {
+                (None, Some(CaptureResult { id: request.id, result: Err(CaptureError::Busy) }))
             }
-            depth
+            Some(request) if cfg!(debug_assertions) && self.pipelines.is_err() => {
+                let error = if request.allow_stale_shaders {
+                    CaptureError::NoWorkingShaders
+                } else if let Some(message) = &self.shader_error {
+                    CaptureError::ShaderError(message.clone())
+                } else {
+                    CaptureError::NoWorkingShaders
+                };
+                (None, Some(CaptureResult { id: request.id, result: Err(error) }))
+            }
+            Some(request)
+                if cfg!(debug_assertions)
+                    && !request.allow_stale_shaders
+                    && self.shader_error.is_some() =>
+            {
+                let message = self.shader_error.clone().unwrap_or_default();
+                (
+                    None,
+                    Some(CaptureResult {
+                        id: request.id,
+                        result: Err(CaptureError::ShaderError(message)),
+                    }),
+                )
+            }
+            other => (other, None),
+        };
+        match self.encode(gpu, &mut encoder, &view, target, frame, queries, encode_capture) {
+            Ok(capture_result) => {
+                self.draw_error = None;
+                if capture_result.is_some() {
+                    immediate_capture = capture_result;
+                }
+            }
+            Err(DrawError::Shaders(error)) => {
+                self.draw_error = None;
+                report(&mut self.shader_error, error.to_string());
+                clear(&mut encoder, &view);
+                if let Some(request) = encode_capture {
+                    immediate_capture = Some(CaptureResult {
+                        id: request.id,
+                        result: Err(CaptureError::NoWorkingShaders),
+                    });
+                }
+            }
+            Err(error) => {
+                report(&mut self.draw_error, error.to_string());
+                clear(&mut encoder, &view);
+                if let Some(request) = encode_capture {
+                    let capture_error = match error {
+                        DrawError::Targets(PoolError::Memory(memory))
+                        | DrawError::TaaHistory(ScalarTaaHistoryError::Memory(memory))
+                        | DrawError::ShadowMap(ShadowMapError::Memory(memory))
+                        | DrawError::Atmosphere(AtmosphereError::Memory(memory))
+                        | DrawError::Ibl(IblError::Memory(memory))
+                        | DrawError::Gtao(GtaoError::Memory(memory)) => {
+                            CaptureError::Memory(memory)
+                        }
+                        other => CaptureError::BufferCreate(other.to_string()),
+                    };
+                    immediate_capture =
+                        Some(CaptureResult { id: request.id, result: Err(capture_error) });
+                }
+            }
+        }
+        (encoder, immediate_capture)
+    }
+
+    pub(crate) fn submit(
+        &mut self,
+        gpu: &Gpu,
+        encoders: impl IntoIterator<Item = wgpu::CommandEncoder>,
+    ) -> wgpu::SubmissionIndex {
+        let commands = encoders.into_iter().map(wgpu::CommandEncoder::finish);
+        let (_, index) = self.submissions.submit(&gpu.queue, commands);
+        self.capture.begin_map();
+        index
+    }
+
+    pub(crate) fn save_pipeline_cache_after_frame(&mut self) {
+        if self.pipelines.is_ok()
+            && let Some(cache) = &mut self.pipeline_cache
+        {
+            cache.save_after_first_frame();
+        }
+    }
+
+    pub(crate) fn save_pipeline_cache_on_exit(&mut self) {
+        if let Some(cache) = &mut self.pipeline_cache {
+            cache.save_if_changed();
+        }
+    }
+
+    fn encode(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        output_view: &wgpu::TextureView,
+        target: &DrawTarget<'_>,
+        frame: FrameId,
+        queries: Option<&mut FrameQueries>,
+        capture: Option<&CaptureRequest>,
+    ) -> Result<Option<CaptureResult>, DrawError> {
+        let pipelines = self.pipelines.as_ref().map_err(Clone::clone)?;
+        let settings = target.settings;
+        let environment = target.environment;
+        let window = SurfaceSize::new(target.texture.width(), target.texture.height())
+            .ok_or(GraphError::Unsupported { texture: "window" })?;
+        let size = render_size(settings.render_size, window);
+        let requested_view =
+            capture.and_then(|request| request.view_mode).unwrap_or(settings.view_mode);
+        let view_mode = match (requested_view, &pipelines.wireframe) {
+            (ViewMode::Wireframe, None) => ViewMode::Lit,
+            (view, _) => view,
+        };
+        let aspect = size.width.get() as f32 / size.height.get() as f32;
+        let (width, height) = (size.width.get(), size.height.get());
+        let prepass = view_mode != ViewMode::Wireframe;
+        let shadows_active = prepass && settings.shadows && environment.sun.illuminance > 0.0;
+        let contact_active = shadows_active && settings.contact_shadows;
+        let gtao_active = prepass
+            && settings.ambient_occlusion
+            && matches!(view_mode, ViewMode::Lit | ViewMode::AmbientOcclusion);
+        let view_projection = target.camera.view_projection(aspect);
+        let inv_view_projection = view_projection.inverse();
+        let sun_dir = environment.sun.to_light();
+        let altitude_km = camera_altitude_km(target.camera.position.y);
+        let solar_irradiance =
+            environment.sun.color * environment.sun.illuminance * SOLAR_EXPOSURE_SCALE;
+        let atmosphere_created = self.atmosphere.ensure(
+            gpu,
+            &mut self.memory,
+            &self.layouts,
+            &self.atmosphere_uniforms,
+        )?;
+        let ibl_outcome = if let Some(sky_view) = self.atmosphere.sky_view_view() {
+            self.ibl.ensure(
+                gpu,
+                &mut self.memory,
+                self.submissions.last_submitted(),
+                &self.layouts,
+                &self.atmosphere_uniforms,
+                sky_view,
+                atmosphere_created,
+            )?
         } else {
-            None
+            IblEnsureOutcome { targets_created: false, equirect_changed: false }
         };
-        if depth.is_none() {
-            self.geometry.skip();
-        }
+        if (atmosphere_created || ibl_outcome.targets_created || ibl_outcome.equirect_changed)
+            && let Some((equirect_view, equirect_sampler)) = self.ibl.equirect_binding()
         {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("Scene geometry"),
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: self.postprocess.scene_view(),
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations { load: LoadOp::Clear(SCENE_CLEAR), store: StoreOp::Store },
-                })],
-                depth_stencil_attachment: depth.as_ref().map(|view| RenderPassDepthStencilAttachment {
-                    view,
-                    depth_ops: Some(Operations { load: LoadOp::Clear(0.0), store: StoreOp::Store }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: timestamp_queries.map(|query_set| RenderPassTimestampWrites {
-                    query_set,
-                    beginning_of_pass_write_index: Some(0),
-                    end_of_pass_write_index: Some(1),
-                }),
-                ..Default::default()
-            });
-            if depth.is_some() {
-                self.geometry.draw(&mut pass);
+            self.atmosphere.update_sky_pass(
+                &gpu.device,
+                &self.layouts.sky_pass,
+                &self.atmosphere_uniforms,
+                equirect_view,
+                equirect_sampler,
+            );
+        }
+        if atmosphere_created || ibl_outcome.targets_created {
+            self.shadow_groups.clear();
+        }
+        let equirect = self.ibl.is_equirectangular();
+        let uniforms = frame_uniforms(
+            target.camera,
+            settings,
+            environment,
+            view_mode,
+            view_projection,
+            altitude_km,
+            equirect,
+        );
+        gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        let atmosphere_uniforms = AtmosphereUniforms::new(
+            inv_view_projection,
+            target.camera.position,
+            sun_dir,
+            solar_irradiance,
+            SkyParams {
+                mode: if equirect { SKY_MODE_EQUIRECTANGULAR } else { SKY_MODE_PROCEDURAL },
+                intensity: environment.sky_intensity,
+                rotation_radians: environment.sky_rotation_degrees.to_radians(),
+            },
+        );
+        gpu.queue.write_buffer(
+            &self.atmosphere_uniforms,
+            0,
+            bytemuck::bytes_of(&atmosphere_uniforms),
+        );
+        let atmosphere_dirty = if equirect {
+            AtmosphereDirty { transmittance: false, sky_view: false, aerial: false }
+        } else {
+            self.atmosphere.prepare(sun_dir, solar_irradiance, altitude_km, view_projection)
+        };
+        let ibl_dirty = self.ibl.prepare(
+            atmosphere_dirty.sky_view,
+            environment.sky_intensity,
+            environment.sky_rotation_degrees,
+        );
+        let temporal_frame = self.shadow_frame_index % 64;
+        if shadows_active {
+            if self.cached_shadow_map.ensure(gpu, &mut self.memory)? {
+                self.shadow_mask_groups.clear();
+                self.shadow_cache.invalidate();
+            }
+            let history_recreated = self.shadow_taa_history.ensure(
+                gpu,
+                &mut self.memory,
+                self.submissions.last_submitted(),
+                width,
+                height,
+            )?;
+            if history_recreated {
+                self.shadow_taa_groups.clear();
+                self.shadow_groups.clear();
+            }
+            let sun_changed = self
+                .prev_sun_dir
+                .is_none_or(|prev| (sun_dir - prev).length_squared() > SUN_DIR_CHANGE_EPSILON_SQ);
+            let shadow_taa_reset = history_recreated
+                || self.shadow_taa_history.take_reset()
+                || !self.prev_shadows_active
+                || self.prev_contact_active != contact_active
+                || sun_changed
+                || self.prev_camera.is_none_or(|prev| camera_jumped(&prev, target.camera));
+            let prev_view_projection = if shadow_taa_reset {
+                view_projection
+            } else {
+                self.prev_view_projection.unwrap_or(view_projection)
+            };
+            let mask_params =
+                ShadowMaskParams::new(inv_view_projection, target.camera.position, width, height);
+            let taa_params = ScalarTaaParams::new(
+                inv_view_projection,
+                prev_view_projection,
+                width,
+                height,
+                shadow_taa_reset,
+                SHADOW_TEMPORAL_BLEND,
+            );
+            gpu.queue.write_buffer(&self.shadow_mask_uniforms, 0, bytemuck::bytes_of(&mask_params));
+            gpu.queue.write_buffer(&self.shadow_taa_uniforms, 0, bytemuck::bytes_of(&taa_params));
+        }
+        let (static_revision, has_dynamic) = self.scene.as_ref().map_or((0, false), |scene| {
+            (scene.static_shadow_revision(), scene.has_dynamic_objects())
+        });
+        let shadow_frame = self.shadow_cache.compute(&ShadowFrameInput {
+            camera: target.camera,
+            aspect,
+            to_sun: environment.sun.to_light(),
+            enabled: shadows_active,
+            contact_enabled: contact_active,
+            temporal_frame,
+            static_revision,
+            has_dynamic,
+        });
+        gpu.queue.write_buffer(
+            &self.shadow_uniforms,
+            0,
+            bytemuck::bytes_of(&shadow_frame.uniforms),
+        );
+        if shadows_active {
+            for (buffer, cascade) in self.shadow_cascade_uniforms.iter().zip(&shadow_frame.cascades)
+            {
+                gpu.queue.write_buffer(buffer, 0, bytemuck::bytes_of(cascade));
             }
         }
-        let inverse_view_projection = scene.map_or(math::Mat4::IDENTITY, |(_, camera)| projection(camera, self.size).inverse());
-        let view_matrix = scene.map_or(math::Mat4::IDENTITY, |(_, camera)| camera_view(camera));
-        let camera_position = scene.map(|(_, camera)| camera.position());
-        let scene_version = scene.map_or(0, |(view, _)| view.sequence());
-        self.postprocess.render(
-            &self.queue,
-            &mut encoder,
-            view,
-            frame_input.environment,
-            delta_seconds,
-            camera_position,
-            frame_input.water_height,
-            inverse_view_projection,
-            view_matrix,
-            scene_version,
-            self.geometry.texture_revision(),
+        let bend_dispatches = contact_active.then(|| {
+            build_bend_dispatches(view_projection, environment.sun.to_light(), width, height)
+        });
+        if let Some(list) = &bend_dispatches {
+            for (index, dispatch) in list.as_slice().iter().enumerate() {
+                let contact_params =
+                    ContactShadowParams::for_dispatch(list, dispatch, width, height);
+                let offset = u64::from(self.contact_shadow_uniform_stride) * index as u64;
+                gpu.queue.write_buffer(
+                    &self.contact_shadow_uniforms,
+                    offset,
+                    bytemuck::bytes_of(&contact_params),
+                );
+            }
+        }
+
+        if gtao_active {
+            let gtao_recreated = self.gtao.ensure(
+                gpu,
+                &mut self.memory,
+                self.submissions.last_submitted(),
+                &self.layouts,
+                &self.gtao_uniforms,
+                size,
+            )?;
+            let gtao_history_recreated = self.gtao_taa_history.ensure(
+                gpu,
+                &mut self.memory,
+                self.submissions.last_submitted(),
+                width,
+                height,
+            )?;
+            if gtao_recreated {
+                self.gtao_prefilter_groups.clear();
+                self.gtao_main_groups.clear();
+            }
+            if gtao_recreated || gtao_history_recreated {
+                self.gtao_taa_groups.clear();
+                self.shadow_groups.clear();
+            }
+            let gtao_taa_reset = should_reset_gtao_taa(&GtaoTaaResetState {
+                history_recreated: gtao_history_recreated,
+                history_needs_reset: self.gtao_taa_history.take_reset(),
+                prev_active: self.prev_gtao_active,
+                prev_camera: self.prev_camera.as_ref(),
+                camera: target.camera,
+            });
+            let prev_view_projection = if gtao_taa_reset {
+                view_projection
+            } else {
+                self.prev_view_projection.unwrap_or(view_projection)
+            };
+            let gtao_params =
+                GtaoUniforms::new(target.camera, width, height, self.gtao_frame_index);
+            let gtao_taa_params = ScalarTaaParams::new(
+                inv_view_projection,
+                prev_view_projection,
+                width,
+                height,
+                gtao_taa_reset,
+                GTAO_TEMPORAL_BLEND,
+            );
+            gpu.queue.write_buffer(&self.gtao_uniforms, 0, bytemuck::bytes_of(&gtao_params));
+            gpu.queue.write_buffer(
+                &self.gtao_taa_uniforms,
+                0,
+                bytemuck::bytes_of(&gtao_taa_params),
+            );
+        }
+
+        let tone_map_group = OnceCell::new();
+        let copy_group = OnceCell::new();
+        let hiz_build: OnceCell<HiZBuild> = OnceCell::new();
+        let hiz_read_group = OnceCell::new();
+        let gtao_prefilter_group = OnceCell::new();
+        let gtao_main_group = OnceCell::new();
+        let gtao_taa_group = OnceCell::new();
+        let contact_shadow_build_group = OnceCell::new();
+        let shadow_mask_group = OnceCell::new();
+        let shadow_taa_group = OnceCell::new();
+        let shadow_group = OnceCell::new();
+        let limits = GraphLimits {
+            max_dimension: gpu.device.limits().max_texture_dimension_2d,
+            max_array_layers: gpu.device.limits().max_texture_array_layers,
+        };
+        let mut graph = Graph::new(limits);
+        let desc = |format, width, height| TextureDesc {
+            width,
+            height,
+            format,
+            samples: 1,
+            mips: 1,
+            layers: 1,
+        };
+        let hiz_mips = hiz_mip_count(width, height);
+        let scene_format = if view_mode == ViewMode::Luminance { BRIGHTNESS } else { SCENE_COLOR };
+        let scene_color = graph.texture("scene color", desc(scene_format, width, height));
+        let depth = graph.texture("depth", desc(DEPTH, width, height));
+        let depth_normals =
+            prepass.then(|| graph.texture("depth normals", desc(DEPTH_NORMALS, width, height)));
+        let hiz = prepass.then(|| {
+            graph.texture(
+                "hiz",
+                TextureDesc { width, height, format: HIZ, samples: 1, mips: hiz_mips, layers: 1 },
+            )
+        });
+        let contact_shadows = contact_active
+            .then(|| graph.texture("contact_shadows", desc(CONTACT_SHADOWS, width, height)));
+        let raw_shadow_mask = shadows_active
+            .then(|| graph.texture("raw_shadow_mask", desc(SHADOW_MASK, width, height)));
+        let display = graph.texture("display", desc(DISPLAY, width, height));
+        let output = graph.output(
+            "window",
+            desc(target.texture.format(), window.width.get(), window.height.get()),
         );
-        if timestamp_queries.is_some()
-            && let Some(gpu_timings) = &self.gpu_timings
-        {
-            gpu_timings.resolve(&mut encoder);
+        let copy = pipelines
+            .copy_for(target.texture.format())
+            .ok_or(GraphError::WrongUse { pass: "OutputPass", texture: "window" })?;
+
+        let scene = self.scene.as_ref();
+        let frame_group = &self.frame_group;
+        let sky_pass_group = self.atmosphere.sky_pass_group();
+        let gtao_targets = gtao_active.then(|| self.gtao.targets()).flatten();
+        let scene_pipelines = match (view_mode, &pipelines.wireframe) {
+            (ViewMode::Luminance, _) => pipelines.luminance.as_draw(),
+            (ViewMode::Wireframe, Some(wireframe)) => DrawPipelines::uniform(wireframe),
+            _ => pipelines.lit.as_draw(),
+        };
+        let depth_pipelines = pipelines.depth.as_draw();
+        let multi_draw_count = gpu.capabilities.multi_draw_indirect_count;
+        let opaque_depth_load = if prepass { DepthLoad::Load } else { DepthLoad::Clear(0.0) };
+        let tone_map_cell = &tone_map_group;
+        let copy_cell = &copy_group;
+        let hiz_build_cell = &hiz_build;
+        let hiz_read_cell = &hiz_read_group;
+        let gtao_prefilter_cell = &gtao_prefilter_group;
+        let gtao_main_cell = &gtao_main_group;
+        let gtao_taa_cell = &gtao_taa_group;
+        let contact_shadow_build_cell = &contact_shadow_build_group;
+        let shadow_mask_cell = &shadow_mask_group;
+        let shadow_taa_cell = &shadow_taa_group;
+        let shadow_cell = &shadow_group;
+        let viewport = letterbox(size, window);
+        let opaque_reads: Vec<_> = contact_shadows.into_iter().collect();
+        let depth_normals_reads: Vec<_> = depth_normals.into_iter().collect();
+        let opaque_colors =
+            [ColorTarget { texture: scene_color, load: ColorLoad::Clear(wgpu::Color::BLACK) }];
+        graph.group(VIEWER_LOOP, |graph| {
+            if let Some(hiz) = hiz
+                && let Some(depth_normals) = depth_normals
+            {
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("FrustumCull", shadows_and_depth),
+                        reads: &[],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        if let Some(scene) = scene {
+                            scene.encode_cull_phase1(pass, &pipelines.cull_phase1);
+                        }
+                    },
+                );
+                graph.render(
+                    RenderPassDesc {
+                        marker: profiler::marker!("OccluderDepthPrepass", shadows_and_depth),
+                        color: &[ColorTarget {
+                            texture: depth_normals,
+                            load: ColorLoad::Clear(DEPTH_NORMALS_CLEAR),
+                        }],
+                        depth: Some(DepthTarget {
+                            texture: depth,
+                            load: DepthLoad::Clear(0.0),
+                            layer: 0,
+                        }),
+                        reads: &[],
+                    },
+                    move |pass, _| {
+                        if let Some(scene) = scene {
+                            pass.set_bind_group(0, frame_group);
+                            scene.draw_depth_indirect(
+                                pass,
+                                depth_pipelines,
+                                IndirectList::P1Normal,
+                                IndirectList::P1Mirrored,
+                                multi_draw_count,
+                            );
+                        }
+                    },
+                );
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("HiZBuild", shadows_and_depth),
+                        reads: &[depth],
+                        writes: &[hiz],
+                    },
+                    move |pass, _| {
+                        if let Some(build) = hiz_build_cell.get() {
+                            build.encode(pass, pipelines);
+                        }
+                    },
+                );
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("OcclusionCull", shadows_and_depth),
+                        reads: &[hiz],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        if let Some(scene) = scene
+                            && let Some(hiz_group) = hiz_read_cell.get()
+                        {
+                            scene.encode_cull_phase2(pass, &pipelines.cull_phase2, hiz_group);
+                        }
+                    },
+                );
+                graph.render(
+                    RenderPassDesc {
+                        marker: profiler::marker!("VisibleDepthPrepass", shadows_and_depth),
+                        color: &[ColorTarget { texture: depth_normals, load: ColorLoad::Load }],
+                        depth: Some(DepthTarget {
+                            texture: depth,
+                            load: DepthLoad::Load,
+                            layer: 0,
+                        }),
+                        reads: &[],
+                    },
+                    move |pass, _| {
+                        if let Some(scene) = scene {
+                            pass.set_bind_group(0, frame_group);
+                            scene.draw_depth_indirect(
+                                pass,
+                                depth_pipelines,
+                                IndirectList::P2Normal,
+                                IndirectList::P2Mirrored,
+                                multi_draw_count,
+                            );
+                        }
+                    },
+                );
+            }
+            if let Some(targets) = gtao_targets {
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("GtaoPrefilterDepth", global_illumination),
+                        reads: &[depth],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        let Some(prefilter_group) = gtao_prefilter_cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.gtao_prefilter_0_to_3);
+                        pass.set_bind_group(0, prefilter_group, &[]);
+                        pass.dispatch_workgroups(
+                            width.div_ceil(GTAO_PREFILTER_TILE_SIZE),
+                            height.div_ceil(GTAO_PREFILTER_TILE_SIZE),
+                            1,
+                        );
+                        if let Some((mip4_group, mip4_w, mip4_h)) = targets.mip4_group() {
+                            pass.set_pipeline(&pipelines.gtao_prefilter_mip4);
+                            pass.set_bind_group(0, mip4_group, &[]);
+                            pass.dispatch_workgroups(
+                                mip4_w.div_ceil(GTAO_WORKGROUP_SIZE),
+                                mip4_h.div_ceil(GTAO_WORKGROUP_SIZE),
+                                1,
+                            );
+                        }
+                    },
+                );
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("GtaoMain", global_illumination),
+                        reads: &depth_normals_reads,
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        let Some(main_group) = gtao_main_cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.gtao_main);
+                        pass.set_bind_group(0, main_group, &[]);
+                        pass.dispatch_workgroups(
+                            width.div_ceil(GTAO_WORKGROUP_SIZE),
+                            height.div_ceil(GTAO_WORKGROUP_SIZE),
+                            1,
+                        );
+                    },
+                );
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("GtaoDenoise", global_illumination),
+                        reads: &[],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        let groups_x = width.div_ceil(GTAO_DENOISE_TILE_WIDTH);
+                        let groups_y = height.div_ceil(GTAO_WORKGROUP_SIZE);
+                        pass.set_pipeline(&pipelines.gtao_denoise_final);
+                        pass.set_bind_group(0, targets.denoise_group(), &[]);
+                        pass.dispatch_workgroups(groups_x, groups_y, 1);
+                    },
+                );
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("GtaoTaa", global_illumination),
+                        reads: &[depth],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        let Some(group) = gtao_taa_cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.scalar_taa);
+                        pass.set_bind_group(0, group, &[]);
+                        pass.dispatch_workgroups(
+                            width.div_ceil(TAA_WORKGROUP_SIZE),
+                            height.div_ceil(TAA_WORKGROUP_SIZE),
+                            1,
+                        );
+                    },
+                );
+            }
+            if let Some(contact_shadows) = contact_shadows
+                && let Some(list) = bend_dispatches
+            {
+                let contact_uniform_stride = self.contact_shadow_uniform_stride;
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("ScreenSpaceShadows", shadows_and_depth),
+                        reads: &[depth],
+                        writes: &[contact_shadows],
+                    },
+                    move |pass, _| {
+                        let Some(group) = contact_shadow_build_cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.contact_shadows);
+                        for (index, dispatch) in list.as_slice().iter().enumerate() {
+                            let offset = contact_uniform_stride * index as u32;
+                            pass.set_bind_group(0, group, &[offset]);
+                            pass.dispatch_workgroups(
+                                dispatch.wave_count[0],
+                                dispatch.wave_count[1],
+                                dispatch.wave_count[2],
+                            );
+                        }
+                    },
+                );
+            }
+            if let Some(raw_shadow_mask) = raw_shadow_mask {
+                let mut mask_reads = vec![depth];
+                mask_reads.extend(depth_normals);
+                if let Some(contact_shadows) = contact_shadows {
+                    mask_reads.push(contact_shadows);
+                }
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("SunShadowMask", shadows_and_depth),
+                        reads: &mask_reads,
+                        writes: &[raw_shadow_mask],
+                    },
+                    move |pass, _| {
+                        let Some(group) = shadow_mask_cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.shadow_mask);
+                        pass.set_bind_group(0, group, &[]);
+                        pass.dispatch_workgroups(
+                            width.div_ceil(TAA_WORKGROUP_SIZE),
+                            height.div_ceil(TAA_WORKGROUP_SIZE),
+                            1,
+                        );
+                    },
+                );
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("ShadowTaa", shadows_and_depth),
+                        reads: &[raw_shadow_mask, depth],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        let Some(group) = shadow_taa_cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.scalar_taa);
+                        pass.set_bind_group(0, group, &[]);
+                        pass.dispatch_workgroups(
+                            width.div_ceil(TAA_WORKGROUP_SIZE),
+                            height.div_ceil(TAA_WORKGROUP_SIZE),
+                            1,
+                        );
+                    },
+                );
+            }
+            graph.render(
+                RenderPassDesc {
+                    marker: profiler::marker!("OpaquePass", opaque),
+                    color: &opaque_colors,
+                    depth: Some(DepthTarget { texture: depth, load: opaque_depth_load, layer: 0 }),
+                    reads: &opaque_reads,
+                },
+                move |pass, _| {
+                    if let Some(scene) = scene
+                        && let Some(group) = shadow_cell.get()
+                    {
+                        pass.set_bind_group(0, frame_group);
+                        pass.set_bind_group(3, group);
+                        if prepass {
+                            scene.draw_opaque_indirect(pass, scene_pipelines, multi_draw_count);
+                        } else {
+                            scene.draw(pass, scene_pipelines);
+                        }
+                    }
+                },
+            );
+            if view_mode == ViewMode::Lit {
+                graph.render(
+                    RenderPassDesc {
+                        marker: profiler::marker!("SkyPass", other),
+                        color: &[ColorTarget { texture: scene_color, load: ColorLoad::Load }],
+                        depth: Some(DepthTarget {
+                            texture: depth,
+                            load: DepthLoad::Load,
+                            layer: 0,
+                        }),
+                        reads: &[],
+                    },
+                    move |pass, _| {
+                        let Some(group) = sky_pass_group else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.sky_pass);
+                        pass.set_bind_group(0, frame_group);
+                        pass.set_bind_group(1, group);
+                        pass.draw(0..FULLSCREEN_VERTICES, 0..1);
+                    },
+                );
+            }
+            graph.render(
+                RenderPassDesc {
+                    marker: profiler::marker!("ToneMappingPass", post_processing),
+                    color: &[ColorTarget {
+                        texture: display,
+                        load: ColorLoad::Clear(wgpu::Color::BLACK),
+                    }],
+                    depth: None,
+                    reads: &[scene_color],
+                },
+                move |pass, _| {
+                    let Some(group) = tone_map_cell.get() else {
+                        return;
+                    };
+                    pass.set_pipeline(&pipelines.tone_map);
+                    pass.set_bind_group(0, frame_group);
+                    pass.set_bind_group(1, group);
+                    pass.draw(0..FULLSCREEN_VERTICES, 0..1);
+                },
+            );
+            graph.render(
+                RenderPassDesc {
+                    marker: profiler::marker!("OutputPass", other),
+                    color: &[ColorTarget {
+                        texture: output,
+                        load: ColorLoad::Clear(wgpu::Color::BLACK),
+                    }],
+                    depth: None,
+                    reads: &[display],
+                },
+                move |pass, _| {
+                    let Some(group) = copy_cell.get() else {
+                        return;
+                    };
+                    pass.set_viewport(viewport);
+                    pass.set_pipeline(copy);
+                    pass.set_bind_group(0, group);
+                    pass.draw(0..FULLSCREEN_VERTICES, 0..1);
+                },
+            );
+        });
+
+        let plan = graph.plan()?;
+        let acquired = self.pool.acquire(gpu, &mut self.memory, &self.submissions, plan.slots());
+        for id in self.pool.drain_freed() {
+            self.tone_map_groups.remove(&id);
+            self.copy_groups.remove(&id);
+            self.hiz_builds.retain(|&(depth_id, hiz_id), _| depth_id != id && hiz_id != id);
+            self.hiz_read_groups.remove(&id);
+            self.gtao_prefilter_groups.remove(&id);
+            self.gtao_main_groups.remove(&id);
+            self.gtao_taa_groups.retain(|&(depth_id, _), _| depth_id != id);
+            self.contact_shadow_build_groups
+                .retain(|&(depth_id, contact_id), _| depth_id != id && contact_id != id);
+            self.shadow_mask_groups.retain(|key, _| {
+                key.depth != id
+                    && key.depth_normals != id
+                    && key.contact != Some(id)
+                    && key.raw_shadow != id
+            });
+            self.shadow_taa_groups
+                .retain(|&(raw_id, depth_id, _), _| raw_id != id && depth_id != id);
+            self.shadow_groups.retain(|key, _| key.contact != Some(id));
         }
-        self.queue.submit([encoder.finish()]);
-        if timestamp_queries.is_some()
-            && let Some(gpu_timings) = &mut self.gpu_timings
+        let views = acquired?;
+        let depth_pooled = plan.slot(depth).and_then(|slot| views.get(slot));
+        let depth_normals_pooled =
+            depth_normals.and_then(|texture| plan.slot(texture)).and_then(|slot| views.get(slot));
+        let mut gtao_key = None;
+        let mut gtao_view = self.gtao.fallback_view();
+        if let Some(depth_pooled) = depth_pooled
+            && let Some(targets) = gtao_targets
         {
-            gpu_timings.submitted();
+            if let Some(depth_normals_pooled) = depth_normals_pooled {
+                let main_group = self
+                    .gtao_main_groups
+                    .entry(depth_normals_pooled.id)
+                    .or_insert_with(|| {
+                        targets.create_main_group(
+                            &gpu.device,
+                            &self.layouts,
+                            &self.gtao_uniforms,
+                            self.gtao.point_sampler(),
+                            &depth_normals_pooled.view,
+                        )
+                    })
+                    .clone();
+                gtao_main_group.get_or_init(|| main_group);
+            }
+            let group = cached_gtao_prefilter_group(
+                &mut self.gtao_prefilter_groups,
+                &gpu.device,
+                &self.layouts.gtao_prefilter_0_to_3,
+                &self.gtao_uniforms,
+                self.gtao.point_sampler(),
+                depth_pooled,
+                targets.prefilter_mip_views(),
+            );
+            gtao_prefilter_group.get_or_init(|| group);
+
+            if let Some(taa_views) =
+                self.gtao_taa_history.views(targets.ao_denoised_view(), &depth_pooled.view)
+            {
+                let write_index = self.gtao_taa_history.write_index();
+                let taa_group = self
+                    .gtao_taa_groups
+                    .entry((depth_pooled.id, write_index))
+                    .or_insert_with(|| {
+                        taa_views.create_bind_group(
+                            &gpu.device,
+                            "gtao taa",
+                            &self.layouts.scalar_taa,
+                            &self.gtao_taa_uniforms,
+                        )
+                    })
+                    .clone();
+                gtao_taa_group.get_or_init(|| taa_group);
+                gtao_key = Some(write_index);
+                gtao_view = taa_views.curr_value;
+            }
         }
-        self.geometry.submitted(admission);
-        Ok(true)
+        let contact_pooled =
+            contact_shadows.and_then(|texture| plan.slot(texture)).and_then(|slot| views.get(slot));
+        if let Some(depth_pooled) = depth_pooled
+            && let Some(contact_pooled) = contact_pooled
+        {
+            let group = cached_contact_shadow_build_group(
+                &mut self.contact_shadow_build_groups,
+                &gpu.device,
+                &self.layouts.contact_shadows,
+                &self.contact_shadow_uniforms,
+                depth_pooled,
+                contact_pooled,
+            );
+            contact_shadow_build_group.get_or_init(|| group);
+        }
+        let mut shadow_mask_key = None;
+        let mut shadow_mask_view = self.texture_defaults.white_view();
+        let mut shadow_contact_id = None;
+        let mut shadow_contact_view = self.texture_defaults.white_view();
+        if shadows_active
+            && let Some(shadow_targets) = self.cached_shadow_map.targets()
+            && let Some(raw_shadow_pooled) = raw_shadow_mask
+                .and_then(|texture| plan.slot(texture))
+                .and_then(|slot| views.get(slot))
+            && let Some(depth_pooled) = depth_pooled
+            && let Some(depth_normals_pooled) = depth_normals_pooled
+            && let Some(taa_views) =
+                self.shadow_taa_history.views(&raw_shadow_pooled.view, &depth_pooled.view)
+        {
+            let contact_id = contact_pooled.map(|view| view.id);
+            let contact_view =
+                contact_pooled.map_or(self.texture_defaults.white_view(), |view| &view.view);
+            let mask_group = cached_shadow_mask_group(
+                &mut self.shadow_mask_groups,
+                &gpu.device,
+                &self.layouts.shadow_mask,
+                ShadowMaskBindings {
+                    frame_uniforms: &self.uniforms,
+                    shadow_uniforms: &self.shadow_uniforms,
+                    mask_uniforms: &self.shadow_mask_uniforms,
+                    shadow_sampler: &self.shadow_sampler,
+                    depth: depth_pooled,
+                    depth_normals: depth_normals_pooled,
+                    shadow_array: &shadow_targets.array_view,
+                    contact_id,
+                    contact_view,
+                    raw_shadow: raw_shadow_pooled,
+                },
+            );
+            shadow_mask_group.get_or_init(|| mask_group);
+
+            let write_index = self.shadow_taa_history.write_index();
+            let taa_group = self
+                .shadow_taa_groups
+                .entry((raw_shadow_pooled.id, depth_pooled.id, write_index))
+                .or_insert_with(|| {
+                    taa_views.create_bind_group(
+                        &gpu.device,
+                        "shadow taa",
+                        &self.layouts.scalar_taa,
+                        &self.shadow_taa_uniforms,
+                    )
+                })
+                .clone();
+            shadow_taa_group.get_or_init(|| taa_group);
+
+            shadow_mask_key = Some(write_index);
+            shadow_mask_view = taa_views.curr_value;
+            shadow_contact_id = contact_id;
+            shadow_contact_view = contact_view;
+        }
+        if let Some(ibl) = self.ibl.opaque_bindings()
+            && let Some(aerial_view) = self.atmosphere.aerial_view()
+        {
+            let group = cached_shadow_group(
+                &mut self.shadow_groups,
+                &gpu.device,
+                &self.layouts.shadows,
+                ShadowGroupBindings {
+                    shadow_uniforms: &self.shadow_uniforms,
+                    shadow_mask_key,
+                    shadow_mask_view,
+                    contact_id: shadow_contact_id,
+                    contact_view: shadow_contact_view,
+                    ibl,
+                    aerial_view,
+                    atmosphere_uniforms: &self.atmosphere_uniforms,
+                    gtao_key,
+                    gtao_view,
+                },
+            );
+            shadow_group.get_or_init(|| group);
+        }
+        if let Some(hiz) = hiz
+            && let Some(depth_pooled) = plan.slot(depth).and_then(|slot| views.get(slot))
+            && let Some(hiz_pooled) = plan.slot(hiz).and_then(|slot| views.get(slot))
+        {
+            let build = self
+                .hiz_builds
+                .entry((depth_pooled.id, hiz_pooled.id))
+                .or_insert_with(|| {
+                    HiZBuild::new(
+                        &gpu.device,
+                        &self.layouts,
+                        &depth_pooled.view,
+                        &hiz_pooled.texture,
+                    )
+                })
+                .clone();
+            hiz_build.get_or_init(|| build);
+            let read_group = cached_hiz_read_group(
+                &mut self.hiz_read_groups,
+                &gpu.device,
+                &self.layouts.cull_hiz,
+                hiz_pooled,
+            );
+            hiz_read_group.get_or_init(|| read_group);
+        }
+        if prepass && let Some(scene) = self.scene.as_ref() {
+            scene.prepare_cull(gpu, encoder, target.camera, aspect, width, height, hiz_mips);
+        }
+        if let Some(pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot)) {
+            let group = cached_tone_map_group(
+                &mut self.tone_map_groups,
+                &gpu.device,
+                &self.layouts.tone_map,
+                pooled,
+            );
+            tone_map_group.get_or_init(|| group);
+        }
+        if let Some(pooled) = plan.slot(display).and_then(|slot| views.get(slot)) {
+            let group = cached_copy_group(
+                &mut self.copy_groups,
+                &gpu.device,
+                &self.layouts.copy,
+                &self.sampler,
+                pooled,
+            );
+            copy_group.get_or_init(|| group);
+        }
+        let key = GraphKey {
+            render_size: size,
+            window_size: window,
+            window_format: target.texture.format(),
+            view_mode,
+            wireframe: pipelines.wireframe.is_some(),
+            shadows_enabled: shadows_active,
+            contact_shadows_enabled: contact_active,
+            gtao_enabled: gtao_targets.is_some(),
+        };
+        if self.graph_cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
+            let (textures, passes) = graph.describe(&plan);
+            let snapshot =
+                Arc::new(GraphSnapshot { textures, passes, pipelines: pipelines.names() });
+            self.graph_cache = Some((key, snapshot));
+        }
+        let mut capture_result = None;
+        let (stale_shaders, shader_error) = if cfg!(debug_assertions) {
+            (self.shader_error.is_some(), self.shader_error.clone())
+        } else {
+            (false, None)
+        };
+        let capture_copy = match capture {
+            Some(request) => match graph.capture_target(&plan, request.target.texture_name()) {
+                Ok(info) => {
+                    match self.capture.prepare(
+                        gpu,
+                        &mut self.memory,
+                        request.id,
+                        frame,
+                        info,
+                        stale_shaders,
+                        shader_error,
+                    ) {
+                        Ok(copy) => Some(copy),
+                        Err(error) => {
+                            capture_result =
+                                Some(CaptureResult { id: request.id, result: Err(error) });
+                            None
+                        }
+                    }
+                }
+                Err(error) => {
+                    capture_result = Some(CaptureResult { id: request.id, result: Err(error) });
+                    None
+                }
+            },
+            None => None,
+        };
+        let mut queries = queries;
+        if atmosphere_dirty.any() {
+            record_atmosphere_passes(
+                encoder,
+                queries.as_deref_mut(),
+                pipelines,
+                &self.atmosphere,
+                atmosphere_dirty,
+            );
+        }
+        if ibl_dirty.any() {
+            record_ibl_passes(encoder, queries.as_deref_mut(), pipelines, &self.ibl, ibl_dirty);
+        }
+        if shadows_active && let Some(shadow_targets) = self.cached_shadow_map.targets() {
+            record_shadow_passes(
+                gpu,
+                encoder,
+                queries.as_deref_mut(),
+                ShadowRecordContext {
+                    scene: self.scene.as_ref(),
+                    pipelines,
+                    cascade_groups: &self.shadow_cascade_groups,
+                    targets: shadow_targets,
+                    frame: &shadow_frame,
+                    multi_draw_count,
+                },
+            );
+        }
+        graph.record(&plan, &gpu.device, encoder, &views, output_view, queries, capture_copy);
+        if prepass && let Some(scene) = self.scene.as_mut() {
+            scene.swap_visibility();
+        }
+        self.prev_view_projection = Some(view_projection);
+        self.prev_camera = Some(*target.camera);
+        self.prev_sun_dir = Some(sun_dir);
+        self.prev_shadows_active = shadows_active;
+        self.prev_contact_active = contact_active;
+        self.prev_gtao_active = gtao_active;
+        if shadows_active {
+            self.shadow_taa_history.advance();
+            self.shadow_frame_index = self.shadow_frame_index.wrapping_add(1);
+        }
+        if gtao_active {
+            self.gtao_taa_history.advance();
+            self.gtao_frame_index = self.gtao_frame_index.wrapping_add(1);
+        }
+        Ok(capture_result)
+    }
+
+    fn read_vram(&mut self, gpu: &Gpu) {
+        let now = Instant::now();
+        if self.vram.is_some_and(|sample| now.duration_since(sample.read_at) < VRAM_INTERVAL) {
+            return;
+        }
+        let first = self.vram.is_none();
+        let os = budget::device_local(&gpu.device);
+        let allocated = gpu.device.generate_allocator_report().map(|report| Allocated {
+            allocated: report.total_allocated_bytes,
+            reserved: report.total_reserved_bytes,
+        });
+        self.vram = Some(VramSample { read_at: now, os, allocated });
+        self.memory.set_device_limit(os.map(|budget| budget.budget));
+        if first {
+            match os {
+                Some(budget) => info!(
+                    usage_mib = budget.usage / MIB,
+                    budget_mib = budget.budget / MIB,
+                    limit_mib = self.memory.limit() / MIB,
+                    "GPU memory"
+                ),
+                None => {
+                    info!(limit_mib = self.memory.limit() / MIB, "GPU memory available is unknown")
+                }
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn take_reloads(&mut self) {
+        if let Some(reload) = self.reloader.take() {
+            match reload {
+                Reload::Built(pipelines, sources) => {
+                    self.pipelines = Ok(pipelines);
+                    self.working_sources = Some(sources);
+                    self.shader_error = None;
+                    self.atmosphere.invalidate();
+                    self.ibl.invalidate_all();
+                    self.shadow_cache.invalidate();
+                    self.shadow_taa_history.invalidate();
+                    self.gtao_taa_history.invalidate();
+                    info!("shaders reloaded");
+                }
+                Reload::Failed(error) => {
+                    report(&mut self.shader_error, error.to_string());
+                    if self.pipelines.is_err() {
+                        self.pipelines = Err(error);
+                    }
+                }
+                Reload::Cleared => self.shader_error = None,
+            }
+        }
     }
 }
 
-#[derive(Clone, Copy, Default)]
-pub struct FrameInput<'a> {
-    pub water_height: Option<f64>,
-    pub environment: Option<&'a Evaluated>,
-    pub cloud_scroll: [f32; 2],
-    pub animation_time: f32,
-    pub water_scroll: [f32; 4],
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        let last_submitted = self.submissions.last_submitted();
+        self.atmosphere.release(&mut self.memory, last_submitted);
+        self.ibl.release(&mut self.memory, last_submitted);
+        self.gtao.release(&mut self.memory, last_submitted);
+        self.cached_shadow_map.release(&mut self.memory, last_submitted);
+        self.shadow_taa_history.release(&mut self.memory, last_submitted);
+        self.gtao_taa_history.release(&mut self.memory, last_submitted);
+    }
 }
 
-pub struct Progress {
-    pub redraw: bool,
-    pub pending: bool,
-    pub redraw_at: Option<Instant>,
+fn record_atmosphere_passes(
+    encoder: &mut wgpu::CommandEncoder,
+    mut queries: Option<&mut FrameQueries>,
+    pipelines: &Pipelines,
+    atmosphere: &AtmosphereResources,
+    dirty: AtmosphereDirty,
+) {
+    let Some(groups) = atmosphere.groups() else {
+        return;
+    };
+    let mut dispatch = |marker: GpuMarker,
+                        pipeline: &wgpu::ComputePipeline,
+                        group: &wgpu::BindGroup,
+                        workgroups: [u32; 3]| {
+        let timestamp_writes =
+            queries.as_deref_mut().and_then(|q| q.pass(marker, 0)).map(|writes| {
+                wgpu::ComputePassTimestampWrites {
+                    query_set: writes.query_set,
+                    beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+                    end_of_pass_write_index: writes.end_of_pass_write_index,
+                }
+            });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(marker.name),
+            timestamp_writes,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.dispatch_workgroups(workgroups[0], workgroups[1], workgroups[2]);
+    };
+
+    if dirty.transmittance {
+        dispatch(
+            profiler::marker!("SkyTransmittance", other),
+            &pipelines.sky_transmittance,
+            &groups.transmittance,
+            [
+                TRANSMITTANCE_SIZE[0].div_ceil(SKY_WORKGROUP_SIZE),
+                TRANSMITTANCE_SIZE[1].div_ceil(SKY_WORKGROUP_SIZE),
+                1,
+            ],
+        );
+        dispatch(
+            profiler::marker!("SkyMultiScatter", other),
+            &pipelines.sky_multiscatter,
+            &groups.multiscatter,
+            [
+                MULTISCATTER_SIZE[0].div_ceil(SKY_WORKGROUP_SIZE),
+                MULTISCATTER_SIZE[1].div_ceil(SKY_WORKGROUP_SIZE),
+                1,
+            ],
+        );
+    }
+    if dirty.sky_view {
+        dispatch(
+            profiler::marker!("SkyView", other),
+            &pipelines.sky_view,
+            &groups.sky_view,
+            [
+                SKY_VIEW_SIZE[0].div_ceil(SKY_WORKGROUP_SIZE),
+                SKY_VIEW_SIZE[1].div_ceil(SKY_WORKGROUP_SIZE),
+                1,
+            ],
+        );
+    }
+    if dirty.aerial {
+        dispatch(
+            profiler::marker!("SkyAerialPerspective", other),
+            &pipelines.sky_aerial,
+            &groups.aerial,
+            [
+                AERIAL_SIZE[0].div_ceil(AERIAL_WORKGROUP_SIZE),
+                AERIAL_SIZE[1].div_ceil(AERIAL_WORKGROUP_SIZE),
+                AERIAL_SIZE[2].div_ceil(AERIAL_WORKGROUP_SIZE),
+            ],
+        );
+    }
 }
 
-pub struct CaptureReadback {
-    pub device: Arc<Device>,
-    pub buffer: Buffer,
-    pub width: u32,
-    pub height: u32,
-    pub bytes_per_row: u32,
-    pub format: TextureFormat,
+fn record_ibl_passes(
+    encoder: &mut wgpu::CommandEncoder,
+    mut queries: Option<&mut FrameQueries>,
+    pipelines: &Pipelines,
+    ibl: &SkyIblResources,
+    dirty: IblDirty,
+) {
+    let Some(groups) = ibl.groups() else {
+        return;
+    };
+
+    if dirty.brdf_lut {
+        dispatch_compute_pass(
+            encoder,
+            queries.as_deref_mut(),
+            profiler::marker!("IblBrdfLut", other),
+            &pipelines.ibl_brdf_lut,
+            &groups.brdf_lut,
+            [
+                BRDF_LUT_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                BRDF_LUT_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                1,
+            ],
+        );
+    }
+    if dirty.env {
+        let (capture_pipeline, capture_group) = if ibl.is_equirectangular() {
+            (&pipelines.ibl_env_capture_equirect, &groups.env_capture_equirect)
+        } else {
+            (&pipelines.ibl_env_capture, &groups.env_capture)
+        };
+        dispatch_compute_pass(
+            encoder,
+            queries.as_deref_mut(),
+            profiler::marker!("IblEnvCapture", other),
+            capture_pipeline,
+            capture_group,
+            [
+                ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                ENV_CUBE_FACES,
+            ],
+        );
+        {
+            let marker = profiler::marker!("IblPrefilter", other);
+            let timestamp_writes =
+                queries.as_deref_mut().and_then(|q| q.pass(marker, 0)).map(|writes| {
+                    wgpu::ComputePassTimestampWrites {
+                        query_set: writes.query_set,
+                        beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+                        end_of_pass_write_index: writes.end_of_pass_write_index,
+                    }
+                });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(marker.name),
+                timestamp_writes,
+            });
+            pass.set_pipeline(&pipelines.ibl_prefilter);
+            for (slot, group) in groups.prefilter.iter().enumerate() {
+                let side = env_cube_mip_size((slot + 1) as u32);
+                pass.set_bind_group(0, group, &[]);
+                pass.dispatch_workgroups(
+                    side.div_ceil(IBL_WORKGROUP_SIZE),
+                    side.div_ceil(IBL_WORKGROUP_SIZE),
+                    ENV_CUBE_FACES,
+                );
+            }
+        }
+        dispatch_compute_pass(
+            encoder,
+            queries,
+            profiler::marker!("IblIrradianceSh", other),
+            &pipelines.ibl_irradiance_sh,
+            &groups.irradiance_sh,
+            [1, 1, 1],
+        );
+    }
 }
 
-pub struct Retirement {
-    device: Arc<Device>,
+fn dispatch_compute_pass(
+    encoder: &mut wgpu::CommandEncoder,
+    queries: Option<&mut FrameQueries>,
+    marker: GpuMarker,
+    pipeline: &wgpu::ComputePipeline,
+    group: &wgpu::BindGroup,
+    workgroups: [u32; 3],
+) {
+    let timestamp_writes =
+        queries.and_then(|q| q.pass(marker, 0)).map(|writes| wgpu::ComputePassTimestampWrites {
+            query_set: writes.query_set,
+            beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+            end_of_pass_write_index: writes.end_of_pass_write_index,
+        });
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some(marker.name),
+        timestamp_writes,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, group, &[]);
+    pass.dispatch_workgroups(workgroups[0], workgroups[1], workgroups[2]);
 }
 
-impl Retirement {
-    pub fn poll(&self) -> Result<bool, Error> {
-        self.device.poll(PollType::Poll).map(|status| status.is_queue_empty()).map_err(Error::Poll)
+fn record_shadow_passes(
+    gpu: &Gpu,
+    encoder: &mut wgpu::CommandEncoder,
+    mut queries: Option<&mut FrameQueries>,
+    ctx: ShadowRecordContext<'_>,
+) {
+    if let Some(scene) = ctx.scene {
+        scene.prepare_shadow_cull(
+            gpu,
+            encoder,
+            &ctx.frame.planes,
+            ctx.frame.uniforms.texel_sizes,
+            ctx.frame.primary_modes,
+        );
+        let marker = profiler::marker!("SunShadowCull", shadows_and_depth);
+        let timestamp_writes =
+            queries.as_deref_mut().and_then(|q| q.pass(marker, 0)).map(|writes| {
+                wgpu::ComputePassTimestampWrites {
+                    query_set: writes.query_set,
+                    beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+                    end_of_pass_write_index: writes.end_of_pass_write_index,
+                }
+            });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(marker.name),
+            timestamp_writes,
+        });
+        scene.encode_shadow_cull(&mut pass, &ctx.pipelines.shadow_cull);
     }
 
-    pub fn wait(self) -> Result<(), Error> {
-        self.device
-            .poll(PollType::Wait { submission_index: None, timeout: Some(Duration::from_millis(500)) })
-            .map(|_| ())
-            .map_err(Error::Poll)
+    for (cascade, marker) in SUN_SHADOW_DYNAMIC_MARKERS.into_iter().enumerate() {
+        record_shadow_depth_pass(
+            encoder,
+            queries.as_deref_mut(),
+            &ctx,
+            ShadowDepthTarget {
+                marker,
+                view: &ctx.targets.active_layers[cascade],
+                load: wgpu::LoadOp::Clear(1.0),
+                cascade,
+            },
+        );
     }
+
+    for (slot, marker) in SUN_SHADOW_STATIC_MARKERS.into_iter().enumerate() {
+        if ctx.frame.static_rebuild[slot] {
+            let cascade = CACHED_CASCADE_START + slot;
+            record_shadow_depth_pass(
+                encoder,
+                queries.as_deref_mut(),
+                &ctx,
+                ShadowDepthTarget {
+                    marker,
+                    view: &ctx.targets.static_layers[slot],
+                    load: wgpu::LoadOp::Clear(1.0),
+                    cascade,
+                },
+            );
+        }
+    }
+
+    for slot in 0..CACHED_CASCADE_COUNT {
+        if ctx.frame.copy_static[slot] {
+            let cascade = (CACHED_CASCADE_START + slot) as u32;
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &ctx.targets.static_cache,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: slot as u32 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &ctx.targets.active,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: cascade },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: SHADOW_RESOLUTION,
+                    height: SHADOW_RESOLUTION,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
+    if ctx.frame.has_dynamic_overlay()
+        && let Some(scene) = ctx.scene
+    {
+        scene.prepare_shadow_dynamic_cull(
+            gpu,
+            encoder,
+            &ctx.frame.planes,
+            ctx.frame.uniforms.texel_sizes,
+            ctx.frame.dynamic_modes,
+        );
+        let marker = profiler::marker!("SunShadowCullDynamic", shadows_and_depth);
+        let timestamp_writes =
+            queries.as_deref_mut().and_then(|q| q.pass(marker, 0)).map(|writes| {
+                wgpu::ComputePassTimestampWrites {
+                    query_set: writes.query_set,
+                    beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+                    end_of_pass_write_index: writes.end_of_pass_write_index,
+                }
+            });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(marker.name),
+                timestamp_writes,
+            });
+            scene.encode_shadow_dynamic_cull(&mut pass, &ctx.pipelines.shadow_cull);
+        }
+
+        for (slot, marker) in SUN_SHADOW_OVERLAY_MARKERS.into_iter().enumerate() {
+            let cascade = CACHED_CASCADE_START + slot;
+            if ctx.frame.dynamic_modes[cascade] == CascadeCullMode::DynamicOnly {
+                record_shadow_depth_pass(
+                    encoder,
+                    queries.as_deref_mut(),
+                    &ctx,
+                    ShadowDepthTarget {
+                        marker,
+                        view: &ctx.targets.active_layers[cascade],
+                        load: wgpu::LoadOp::Load,
+                        cascade,
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn record_shadow_depth_pass(
+    encoder: &mut wgpu::CommandEncoder,
+    mut queries: Option<&mut FrameQueries>,
+    ctx: &ShadowRecordContext<'_>,
+    target: ShadowDepthTarget<'_>,
+) {
+    let timestamp_writes = queries.as_deref_mut().and_then(|q| q.pass(target.marker, 0));
+    let timed = timestamp_writes.is_some();
+    let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(target.marker.name),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: target.view,
+            depth_ops: Some(wgpu::Operations { load: target.load, store: wgpu::StoreOp::Store }),
+            stencil_ops: None,
+        }),
+        timestamp_writes,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    let mut pass = PassEncoder::new(render_pass);
+    if let Some(scene) = ctx.scene {
+        pass.set_bind_group(0, &ctx.cascade_groups[target.cascade]);
+        scene.draw_shadow_indirect(
+            &mut pass,
+            ctx.pipelines.shadow_depth.as_draw(),
+            target.cascade,
+            ctx.multi_draw_count,
+        );
+    }
+    let stats = pass.finish();
+    if timed && let Some(queries) = queries {
+        queries.stats(stats);
+    }
+}
+
+fn create_shadow_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    bindings: &ShadowGroupBindings<'_>,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("shadows"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: bindings.shadow_uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(bindings.shadow_mask_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(bindings.contact_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: bindings.ibl.irradiance_sh.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(bindings.ibl.env_cube_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(bindings.ibl.brdf_lut_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(bindings.aerial_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::Sampler(bindings.ibl.env_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: bindings.atmosphere_uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(bindings.gtao_view),
+            },
+        ],
+    })
+}
+
+fn cached_contact_shadow_build_group(
+    groups: &mut HashMap<(PooledTextureId, PooledTextureId), wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+    depth: &PooledView,
+    contact: &PooledView,
+) -> wgpu::BindGroup {
+    groups
+        .entry((depth.id, contact.id))
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("contact shadows"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: uniforms,
+                            offset: 0,
+                            size: NonZeroU64::new(size_of::<ContactShadowParams>() as u64),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&depth.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&contact.view),
+                    },
+                ],
+            })
+        })
+        .clone()
+}
+
+fn cached_shadow_group(
+    groups: &mut HashMap<ShadowGroupKey, wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    bindings: ShadowGroupBindings<'_>,
+) -> wgpu::BindGroup {
+    let key = ShadowGroupKey {
+        shadow_mask: bindings.shadow_mask_key,
+        contact: bindings.contact_id,
+        gtao: bindings.gtao_key,
+    };
+    groups.entry(key).or_insert_with(|| create_shadow_bind_group(device, layout, &bindings)).clone()
+}
+
+fn cached_gtao_prefilter_group(
+    groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+    point_sampler: &wgpu::Sampler,
+    depth: &PooledView,
+    mip_views: &[wgpu::TextureView; 4],
+) -> wgpu::BindGroup {
+    groups
+        .entry(depth.id)
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("gtao prefilter 0..3"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&depth.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(point_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&mip_views[0]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&mip_views[1]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&mip_views[2]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&mip_views[3]),
+                    },
+                ],
+            })
+        })
+        .clone()
+}
+
+fn cached_shadow_mask_group(
+    groups: &mut HashMap<ShadowMaskGroupKey, wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    bindings: ShadowMaskBindings<'_>,
+) -> wgpu::BindGroup {
+    let key = ShadowMaskGroupKey {
+        depth: bindings.depth.id,
+        depth_normals: bindings.depth_normals.id,
+        contact: bindings.contact_id,
+        raw_shadow: bindings.raw_shadow.id,
+    };
+    groups
+        .entry(key)
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadow mask"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: bindings.frame_uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: bindings.shadow_uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: bindings.mask_uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&bindings.depth.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(bindings.shadow_array),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Sampler(bindings.shadow_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(bindings.contact_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(&bindings.raw_shadow.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::TextureView(&bindings.depth_normals.view),
+                    },
+                ],
+            })
+        })
+        .clone()
+}
+
+fn cached_hiz_read_group(
+    groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    hiz: &PooledView,
+) -> wgpu::BindGroup {
+    groups
+        .entry(hiz.id)
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cull hiz"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&hiz.view),
+                }],
+            })
+        })
+        .clone()
+}
+
+fn cached_tone_map_group(
+    groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    pooled: &PooledView,
+) -> wgpu::BindGroup {
+    groups
+        .entry(pooled.id)
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("tone map"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&pooled.view),
+                }],
+            })
+        })
+        .clone()
+}
+
+fn cached_copy_group(
+    groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    pooled: &PooledView,
+) -> wgpu::BindGroup {
+    groups
+        .entry(pooled.id)
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("copy"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&pooled.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                ],
+            })
+        })
+        .clone()
+}
+
+fn report(slot: &mut Option<String>, message: String) {
+    if slot.as_ref() != Some(&message) {
+        error!(reason = %message, "rendering failed");
+        *slot = Some(message);
+    }
+}
+
+fn render_size(setting: RenderSize, window: SurfaceSize) -> SurfaceSize {
+    match setting {
+        RenderSize::Window => window,
+        RenderSize::Fixed(size) => {
+            let (min, max) = (*RENDER_SIDE.start(), *RENDER_SIDE.end());
+            SurfaceSize::new(size.width.get().clamp(min, max), size.height.get().clamp(min, max))
+                .unwrap_or(window)
+        }
+    }
+}
+
+fn letterbox(size: SurfaceSize, window: SurfaceSize) -> [f32; 4] {
+    let (width, height) = (size.width.get() as f32, size.height.get() as f32);
+    let (window_width, window_height) = (window.width.get() as f32, window.height.get() as f32);
+    let scale = (window_width / width).min(window_height / height);
+    let shown_width = (width * scale).min(window_width);
+    let shown_height = (height * scale).min(window_height);
+    let x = ((window_width - shown_width) * 0.5).max(0.0);
+    let y = ((window_height - shown_height) * 0.5).max(0.0);
+    let shown_width = shown_width.min(window_width - x);
+    let shown_height = shown_height.min(window_height - y);
+    [x, y, shown_width, shown_height]
+}
+
+fn frame_uniforms(
+    camera: &Camera,
+    settings: &RenderSettings,
+    environment: &Environment,
+    view_mode: ViewMode,
+    view_projection: Mat4,
+    altitude_km: f32,
+    equirect: bool,
+) -> FrameUniforms {
+    let sun = environment.sun;
+    let to_light = sun.to_light();
+    let attenuated_light = if equirect {
+        sun.color * sun.illuminance
+    } else {
+        let transmittance = sun_transmittance(altitude_km, to_light.y);
+        sun.color * sun.illuminance * transmittance * SOLAR_EXPOSURE_SCALE
+    };
+    FrameUniforms {
+        view_projection: view_projection.to_cols_array_2d(),
+        camera_position: camera.position.to_array(),
+        exposure: settings.exposure(),
+        to_light: to_light.to_array(),
+        debug_view: view_mode.shader_value(),
+        light: attenuated_light.to_array(),
+        tone_mapper: settings.tone_mapper.shader_value(),
+    }
+}
+
+fn clear(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("clear"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(FALLBACK_CLEAR),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
 }
 
 #[cfg(test)]
 mod tests {
-    use wgpu::naga::{
-        AddressSpace, ImageClass, Module, TypeInner,
-        front::wgsl,
-        proc::Layouter,
-        valid::{Capabilities, ValidationFlags, Validator},
-    };
+    use super::*;
 
     #[test]
-    fn shaders_validate() {
-        for (name, source) in [
-            ("atmosphere", include_str!("shaders/atmosphere.wgsl")),
-            (
-                "surface",
-                concat!(include_str!("shaders/atmosphere.wgsl"), include_str!("shaders/water.wgsl"), include_str!("shaders/surface.wgsl")),
-            ),
-            (
-                "terrain",
-                concat!(
-                    include_str!("shaders/atmosphere.wgsl"),
-                    include_str!("shaders/water.wgsl"),
-                    include_str!("shaders/surface.wgsl"),
-                    "\n",
-                    include_str!("shaders/terrain.wgsl")
-                ),
-            ),
-            (
-                "void water",
-                concat!(
-                    include_str!("shaders/atmosphere.wgsl"),
-                    include_str!("shaders/water.wgsl"),
-                    include_str!("shaders/void_water.wgsl")
-                ),
-            ),
-            ("sky", concat!(include_str!("shaders/atmosphere.wgsl"), include_str!("shaders/water.wgsl"), include_str!("shaders/sky.wgsl"))),
-            ("stars", include_str!("shaders/stars.wgsl")),
-            ("mipmap", include_str!("shaders/mipmap.wgsl")),
-            (
-                "exposure",
-                concat!(include_str!("shaders/atmosphere.wgsl"), include_str!("shaders/water.wgsl"), include_str!("shaders/exposure.wgsl")),
-            ),
-            (
-                "tonemap",
-                concat!(include_str!("shaders/atmosphere.wgsl"), include_str!("shaders/water.wgsl"), include_str!("shaders/tonemap.wgsl")),
-            ),
-        ] {
-            let module = wgsl::parse_str(source).unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(source)));
-            Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module).unwrap_or_else(|error| panic!("{name}: {error}"));
-            validate_default_limits(name, &module);
-        }
+    fn frame_uniforms_is_16_byte_aligned() {
+        assert_eq!(size_of::<FrameUniforms>() % 16, 0);
+        assert_eq!(size_of::<FrameUniforms>(), 112);
     }
 
-    fn validate_default_limits(name: &str, module: &Module) {
-        let limits = wgpu::Limits::default();
-        let mut bindings_per_group = vec![0_u32; limits.max_bind_groups as usize];
-        let mut sampled_textures = 0_u32;
-        let mut samplers = 0_u32;
-        let mut layouter = Layouter::default();
-        layouter.update(module.to_ctx()).unwrap_or_else(|error| panic!("{name}: {error}"));
-        for (_, global) in module.global_variables.iter() {
-            if let Some(binding) = global.binding.as_ref() {
-                assert!(
-                    binding.group < limits.max_bind_groups,
-                    "{name}: bind group {} reaches the default limit {}",
-                    binding.group,
-                    limits.max_bind_groups
-                );
-                let Some(group_count) = bindings_per_group.get_mut(binding.group as usize) else {
-                    panic!("{name}: group {} is not represented by default limits", binding.group);
-                };
-                *group_count += 1;
-                assert!(
-                    binding.binding < limits.max_bindings_per_bind_group,
-                    "{name}: binding {} reaches the default per-group limit {}",
-                    binding.binding,
-                    limits.max_bindings_per_bind_group
-                );
-            }
-            if global.space == AddressSpace::Uniform {
-                let size = layouter[global.ty].size;
-                assert!(
-                    u64::from(size) <= limits.max_uniform_buffer_binding_size,
-                    "{name}: uniform is {size} bytes; default limit is {}",
-                    limits.max_uniform_buffer_binding_size
-                );
-            }
-            if global.space == AddressSpace::Handle {
-                match module.types[global.ty].inner {
-                    TypeInner::Image { class: ImageClass::Sampled { .. } | ImageClass::Depth { .. }, .. } => sampled_textures += 1,
-                    TypeInner::Sampler { .. } => samplers += 1,
-                    _ => {}
-                }
-            }
+    #[test]
+    fn letterbox_stays_within_window_bounds() {
+        let cases = [
+            ((3, 3), (1000, 1000)),
+            ((7, 3), (1000, 1000)),
+            ((1280, 720), (1366, 768)),
+            ((1920, 1080), (1919, 1079)),
+            ((1024, 768), (1023, 767)),
+            ((1, 4096), (1001, 1001)),
+            ((4096, 1), (1001, 1001)),
+        ];
+        for ((w, h), (ww, wh)) in cases {
+            let size = SurfaceSize::new(w, h).unwrap();
+            let window = SurfaceSize::new(ww, wh).unwrap();
+            let [x, y, width, height] = letterbox(size, window);
+            assert!(x >= 0.0 && y >= 0.0, "negative origin for {w}x{h} in {ww}x{wh}");
+            assert!(width > 0.0 && height > 0.0, "empty viewport for {w}x{h} in {ww}x{wh}");
+            assert!(x + width <= ww as f32, "width overflow for {w}x{h} in {ww}x{wh}");
+            assert!(y + height <= wh as f32, "height overflow for {w}x{h} in {ww}x{wh}");
         }
-        assert!(bindings_per_group.into_iter().all(|count| count <= limits.max_bindings_per_bind_group));
-        assert!(
-            sampled_textures <= limits.max_sampled_textures_per_shader_stage,
-            "{name}: {sampled_textures} sampled textures; default stage limit is {}",
-            limits.max_sampled_textures_per_shader_stage
-        );
-        assert!(
-            samplers <= limits.max_samplers_per_shader_stage,
-            "{name}: {samplers} samplers; default stage limit is {}",
-            limits.max_samplers_per_shader_stage
-        );
     }
 }
