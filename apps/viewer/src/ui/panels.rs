@@ -149,7 +149,7 @@ fn settings_editor(
         ui.end_row();
 
         ui.label("Contact shadows");
-        ui.add_enabled(render.shadows, Checkbox::new(&mut render.contact_shadows, ""))
+        ui.add_enabled(render.shadows, Checkbox::new(&mut render.contact_shadows.enabled, ""))
             .on_disabled_hover_text("Enable shadows to use contact shadows");
         ui.end_row();
 

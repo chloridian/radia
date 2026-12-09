@@ -10,6 +10,7 @@ use crate::{
         culling::{INDIRECT_ARGS_SIZE, MAX_OBJECTS, extract_frustum_planes},
         taa::{HistoryClamp, TemporalBlend},
     },
+    settings::ContactShadows,
 };
 
 pub(crate) const SHADOW_CASCADES: usize = 4;
@@ -32,9 +33,6 @@ pub(crate) const SHADOW_TEMPORAL_BLEND: TemporalBlend =
 const VERTICAL_SUN_THRESHOLD: f32 = 0.99;
 const SUN_DIR_EPSILON_SQ: f32 = 1e-8;
 const BEND_WAVE_SIZE: i32 = CONTACT_SHADOW_WORKGROUP_SIZE as i32;
-const CONTACT_SURFACE_THICKNESS: f32 = 0.0015;
-const CONTACT_BILINEAR_THRESHOLD: f32 = 0.02;
-const CONTACT_SHADOW_CONTRAST: f32 = 4.0;
 const CONTACT_NEAR_DEPTH: f32 = 1.0;
 const CONTACT_FAR_DEPTH: f32 = 0.0;
 
@@ -96,7 +94,9 @@ pub(crate) struct ContactShadowParams {
     pub(crate) far_depth_value: f32,
     pub(crate) width: u32,
     pub(crate) height: u32,
-    pub(crate) _pad: u32,
+    pub(crate) sample_count: u32,
+    pub(crate) opacity: f32,
+    pub(crate) _pad: [u32; 3],
 }
 
 impl ContactShadowParams {
@@ -104,6 +104,7 @@ impl ContactShadowParams {
     pub(crate) fn for_dispatch(
         list: &BendDispatchList,
         dispatch: &BendDispatch,
+        settings: &ContactShadows,
         width: u32,
         height: u32,
     ) -> Self {
@@ -111,14 +112,16 @@ impl ContactShadowParams {
             light_coordinate: list.light_coordinate,
             inv_depth_texture_size: [1.0 / (width.max(1) as f32), 1.0 / (height.max(1) as f32)],
             wave_offset: dispatch.wave_offset,
-            surface_thickness: CONTACT_SURFACE_THICKNESS,
-            bilinear_threshold: CONTACT_BILINEAR_THRESHOLD,
-            shadow_contrast: CONTACT_SHADOW_CONTRAST,
+            surface_thickness: settings.thickness,
+            bilinear_threshold: settings.bilinear_threshold,
+            shadow_contrast: settings.contrast,
             near_depth_value: CONTACT_NEAR_DEPTH,
             far_depth_value: CONTACT_FAR_DEPTH,
             width,
             height,
-            _pad: 0,
+            sample_count: settings.step_count,
+            opacity: settings.opacity,
+            _pad: [0; 3],
         }
     }
 }
@@ -731,7 +734,7 @@ mod tests {
         assert_eq!(size_of::<ShadowCascadeUniform>() % 16, 0);
         assert_eq!(size_of::<ShadowCullParams>() % 16, 0);
         assert_eq!(size_of::<ContactShadowParams>() % 16, 0);
-        assert_eq!(size_of::<ContactShadowParams>(), 64);
+        assert_eq!(size_of::<ContactShadowParams>(), 80);
         assert_eq!(size_of::<ShadowMaskParams>() % 16, 0);
         assert_eq!(size_of::<ShadowMaskParams>(), 96);
     }
@@ -1058,5 +1061,26 @@ mod tests {
         assert_eq!((packed >> 2) & 3, 0);
         assert_eq!((packed >> 4) & 3, 2);
         assert_eq!((packed >> 6) & 3, 3);
+    }
+
+    #[test]
+    fn contact_params_carry_settings() {
+        let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
+        let list = build_bend_dispatches(camera.view_projection(16.0 / 9.0), Vec3::Y, 160, 90);
+        let settings = ContactShadows {
+            enabled: true,
+            step_count: 100,
+            thickness: 0.004,
+            contrast: 8.0,
+            bilinear_threshold: 0.5,
+            opacity: 0.25,
+        };
+        let params =
+            ContactShadowParams::for_dispatch(&list, &BendDispatch::default(), &settings, 160, 90);
+        assert_eq!(params.sample_count, 100);
+        assert_eq!(params.surface_thickness, 0.004);
+        assert_eq!(params.shadow_contrast, 8.0);
+        assert_eq!(params.bilinear_threshold, 0.5);
+        assert_eq!(params.opacity, 0.25);
     }
 }

@@ -925,7 +925,7 @@ impl Renderer {
         let (width, height) = (size.width.get(), size.height.get());
         let prepass = view_mode != ViewMode::Wireframe;
         let shadows_active = prepass && settings.shadows && environment.sun.illuminance > 0.0;
-        let contact_active = shadows_active && settings.contact_shadows;
+        let contact_active = shadows_active && settings.contact_shadows.enabled;
         let gtao_active = prepass
             && settings.ambient_occlusion
             && matches!(view_mode, ViewMode::Lit | ViewMode::AmbientOcclusion);
@@ -1089,8 +1089,13 @@ impl Renderer {
         });
         if let Some(list) = &bend_dispatches {
             for (index, dispatch) in list.as_slice().iter().enumerate() {
-                let contact_params =
-                    ContactShadowParams::for_dispatch(list, dispatch, width, height);
+                let contact_params = ContactShadowParams::for_dispatch(
+                    list,
+                    dispatch,
+                    &settings.contact_shadows,
+                    width,
+                    height,
+                );
                 let offset = u64::from(self.contact_shadow_uniform_stride) * index as u64;
                 gpu.queue.write_buffer(
                     &self.contact_shadow_uniforms,
