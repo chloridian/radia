@@ -3,6 +3,7 @@ use std::{
     path::PathBuf,
     process,
     sync::atomic::{AtomicU64, Ordering},
+    thread,
     time::Duration,
 };
 
@@ -81,4 +82,59 @@ fn read_accepts_only_a_valid_file_within_the_limit() {
         fs::write(dir.0.join(FILE_NAME), bytes).expect("writing failed");
         assert_eq!(read(&dir.0).map(|text| text.len()), expected, "{name}");
     }
+}
+
+fn block(dir: &TempDir) -> PathBuf {
+    let blocker = dir.0.join(FILE_NAME);
+    fs::create_dir(&blocker).expect("creating the blocker failed");
+    blocker
+}
+
+fn wait_for_content(dir: &TempDir, expected: &str) {
+    let deadline = Instant::now() + CLOSE_LIMIT;
+    while Instant::now() < deadline {
+        if fs::read_to_string(dir.0.join(FILE_NAME)).is_ok_and(|text| text == expected) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the settings file never held {expected:?}");
+}
+
+#[test]
+fn saver_retries_a_failed_write() {
+    let dir = TempDir::new();
+    let blocker = block(&dir);
+    let saver = Saver::with_retry_delay(dir.0.clone(), Duration::from_millis(10))
+        .expect("starting the saver failed");
+    saver.submit("a 1\n".to_owned());
+    fs::remove_dir(&blocker).expect("removing the blocker failed");
+    wait_for_content(&dir, "a 1\n");
+    saver.close(Instant::now() + CLOSE_LIMIT);
+}
+
+#[test]
+fn newer_submit_replaces_a_failed_text() {
+    let dir = TempDir::new();
+    let blocker = block(&dir);
+    let saver = Saver::with_retry_delay(dir.0.clone(), Duration::from_millis(10))
+        .expect("starting the saver failed");
+    saver.submit("old 1\n".to_owned());
+    saver.submit("new 1\n".to_owned());
+    fs::remove_dir(&blocker).expect("removing the blocker failed");
+    wait_for_content(&dir, "new 1\n");
+    saver.close(Instant::now() + CLOSE_LIMIT);
+    assert_eq!(fs::read_to_string(dir.0.join(FILE_NAME)).expect("reading failed"), "new 1\n");
+}
+
+#[test]
+fn close_makes_a_last_attempt_with_the_failed_text() {
+    let dir = TempDir::new();
+    let blocker = block(&dir);
+    let saver = Saver::with_retry_delay(dir.0.clone(), Duration::from_secs(3600))
+        .expect("starting the saver failed");
+    saver.submit("a 1\n".to_owned());
+    fs::remove_dir(&blocker).expect("removing the blocker failed");
+    saver.close(Instant::now() + CLOSE_LIMIT);
+    assert_eq!(fs::read_to_string(dir.0.join(FILE_NAME)).expect("reading failed"), "a 1\n");
 }
