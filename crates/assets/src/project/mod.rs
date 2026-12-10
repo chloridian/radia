@@ -172,9 +172,8 @@ mod tests {
     fn open_reads_project_from_folder_and_from_manifest() {
         let dir = TempDir::new();
         let manifest = write(&dir.0, "game.proj", "Title: Game\nStartupScene: scenes/main.scn\n");
-        let root = paths::canonical(&dir.0).expect("canonicalizing failed");
         let expected = Project {
-            root,
+            root: dir.0.clone(),
             title: "Game".to_owned(),
             startup: PathBuf::from("scenes").join("main.scn"),
         };
