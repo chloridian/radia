@@ -11,6 +11,7 @@ use crate::{
     gltf::{GltfFile, MAX_JSON_BYTES},
     material::{Image, Material, MaterialTextures, TextureJob, plan_textures},
     model::{CompiledModel, MODEL_IMPORTER_VERSION, compile_model},
+    registry::Asset,
 };
 
 #[derive(Debug)]
@@ -28,10 +29,11 @@ pub struct ModelImport {
 impl Importer {
     pub fn import_model(
         &self,
-        path: &Path,
-        folder: &Path,
+        asset: &Asset,
+        root: &Path,
         cancel: &CancelToken,
     ) -> Result<ModelImport, ImportError> {
+        let path = asset.path.as_path();
         if cancel.is_canceled() {
             return Err(ImportError::Canceled);
         }
@@ -41,7 +43,7 @@ impl Importer {
             .min(MAX_JSON_BYTES);
         let json_peak = json_bytes.saturating_mul(JSON_PEAK_FACTOR);
         let open_reservation = self.budget.reserve(json_peak, cancel).map_err(budget_error)?;
-        let file = GltfFile::open(path, folder)?;
+        let file = GltfFile::open(path, root)?;
         drop(open_reservation);
 
         let materials = file.materials().to_vec();
@@ -63,7 +65,7 @@ impl Importer {
         for buffer_path in file.buffer_paths() {
             sources.push(buffer_path.as_path());
         }
-        let key = self.product_key(&sources, MODEL_IMPORTER_VERSION, &[]);
+        let key = self.product_key(&sources, MODEL_IMPORTER_VERSION, &asset.import.key_bytes());
 
         if cancel.is_canceled() {
             return Err(ImportError::Canceled);
@@ -143,9 +145,14 @@ mod tests {
         budget::CpuBudget,
         cache::Cache,
         material::ImageProblem,
+        registry::{AssetId, ImportSettings},
         test_dir::TempDir,
         test_gltf::{base_bin, base_document, canonical, write_model},
     };
+
+    fn asset(path: &Path) -> Asset {
+        Asset { id: AssetId::generate(), path: path.to_owned(), import: ImportSettings::default() }
+    }
 
     fn write_small_png(path: &Path) {
         let mut out = Vec::new();
@@ -162,13 +169,15 @@ mod tests {
     fn import_model_reads_back_from_cache() {
         let dir = TempDir::new();
         let path = write_model(&dir.0, &base_document(), &base_bin());
-        let folder = canonical(&dir.0);
+        let root = canonical(&dir.0);
         let cache = Cache::open(dir.0.join("cache")).expect("opening cache failed");
         let importer = Importer::new(Some(cache), CpuBudget::new(1 << 30));
         let cancel = CancelToken::new();
 
-        let first = importer.import_model(&path, &folder, &cancel).expect("first import failed");
-        let second = importer.import_model(&path, &folder, &cancel).expect("second import failed");
+        let first =
+            importer.import_model(&asset(&path), &root, &cancel).expect("first import failed");
+        let second =
+            importer.import_model(&asset(&path), &root, &cancel).expect("second import failed");
 
         assert!(!first.from_cache);
         assert!(second.from_cache);
@@ -182,15 +191,17 @@ mod tests {
         let dir = TempDir::new();
         let mut bin = base_bin();
         let path = write_model(&dir.0, &base_document(), &bin);
-        let folder = canonical(&dir.0);
+        let root = canonical(&dir.0);
         let cache = Cache::open(dir.0.join("cache")).expect("opening cache failed");
         let importer = Importer::new(Some(cache), CpuBudget::new(1 << 30));
         let cancel = CancelToken::new();
 
-        let first = importer.import_model(&path, &folder, &cancel).expect("first import failed");
+        let first =
+            importer.import_model(&asset(&path), &root, &cancel).expect("first import failed");
         bin[0..4].copy_from_slice(&2.5f32.to_le_bytes());
         fs::write(dir.0.join("model.bin"), &bin).expect("rewriting buffer failed");
-        let second = importer.import_model(&path, &folder, &cancel).expect("second import failed");
+        let second =
+            importer.import_model(&asset(&path), &root, &cancel).expect("second import failed");
 
         assert!(!first.from_cache);
         assert!(!second.from_cache);
@@ -201,15 +212,17 @@ mod tests {
     fn import_model_works_when_cache_breaks() {
         let dir = TempDir::new();
         let path = write_model(&dir.0, &base_document(), &base_bin());
-        let folder = canonical(&dir.0);
+        let root = canonical(&dir.0);
         let cache_root = dir.0.join("cache");
         let cache = Cache::open(cache_root.clone()).expect("opening cache failed");
         fs::remove_dir_all(cache_root.join("assets")).expect("removing cache assets folder failed");
         let importer = Importer::new(Some(cache), CpuBudget::new(1 << 30));
         let cancel = CancelToken::new();
 
-        let first = importer.import_model(&path, &folder, &cancel).expect("first import failed");
-        let second = importer.import_model(&path, &folder, &cancel).expect("second import failed");
+        let first =
+            importer.import_model(&asset(&path), &root, &cancel).expect("first import failed");
+        let second =
+            importer.import_model(&asset(&path), &root, &cancel).expect("second import failed");
 
         assert!(!first.from_cache);
         assert!(!second.from_cache);
@@ -219,13 +232,14 @@ mod tests {
     fn import_model_stops_when_canceled() {
         let dir = TempDir::new();
         let path = write_model(&dir.0, &base_document(), &base_bin());
-        let folder = canonical(&dir.0);
+        let root = canonical(&dir.0);
         let importer = Importer::new(None, CpuBudget::new(1 << 30));
         let cancel = CancelToken::new();
         cancel.cancel();
 
-        let err =
-            importer.import_model(&path, &folder, &cancel).expect_err("canceled import must fail");
+        let err = importer
+            .import_model(&asset(&path), &root, &cancel)
+            .expect_err("canceled import must fail");
         assert!(matches!(err, ImportError::Canceled));
     }
 
@@ -242,11 +256,12 @@ mod tests {
             "normalTexture": { "index": 1 }
         }]);
         let path = write_model(&dir.0, &doc, &base_bin());
-        let folder = canonical(&dir.0);
+        let root = canonical(&dir.0);
         let importer = Importer::new(None, CpuBudget::new(1 << 30));
 
-        let result =
-            importer.import_model(&path, &folder, &CancelToken::new()).expect("import failed");
+        let result = importer
+            .import_model(&asset(&path), &root, &CancelToken::new())
+            .expect("import failed");
 
         assert_eq!(result.textures, vec![TextureJob::BaseColor { image: canonical(&a_png) }]);
         assert_eq!(result.material_textures[0].base_color, Some(0));
@@ -261,11 +276,12 @@ mod tests {
     fn import_model_keeps_only_output_reserved() {
         let dir = TempDir::new();
         let path = write_model(&dir.0, &base_document(), &base_bin());
-        let folder = canonical(&dir.0);
+        let root = canonical(&dir.0);
         let importer = Importer::new(None, CpuBudget::new(1 << 30));
 
-        let result =
-            importer.import_model(&path, &folder, &CancelToken::new()).expect("import failed");
+        let result = importer
+            .import_model(&asset(&path), &root, &CancelToken::new())
+            .expect("import failed");
         let expected: u64 = result
             .model
             .meshes

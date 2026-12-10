@@ -1,5 +1,3 @@
-use std::mem;
-
 use glam::Mat4;
 use thiserror::Error;
 
@@ -299,27 +297,6 @@ impl CompiledModel {
             })
             .min(MAX_RESERVED_BYTES)
     }
-}
-
-pub(crate) fn write_mesh(out: &mut Vec<u8>, mesh: &CompiledMesh) -> Result<(), PayloadError> {
-    let mut writer = Writer(mem::take(out));
-    let result = writer.mesh(mesh);
-    *out = writer.0;
-    result
-}
-
-pub(crate) fn read_mesh(
-    bytes: &mut LeBytes<'_>,
-    vertices: &mut usize,
-    indices: &mut usize,
-    material_count: usize,
-) -> Result<CompiledMesh, PayloadError> {
-    let mut reader = Reader { bytes: LeBytes(bytes.0), vertices: *vertices, indices: *indices };
-    let mesh = reader.mesh(material_count)?;
-    bytes.0 = reader.bytes.0;
-    *vertices = reader.vertices;
-    *indices = reader.indices;
-    Ok(mesh)
 }
 
 #[cfg(test)]

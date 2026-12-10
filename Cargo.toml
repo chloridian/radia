@@ -60,12 +60,17 @@ hyper-util = { version = "0.1.21", default-features = false, features = [
 ] }
 intel_tex_2 = { version = "0.5.0", default-features = false }
 png = { version = "0.18.1", default-features = false }
+rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
 rmcp = { version = "3.12.0", default-features = false, features = [
     "macros",
     "server",
     "transport-streamable-http-server",
 ] }
 serde = { version = "1.0.230", features = ["derive"] }
+serde-saphyr = { version = "=3.0.0", default-features = false, features = [
+    "deserialize",
+    "serialize",
+] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", default-features = false, features = [
@@ -82,6 +87,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
     "ansi",
     "tracing-log",
 ] }
+uuid = { version = "=1.29.3", default-features = false, features = ["serde", "v4"] }
 wgpu = { version = "30.0.2", default-features = false, features = [
     "std",
     "parking_lot",

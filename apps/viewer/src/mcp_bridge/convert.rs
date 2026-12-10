@@ -1,18 +1,18 @@
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
-use assets::{LibraryMap, RecentMap};
+use assets::ProjectScene;
 use cvars::{Kind, Range, Registry, Source, Value};
 use mcp::{
-    CVarState, CVarValue, CategoryMemory, FrameState, MapEntry, MapList, MapLoadStatus, MapState,
-    MemoryResource, ObjectState, Objects, PassMs, PassResource, Profile, ProfileQuery, Resources,
-    SavedViewState, StatsMs, TextureResource, VramState,
+    CVarState, CVarValue, CategoryMemory, FrameState, MemoryResource, ObjectState, Objects, PassMs,
+    PassResource, Profile, ProfileQuery, Resources, SavedViewState, SceneEntry, SceneList,
+    SceneLoadStatus, SceneState, StatsMs, TextureResource, VramState,
 };
 use profiler::{FrameRecord, GpuFrame, PassMean, Profiler, Stats, Summary, Vram};
 use render::{MemoryCategory, ResourcesSnapshot};
 use world::World;
 
 use crate::{
-    loading::{self, LoadPhase, MapStatus},
+    loading::{self, LoadPhase, SceneStatus},
     settings::Settings,
     views::View,
 };
@@ -60,7 +60,7 @@ pub fn cvar_states(registry: &Registry<Settings>) -> Vec<CVarState> {
                 source: match entry.source {
                     Source::Default => "default",
                     Source::Scalability => "scalability",
-                    Source::Map => "map",
+                    Source::Scene => "scene",
                     Source::User => "user",
                     Source::Session => "session",
                 },
@@ -92,22 +92,22 @@ pub fn capture_target(target: &mcp::CaptureTarget) -> render::CaptureTarget {
     }
 }
 
-pub fn map_target(target: &mcp::MapTarget) -> loading::MapTarget {
+pub fn scene_target(target: &mcp::SceneTarget) -> loading::SceneTarget {
     match target {
-        mcp::MapTarget::Name(name) => loading::MapTarget::Name(name.clone()),
-        mcp::MapTarget::Path(path) => loading::MapTarget::Path(PathBuf::from(path)),
+        mcp::SceneTarget::Name(name) => loading::SceneTarget::Name(name.clone()),
+        mcp::SceneTarget::Path(path) => loading::SceneTarget::Path(PathBuf::from(path)),
     }
 }
 
-pub fn map_status(status: &MapStatus) -> MapState {
-    MapState {
+pub fn scene_status(status: &SceneStatus) -> SceneState {
+    SceneState {
         name: status.name.clone(),
         path: status.path.as_ref().map(|path| path.to_string_lossy().into_owned()),
-        scene: status.scene.map(|id| id.0),
+        load_id: status.load.map(|id| id.0),
         status: match status.phase {
-            LoadPhase::Loading => MapLoadStatus::Loading,
-            LoadPhase::Loaded => MapLoadStatus::Loaded,
-            LoadPhase::Failed => MapLoadStatus::Failed,
+            LoadPhase::Loading => SceneLoadStatus::Loading,
+            LoadPhase::Loaded => SceneLoadStatus::Loaded,
+            LoadPhase::Failed => SceneLoadStatus::Failed,
         },
         jobs_submitted: status.jobs_submitted,
         jobs_waiting: status.jobs_waiting,
@@ -120,24 +120,17 @@ pub fn map_status(status: &MapStatus) -> MapState {
     }
 }
 
-pub fn map_list(maps: &[LibraryMap], recent: &[RecentMap], page: mcp::Page) -> MapList {
-    let entries = maps
+pub fn scene_list(scenes: &[ProjectScene], page: mcp::Page) -> SceneList {
+    let entries = scenes
         .iter()
         .skip(page.offset)
         .take(page.limit)
-        .map(|map| MapEntry {
-            name: map.name.clone(),
-            path: map.path.to_string_lossy().into_owned(),
+        .map(|scene| SceneEntry {
+            name: scene.name.clone(),
+            path: scene.path.to_string_lossy().into_owned(),
         })
         .collect();
-    let recent = recent
-        .iter()
-        .map(|map| MapEntry {
-            name: map.name.clone(),
-            path: map.path.to_string_lossy().into_owned(),
-        })
-        .collect();
-    MapList { total: maps.len(), maps: entries, recent }
+    SceneList { total: scenes.len(), scenes: entries }
 }
 
 pub fn objects(world: &World, page: mcp::Page) -> Objects {

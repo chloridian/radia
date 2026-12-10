@@ -49,7 +49,7 @@ pub enum ConfigError {
     Invalid { file: &'static str, line: usize, name: &'static str, error: ValueError },
     #[error("{file}:{line}: {name} can't be set here")]
     NestedScalability { file: &'static str, line: usize, name: &'static str },
-    #[error("{file}:{line}: {name} is a scene variable; only maps set it")]
+    #[error("{file}:{line}: {name} is a scene variable; only scenes set it")]
     SceneVariable { file: &'static str, line: usize, name: &'static str },
     #[error("no {PRESET_NAME} variable is registered")]
     MissingPreset,

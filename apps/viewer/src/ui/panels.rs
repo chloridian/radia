@@ -6,15 +6,15 @@ use egui::{
 use glam::Vec3;
 use profiler::Profiler;
 use render::{
-    EV100, ILLUMINANCE, SKY_INTENSITY, SKY_ROTATION_DEGREES, SUN_AZIMUTH_DEGREES,
+    EV100, HDRI_INTENSITY, HDRI_ROTATION_DEGREES, ILLUMINANCE, SUN_AZIMUTH_DEGREES,
     SUN_ELEVATION_DEGREES, ToneMapper, ViewMode,
 };
 use world::World;
 
-use super::maps::{self, MapPickerState, PanelAction};
+use super::scenes::{self, PanelAction, ScenePickerState};
 use crate::{
     environment::EnvironmentUiStatus,
-    loading::MapStatus,
+    loading::SceneStatus,
     settings::{FOV_DEGREES, MAX_FPS, Settings},
     views::View,
 };
@@ -47,7 +47,7 @@ pub struct Panels<'a> {
     pub profiler_error: Option<&'a str>,
     pub mcp_error: Option<&'a str>,
     pub mcp_address: Option<SocketAddr>,
-    pub map_status: Option<&'a MapStatus>,
+    pub scene_status: Option<&'a SceneStatus>,
     pub environment: EnvironmentUiStatus<'a>,
     pub views: &'a [View],
     pub benchmark_running: bool,
@@ -61,7 +61,7 @@ pub struct PanelOutput {
 pub fn show_panels(
     ui: &mut egui::Ui,
     panels: &Panels<'_>,
-    picker: &mut MapPickerState,
+    picker: &mut ScenePickerState,
 ) -> PanelOutput {
     let mut edited = *panels.settings;
     let mut actions = Vec::new();
@@ -69,9 +69,9 @@ pub fn show_panels(
         ScrollArea::vertical().show(ui, |ui| {
             status(ui, panels);
             profiler(ui, panels, &mut edited.profiler_window);
-            maps::show_maps(
+            scenes::show_scenes(
                 ui,
-                panels.map_status,
+                panels.scene_status,
                 panels.views,
                 panels.benchmark_running,
                 picker,
@@ -212,15 +212,15 @@ fn settings_editor(
             Grid::new("environment").num_columns(2).show(ui, |ui| {
                 ui.label("Sky intensity");
                 ui.add(
-                    Slider::new(&mut edited.environment.sky_intensity, f32_range(&SKY_INTENSITY))
+                    Slider::new(&mut edited.environment.hdri_intensity, f32_range(&HDRI_INTENSITY))
                         .logarithmic(true),
                 );
                 ui.end_row();
                 ui.label("Sky rotation");
                 ui.add(
                     Slider::new(
-                        &mut edited.environment.sky_rotation_degrees,
-                        f32_range(&SKY_ROTATION_DEGREES),
+                        &mut edited.environment.hdri_rotation_degrees,
+                        f32_range(&HDRI_ROTATION_DEGREES),
                     )
                     .suffix("°"),
                 );

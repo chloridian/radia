@@ -59,8 +59,8 @@ pub use scene::{
 };
 pub use settings::{
     AoSettings, AoTemporalSettings, CascadeSettings, ContactShadowSettings, EV100, Environment,
-    ILLUMINANCE, RENDER_SCALE, RENDER_SIDE, RenderSettings, RenderSize, SKY_INTENSITY,
-    SKY_ROTATION_DEGREES, SUN_AZIMUTH_DEGREES, SUN_ELEVATION_DEGREES, ShadowBiasSettings,
+    HDRI_INTENSITY, HDRI_ROTATION_DEGREES, ILLUMINANCE, RENDER_SCALE, RENDER_SIDE, RenderSettings,
+    RenderSize, SUN_AZIMUTH_DEGREES, SUN_ELEVATION_DEGREES, ShadowBiasSettings,
     ShadowFilterSettings, ShadowSettings, ShadowTemporalSettings, Sun, ToneMapper, ViewMode,
     environment_cvars, render_cvars,
 };

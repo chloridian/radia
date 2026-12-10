@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+assets.workspace = true
 glam.workspace = true
 hecs.workspace = true
 thiserror.workspace = true

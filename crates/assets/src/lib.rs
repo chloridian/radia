@@ -5,16 +5,19 @@ mod gltf;
 mod hdr;
 mod import;
 mod le_bytes;
-mod map;
 mod material;
 mod model;
 mod paths;
+mod project;
+mod registry;
+pub mod scene;
 #[cfg(test)]
 mod test_dir;
 #[cfg(test)]
 mod test_gltf;
 mod texture;
 mod workers;
+mod yaml;
 
 pub use budget::{BudgetError, CpuBudget, Reservation};
 pub use cache::{
@@ -28,15 +31,7 @@ pub use gltf::{
 pub use hdr::{
     DecodedHdr, HdrError, MAX_HDR_BYTES, MAX_HDR_HEIGHT, MAX_HDR_WIDTH, decode_environment_map,
 };
-pub use import::{
-    ImportError, ImportNote, Importer, LoadedCompiledMap, ModelImport, TextureImport,
-};
-pub use map::{
-    CompiledMap, CompiledMapError, CompiledView, CompiledWorld, CompiledWorldNode, Library,
-    LibraryError, LibraryMap, MAP_COMPILER_VERSION, MAX_RECENT_MAPS, MapEnvironment, MapError,
-    MapFile, MapLight, MapStart, NodeMaterial, NodeObject, NodeTexture, RecentMap, RecentMaps,
-    WorldNodeRef, read_map,
-};
+pub use import::{ImportError, ImportNote, Importer, ModelImport, TextureImport};
 pub use material::{
     AlphaMode, Image, ImageProblem, MIN_ROUGHNESS, Material, MaterialTextures, TextureJob,
     TexturePlan, plan_textures,
@@ -47,6 +42,12 @@ pub use model::{
     compile_model,
 };
 pub use paths::PathRule;
+pub use project::{Project, ProjectError, RecentProjects};
+pub use registry::{Asset, AssetId, AssetRegistry, ImportSettings, MetaPolicy, RegistryError};
+pub use scene::{
+    ProjectScene, ProjectSceneError, Scene, SceneError, SceneFile, SceneFileProblem, SceneModel,
+    find_scene, list_scenes, read_scene, write_scene,
+};
 pub use texture::{
     Bake, BlockFormat, Channel, ChannelSource, CompiledLevel, CompiledTexture, DecodedImage,
     ImageHeader, MipChain, MipLevel, NormalLengths, ProcessedNormal, SampleDepth,

@@ -9,7 +9,7 @@ use crate::paths::{self, ResolveError};
 
 pub(super) fn resolve(path: &Path, buffers: &[Buffer]) -> Result<Vec<PathBuf>, GltfError> {
     let Some(folder) = path.parent() else {
-        return Err(GltfError::OutsideFolder { path: path.to_owned() });
+        return Err(GltfError::OutsideProject { path: path.to_owned() });
     };
     let mut resolved = Vec::with_capacity(buffers.len());
     for (index, buffer) in buffers.iter().enumerate() {

@@ -18,8 +18,8 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 
     let uv = (float2(id.xy) + 0.5) / float2(size) * 2.0 - 1.0;
     let direction = cubeFaceDirection(id.z, uv);
-    let equirectUv = equirectangularUv(direction, atmosphereUniforms.skyRotationRadians);
+    let equirectUv = equirectangularUv(direction, atmosphereUniforms.hdriRotationRadians);
     let sampled = environmentEquirect.SampleLevel(environmentSampler, equirectUv, 0.0).rgb;
-    let radiance = clamp(sampled * atmosphereUniforms.skyIntensity, 0.0, maxRadiance);
+    let radiance = clamp(sampled * atmosphereUniforms.hdriIntensity, 0.0, maxRadiance);
     environmentCube.Store(id, float4(radiance, 1.0));
 }

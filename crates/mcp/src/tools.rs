@@ -25,8 +25,8 @@ use crate::{
     queue::Queue,
     request::{
         CVarValue, CameraChange, CaptureArgs, CaptureTarget, Change, ChangeId, ChangeStatus,
-        CompareCapturesArgs, LogLevel, LogQuery, MAX_READ_PIXELS, MapTarget, PAGE_LIMIT,
-        PROFILE_FRAMES, Page, ProfileQuery, Read, ReadPixelsArgs, RenderSizeChange, Reply, Request,
+        CompareCapturesArgs, LogLevel, LogQuery, MAX_READ_PIXELS, PAGE_LIMIT, PROFILE_FRAMES, Page,
+        ProfileQuery, Read, ReadPixelsArgs, RenderSizeChange, Reply, Request, SceneTarget,
         ToolError,
     },
 };
@@ -37,8 +37,8 @@ const WAIT_LIMIT: Duration = Duration::from_secs(60);
 const DEFAULT_PROFILE_FRAMES: u32 = 120;
 const MAX_TEXTURE_NAME: usize = 128;
 const MAX_VIEW_NAME: usize = 128;
-const MAX_MAP_NAME: usize = 128;
-const MAX_MAP_PATH: usize = 1024;
+const MAX_SCENE_NAME: usize = 128;
+const MAX_SCENE_PATH: usize = 1024;
 const MAX_CVAR_NAME: usize = 64;
 const MAX_CVARS_PER_SET: usize = 256;
 
@@ -128,10 +128,12 @@ struct PageArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct OpenMapArgs {
-    #[schemars(description = "Name of a map in the library, or \"test\" for the test scene.")]
+struct OpenSceneArgs {
+    #[schemars(
+        description = "Name of a scene in the open project, or \"test\" for the test scene."
+    )]
     name: Option<String>,
-    #[schemars(description = "Path to a local .map file.")]
+    #[schemars(description = "Path to a .scn file inside the open project.")]
     path: Option<String>,
     #[schemars(description = "Wait until loading finishes before replying. Defaults to false.")]
     wait: Option<bool>,
@@ -197,7 +199,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Gets the current frame, build type, camera, console variables, the open map's saved views, GPU capabilities, device status, benchmark status, render size and draw errors. In dev builds, set check_shaders to run an immediate shader check first."
+        description = "Gets the current frame, build type, camera, console variables, the open scene's cameras, GPU capabilities, device status, benchmark status, render size and draw errors. In dev builds, set check_shaders to run an immediate shader check first."
     )]
     async fn get_state(
         &self,
@@ -220,7 +222,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Moves the camera to one of the open map's saved views by name, or to a position looking in a direction. Stops any camera movement. Returns the change ID and the first frame that uses it."
+        description = "Moves the camera to one of the open scene's cameras by name, or to a position looking in a direction. Stops any camera movement. Returns the change ID and the first frame that uses it."
     )]
     async fn set_camera(
         &self,
@@ -291,7 +293,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Sets console variables for this session. Scene values, such as env.*, last until the next map opens. If any value is invalid, nothing changes. Returns the change ID and the first frame that uses it."
+        description = "Sets console variables for this session. Scene values, such as env.*, last until the next scene opens. If any value is invalid, nothing changes. Returns the change ID and the first frame that uses it."
     )]
     async fn set_cvars(
         &self,
@@ -340,9 +342,9 @@ impl Tools {
     }
 
     #[tool(
-        description = "Lists the maps in the library by name and path, one page at a time, along with recently opened maps."
+        description = "Lists the scenes in the open project by name and path, one page at a time."
     )]
-    async fn list_maps(
+    async fn list_scenes(
         &self,
         Parameters(args): Parameters<PageArgs>,
         cancel: CancellationToken,
@@ -353,36 +355,36 @@ impl Tools {
             )));
         };
         let page = Page { offset: args.offset.unwrap_or(0), limit };
-        self.read(Request::ListMaps(page), cancel).await
+        self.read(Request::ListScenes(page), cancel).await
     }
 
     #[tool(
-        description = "Opens a map from the library by name, or a local .map file by path. The name \"test\" opens the test scene. Reopening the open map reloads changed files. Replies once the map is read and checked; set wait to also wait until loading finishes. The current map stays open if the new one can't be read."
+        description = "Opens a scene from the open project by name, or a .scn file inside the project by path. The name \"test\" opens the test scene. Reopening the open scene reloads changed files. Replies once the scene is read and checked; set wait to also wait until loading finishes. The current scene stays open if the new one can't be read."
     )]
-    async fn open_map(
+    async fn open_scene(
         &self,
-        Parameters(args): Parameters<OpenMapArgs>,
+        Parameters(args): Parameters<OpenSceneArgs>,
         cancel: CancellationToken,
     ) -> Result<CallToolResult, ErrorData> {
         let target = match (args.name, args.path) {
             (Some(name), None) => {
                 if name.is_empty()
-                    || name.len() > MAX_MAP_NAME
+                    || name.len() > MAX_SCENE_NAME
                     || name.contains(['/', '\\', ':', '\0'])
                 {
                     return Ok(failed(&ToolError::InvalidArguments(
                         "name must be 1 to 128 bytes with no '/', '\\', ':' or NUL".to_owned(),
                     )));
                 }
-                MapTarget::Name(name)
+                SceneTarget::Name(name)
             }
             (None, Some(path)) => {
-                if path.is_empty() || path.len() > MAX_MAP_PATH || path.contains('\0') {
+                if path.is_empty() || path.len() > MAX_SCENE_PATH || path.contains('\0') {
                     return Ok(failed(&ToolError::InvalidArguments(
                         "path must be 1 to 1024 bytes with no NUL".to_owned(),
                     )));
                 }
-                MapTarget::Path(path)
+                SceneTarget::Path(path)
             }
             _ => {
                 return Ok(failed(&ToolError::InvalidArguments(
@@ -392,7 +394,7 @@ impl Tools {
         };
         let wait = args.wait.unwrap_or(false);
         let limit = if wait { WAIT_LIMIT } else { DEFAULT_LIMIT };
-        self.call(Request::OpenMap { target, wait }, cancel, limit).await
+        self.call(Request::OpenScene { target, wait }, cancel, limit).await
     }
 
     #[tool(
@@ -404,7 +406,7 @@ impl Tools {
         cancel: CancellationToken,
     ) -> Result<CallToolResult, ErrorData> {
         if let Some(path) = &args.path
-            && (path.is_empty() || path.len() > MAX_MAP_PATH || path.contains('\0'))
+            && (path.is_empty() || path.len() > MAX_SCENE_PATH || path.contains('\0'))
         {
             return Ok(failed(&ToolError::InvalidArguments(
                 "path must be 1 to 1024 bytes with no NUL".to_owned(),
@@ -460,7 +462,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Captures the final image, a view mode, or a copyable render graph texture as a PNG, and saves its raw values for read_pixels and compare_captures. Waits for map loading to finish by default; set wait_for_loading to false to capture straight away. Returns metadata JSON and a PNG image."
+        description = "Captures the final image, a view mode, or a copyable render graph texture as a PNG, and saves its raw values for read_pixels and compare_captures. Waits for scene loading to finish by default; set wait_for_loading to false to capture straight away. Returns metadata JSON and a PNG image."
     )]
     async fn capture(
         &self,
@@ -532,7 +534,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Starts an automated benchmark at 1920x1080 with panels hidden, vsync off and no frame limit. Draws 300 warmup frames and 1800 measured frames along a deterministic path through the open map's saved views. Returns immediately; poll get_benchmark for status and results."
+        description = "Starts an automated benchmark at 1920x1080 with panels hidden, vsync off and no frame limit. Draws 300 warmup frames and 1800 measured frames along a deterministic path through the open scene's cameras. Returns immediately; poll get_benchmark for status and results."
     )]
     async fn start_benchmark(
         &self,
@@ -591,8 +593,8 @@ impl Tools {
             Ok(Reply::State(state)) => json(state),
             Ok(Reply::Change(change, status)) => json(ChangeReply { change, status }),
             Ok(Reply::Objects(objects)) => json(objects),
-            Ok(Reply::Maps(maps)) => json(maps),
-            Ok(Reply::Map(map)) => json(map),
+            Ok(Reply::Scenes(scenes)) => json(scenes),
+            Ok(Reply::Scene(scene)) => json(scene),
             Ok(Reply::Environment(environment)) => json(environment),
             Ok(Reply::Resources(resources)) => json(resources),
             Ok(Reply::Logs(logs)) => json(logs),

@@ -1,11 +1,11 @@
-use std::{collections::HashSet, path::PathBuf};
+use std::{collections::HashSet, f32::consts::FRAC_PI_4, path::PathBuf};
 
 use assets::{
     AlphaMode, BlockFormat, CompiledLevel, CompiledMesh, CompiledModel, CompiledPrimitive,
     CompiledTexture, Instance, Material as AssetMaterial, MaterialTextures, TangentFrame,
     TextureJob, VertexAttributes as AssetVertexAttributes,
 };
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use render::{Material, Texture};
 use world::{TransformError, World};
 
@@ -87,19 +87,52 @@ fn primitives_become_one_mesh_and_object_each() {
     let parts =
         ModelParts { model: &model, materials: &materials, textures: &[], material_textures: &[] };
 
-    let result = assembly.add_model(&mut world, parts).unwrap();
+    let assembled = assembly.add_model(parts).unwrap();
+    let placed = assembled.place(&mut world, Mat4::IDENTITY);
 
-    assert_eq!(result.changes.meshes.len(), 2);
-    assert_eq!(result.changes.objects.len(), 4);
+    assert_eq!(assembled.changes.meshes.len(), 2);
+    assert_eq!(placed.objects.len(), 4);
     assert_eq!(world.snapshot().len(), 4);
-    let mesh_ids: HashSet<_> = result.changes.meshes.iter().map(|(id, _)| *id).collect();
+    let mesh_ids: HashSet<_> = assembled.changes.meshes.iter().map(|(id, _)| *id).collect();
     assert_eq!(mesh_ids.len(), 2);
+}
+
+#[test]
+fn placing_a_model_again_adds_objects_without_meshes_or_materials() {
+    let mut assembly = SceneAssembly::new();
+    let mut world = World::default();
+    let model = CompiledModel {
+        meshes: vec![compiled_mesh(vec![triangle_primitive(Some(0)), triangle_primitive(None)])],
+        instances: vec![instance(0, Mat4::IDENTITY), instance(0, Mat4::IDENTITY)],
+        cameras: Vec::new(),
+        material_count: 1,
+    };
+    let materials = [opaque_material()];
+    let parts =
+        ModelParts { model: &model, materials: &materials, textures: &[], material_textures: &[] };
+    let placements = 5;
+
+    let assembled = assembly.add_model(parts).unwrap();
+    let placed: Vec<_> = (0..placements)
+        .map(|index| {
+            let root = Mat4::from_translation(Vec3::new(index as f32, 0.0, 0.0));
+            assembled.place(&mut world, root)
+        })
+        .collect();
+
+    assert_eq!(assembled.changes.meshes.len(), 2);
+    assert_eq!(assembled.changes.materials.len(), 2);
+    assert!(placed.iter().all(|placed| placed.objects.len() == 4));
+    assert_eq!(world.snapshot().len(), 4 * placements);
+    let used_meshes: HashSet<_> =
+        placed.iter().flat_map(|placed| &placed.objects).map(|object| object.mesh).collect();
+    let assembled_meshes: HashSet<_> = assembled.changes.meshes.iter().map(|(id, _)| *id).collect();
+    assert_eq!(used_meshes, assembled_meshes);
 }
 
 #[test]
 fn ids_stay_unique_across_models() {
     let mut assembly = SceneAssembly::new();
-    let mut world = World::default();
     let model = CompiledModel {
         meshes: vec![compiled_mesh(vec![triangle_primitive(Some(0))])],
         instances: vec![instance(0, Mat4::IDENTITY)],
@@ -117,26 +150,20 @@ fn ids_stay_unique_across_models() {
     }];
 
     let first = assembly
-        .add_model(
-            &mut world,
-            ModelParts {
-                model: &model,
-                materials: &materials,
-                textures: &textures_a,
-                material_textures: &material_textures,
-            },
-        )
+        .add_model(ModelParts {
+            model: &model,
+            materials: &materials,
+            textures: &textures_a,
+            material_textures: &material_textures,
+        })
         .unwrap();
     let second = assembly
-        .add_model(
-            &mut world,
-            ModelParts {
-                model: &model,
-                materials: &materials,
-                textures: &textures_b,
-                material_textures: &material_textures,
-            },
-        )
+        .add_model(ModelParts {
+            model: &model,
+            materials: &materials,
+            textures: &textures_b,
+            material_textures: &material_textures,
+        })
         .unwrap();
 
     let first_tex =
@@ -164,7 +191,6 @@ fn ids_stay_unique_across_models() {
 #[test]
 fn shared_texture_job_is_submitted_once() {
     let mut assembly = SceneAssembly::new();
-    let mut world = World::default();
     let shared = base_color_job("shared.png");
     let model_a = CompiledModel {
         meshes: vec![compiled_mesh(vec![triangle_primitive(Some(0)), triangle_primitive(Some(1))])],
@@ -190,15 +216,12 @@ fn shared_texture_job_is_submitted_once() {
     ];
 
     let first = assembly
-        .add_model(
-            &mut world,
-            ModelParts {
-                model: &model_a,
-                materials: &materials_a,
-                textures: &textures,
-                material_textures: &material_textures_a,
-            },
-        )
+        .add_model(ModelParts {
+            model: &model_a,
+            materials: &materials_a,
+            textures: &textures,
+            material_textures: &material_textures_a,
+        })
         .unwrap();
 
     let model_b = CompiledModel {
@@ -216,15 +239,12 @@ fn shared_texture_job_is_submitted_once() {
     }];
 
     let second = assembly
-        .add_model(
-            &mut world,
-            ModelParts {
-                model: &model_b,
-                materials: &materials_b,
-                textures: &textures,
-                material_textures: &material_textures_b,
-            },
-        )
+        .add_model(ModelParts {
+            model: &model_b,
+            materials: &materials_b,
+            textures: &textures,
+            material_textures: &material_textures_b,
+        })
         .unwrap();
 
     assert_eq!(first.texture_jobs, vec![shared.clone()]);
@@ -246,7 +266,6 @@ fn shared_texture_job_is_submitted_once() {
 #[test]
 fn material_uses_texture_once_it_is_ready() {
     let mut assembly = SceneAssembly::new();
-    let mut world = World::default();
     let base = base_color_job("albedo.png");
     let normal = normal_job("normal.png");
     let model = CompiledModel {
@@ -265,15 +284,12 @@ fn material_uses_texture_once_it_is_ready() {
     }];
 
     let added = assembly
-        .add_model(
-            &mut world,
-            ModelParts {
-                model: &model,
-                materials: &materials,
-                textures: &textures,
-                material_textures: &material_textures,
-            },
-        )
+        .add_model(ModelParts {
+            model: &model,
+            materials: &materials,
+            textures: &textures,
+            material_textures: &material_textures,
+        })
         .unwrap();
 
     assert_eq!(added.changes.materials.len(), 1);
@@ -312,7 +328,6 @@ fn texture_results_change_state_once() {
 
     for (initial, action, expect_some, expected_materials, check_later_add_none) in cases {
         let mut assembly = SceneAssembly::new();
-        let mut world = World::default();
         let job = base_color_job("tex.png");
         let unknown = base_color_job("other.png");
         let model = CompiledModel {
@@ -330,15 +345,12 @@ fn texture_results_change_state_once() {
             occlusion: None,
         }];
         assembly
-            .add_model(
-                &mut world,
-                ModelParts {
-                    model: &model,
-                    materials: &materials,
-                    textures: &textures,
-                    material_textures: &material_textures,
-                },
-            )
+            .add_model(ModelParts {
+                model: &model,
+                materials: &materials,
+                textures: &textures,
+                material_textures: &material_textures,
+            })
             .unwrap();
 
         let target = match initial {
@@ -409,22 +421,74 @@ fn skipped_objects_are_reported() {
             material_count: 1,
         };
         let materials = [material];
-        let result = assembly
-            .add_model(
-                &mut world,
-                ModelParts {
-                    model: &model,
-                    materials: &materials,
-                    textures: &[],
-                    material_textures: &[],
-                },
-            )
+        let assembled = assembly
+            .add_model(ModelParts {
+                model: &model,
+                materials: &materials,
+                textures: &[],
+                material_textures: &[],
+            })
+            .unwrap();
+        let placed = assembled.place(&mut world, Mat4::IDENTITY);
+
+        assert_eq!(assembled.changes.meshes.len(), expected_meshes);
+        assert!(placed.objects.is_empty());
+        assert!(world.snapshot().is_empty());
+        let skipped: Vec<_> = assembled.skipped.iter().chain(&placed.skipped).cloned().collect();
+        assert_eq!(skipped, vec![expected_skipped]);
+    }
+}
+
+#[test]
+fn placement_skips_transforms_it_would_reshape() {
+    let turn = Quat::from_rotation_z(FRAC_PI_4);
+    let stretch = Vec3::new(1.0, 2.0, 3.0);
+    let cases = [
+        ("uniform scale with rotation", Vec3::splat(2.0), Vec3::ONE, turn, None),
+        ("non-uniform scale without rotation", stretch, Vec3::ONE, Quat::IDENTITY, None),
+        ("non-uniform scale and rotation on one node", Vec3::ONE, stretch, turn, None),
+        (
+            "rotated child of a non-uniform parent",
+            Vec3::new(1.0, 2.0, 1.0),
+            Vec3::ONE,
+            turn,
+            Some(TransformError::Sheared),
+        ),
+    ];
+
+    for (name, parent_scale, child_scale, child_rotation, expected) in cases {
+        let root = Mat4::from_scale(parent_scale);
+        let local = Mat4::from_scale_rotation_translation(child_scale, child_rotation, Vec3::ZERO);
+        let mut assembly = SceneAssembly::new();
+        let mut world = World::default();
+        let model = CompiledModel {
+            meshes: vec![compiled_mesh(vec![triangle_primitive(Some(0))])],
+            instances: vec![instance(0, local)],
+            cameras: Vec::new(),
+            material_count: 1,
+        };
+        let materials = [opaque_material()];
+        let assembled = assembly
+            .add_model(ModelParts {
+                model: &model,
+                materials: &materials,
+                textures: &[],
+                material_textures: &[],
+            })
             .unwrap();
 
-        assert_eq!(result.changes.meshes.len(), expected_meshes);
-        assert!(result.changes.objects.is_empty());
-        assert!(world.snapshot().is_empty());
-        assert_eq!(result.skipped, vec![expected_skipped]);
+        let placed = assembled.place(&mut world, root);
+
+        match expected {
+            None => {
+                assert_eq!(placed.objects.len(), 1, "{name}");
+                assert!(placed.skipped.is_empty(), "{name}");
+            }
+            Some(error) => {
+                assert!(placed.objects.is_empty(), "{name}");
+                assert_eq!(placed.skipped, [SkippedObject::Transform { instance: 0, error }]);
+            }
+        }
     }
 }
 
@@ -456,7 +520,6 @@ fn factors_are_clamped_for_the_renderer() {
 
     for material in cases {
         let mut assembly = SceneAssembly::new();
-        let mut world = World::default();
         let model = CompiledModel {
             meshes: vec![compiled_mesh(vec![triangle_primitive(Some(0))])],
             instances: vec![instance(0, Mat4::IDENTITY)],
@@ -465,15 +528,12 @@ fn factors_are_clamped_for_the_renderer() {
         };
         let materials = [material];
         let result = assembly
-            .add_model(
-                &mut world,
-                ModelParts {
-                    model: &model,
-                    materials: &materials,
-                    textures: &[],
-                    material_textures: &[],
-                },
-            )
+            .add_model(ModelParts {
+                model: &model,
+                materials: &materials,
+                textures: &[],
+                material_textures: &[],
+            })
             .unwrap();
 
         let resolved = result.changes.materials[0].1;
@@ -489,7 +549,6 @@ fn factors_are_clamped_for_the_renderer() {
 #[test]
 fn textures_past_the_scene_limit_are_never_submitted() {
     let mut assembly = SceneAssembly::new();
-    let mut world = World::default();
     let count = Texture::MAX_PER_SCENE + 1;
     let textures: Vec<_> =
         (0..count).map(|index| base_color_job(&format!("{index}.png"))).collect();
@@ -510,15 +569,12 @@ fn textures_past_the_scene_limit_are_never_submitted() {
     };
 
     let result = assembly
-        .add_model(
-            &mut world,
-            ModelParts {
-                model: &model,
-                materials: &materials,
-                textures: &textures,
-                material_textures: &material_textures,
-            },
-        )
+        .add_model(ModelParts {
+            model: &model,
+            materials: &materials,
+            textures: &textures,
+            material_textures: &material_textures,
+        })
         .unwrap();
 
     assert_eq!(result.texture_jobs.len(), Texture::MAX_PER_SCENE);
@@ -529,7 +585,6 @@ fn textures_past_the_scene_limit_are_never_submitted() {
 #[test]
 fn occlusion_texture_and_strength_wire_into_material() {
     let mut assembly = SceneAssembly::new();
-    let mut world = World::default();
     let ao_job = TextureJob::Occlusion { image: PathBuf::from("ao.png") };
     let model = CompiledModel {
         meshes: vec![compiled_mesh(vec![triangle_primitive(Some(0))])],
@@ -547,15 +602,12 @@ fn occlusion_texture_and_strength_wire_into_material() {
     }];
 
     let added = assembly
-        .add_model(
-            &mut world,
-            ModelParts {
-                model: &model,
-                materials: &materials,
-                textures: &textures,
-                material_textures: &material_textures,
-            },
-        )
+        .add_model(ModelParts {
+            model: &model,
+            materials: &materials,
+            textures: &textures,
+            material_textures: &material_textures,
+        })
         .unwrap();
     assert_eq!(added.texture_jobs, vec![ao_job.clone()]);
     assert_eq!(added.changes.materials[0].1.occlusion_strength, 0.6);

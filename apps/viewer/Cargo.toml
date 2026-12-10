@@ -16,6 +16,7 @@ mcp.workspace = true
 png.workspace = true
 profiler.workspace = true
 render.workspace = true
+rfd.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

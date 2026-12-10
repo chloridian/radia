@@ -29,11 +29,11 @@ pub(crate) struct GltfFile {
 }
 
 impl GltfFile {
-    pub(crate) fn open(path: &Path, folder: &Path) -> Result<Self, GltfError> {
+    pub(crate) fn open(path: &Path, root: &Path) -> Result<Self, GltfError> {
         let path = paths::canonical(path)
             .map_err(|source| GltfError::Io { path: path.to_owned(), source })?;
-        if !path.starts_with(folder) {
-            return Err(GltfError::OutsideFolder { path });
+        if !path.starts_with(root) {
+            return Err(GltfError::OutsideProject { path });
         }
         let bytes = read_limited(&path)?;
         if bytes.starts_with(GLB_MAGIC) {
@@ -43,7 +43,7 @@ impl GltfFile {
         check_counts(&path, &document)?;
         let materials = materials::read_materials(&path, &document)?;
         let Some(parent) = path.parent() else {
-            return Err(GltfError::OutsideFolder { path });
+            return Err(GltfError::OutsideProject { path });
         };
         let images = materials::read_images(parent, &document.images);
         let primitives = accessors::check_primitives(&path, &document)?;
@@ -90,8 +90,8 @@ impl GltfFile {
     }
 }
 
-pub fn read_gltf(path: &Path, folder: &Path) -> Result<Model, GltfError> {
-    GltfFile::open(path, folder)?.read_model()
+pub fn read_gltf(path: &Path, root: &Path) -> Result<Model, GltfError> {
+    GltfFile::open(path, root)?.read_model()
 }
 
 fn read_limited(path: &Path) -> Result<Vec<u8>, GltfError> {

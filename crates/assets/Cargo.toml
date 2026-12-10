@@ -11,9 +11,11 @@ glam.workspace = true
 intel_tex_2.workspace = true
 png.workspace = true
 serde.workspace = true
+serde-saphyr.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 divan.workspace = true

@@ -240,6 +240,7 @@ pub fn init() -> Arc<LogBuffer> {
         Some(level) => Targets::new().with_default(level),
         None => Targets::new()
             .with_default(LevelFilter::WARN)
+            .with_target("assets", LevelFilter::INFO)
             .with_target("radia", LevelFilter::INFO)
             .with_target("render", LevelFilter::INFO),
     };

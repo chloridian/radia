@@ -1,15 +1,14 @@
-mod map;
 mod model;
 mod texture;
 
 use std::{
+    collections::HashSet,
     fmt::Display,
     io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
-pub use map::LoadedCompiledMap;
 pub use model::ModelImport;
 pub use texture::TextureImport;
 use thiserror::Error;
@@ -17,7 +16,7 @@ use tracing::{debug, warn};
 
 use crate::{
     budget::{BudgetError, CpuBudget},
-    cache::{Cache, ProductKey},
+    cache::{Cache, ProductKey, ProductKind},
     gltf::GltfError,
     material::ImageProblem,
     model::{CompileError, PayloadError},
@@ -70,6 +69,15 @@ impl Importer {
             }
         }
         Some(ProductKey::derive(&hashes, version, settings))
+    }
+
+    pub fn evict_cache(&self, budget_bytes: u64, keep: &HashSet<(ProductKind, ProductKey)>) {
+        let Some(cache) = self.cache.as_ref() else {
+            return;
+        };
+        if let Err(error) = cache.evict(budget_bytes, keep) {
+            self.cache_failed(&error);
+        }
     }
 }
 

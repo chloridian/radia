@@ -8,6 +8,8 @@ A live check runs the engine and proves a change through MCP: capture images, co
 | `cargo run` | Checks that need a visible window: resizing, minimizing, input, the F12 profiler window |
 | `cargo run --release -- --mcp` | Performance. Release builds serve MCP only with `--mcp` |
 
+Radia opens the most recent project, or the built-in test scene when there is none. Pass `-p <project folder or .proj file>` to check against a specific project, such as `cargo run -- --headless -p C:\Dev\.projects\sponza`.
+
 Each one serves MCP on `http://127.0.0.1:47100/mcp`. Only one running instance can hold the port. A second one runs without MCP and shows why in its side panel, so close any other instance first.
 
 Call `get_state` before anything else. It returns the frame ID, camera, settings, saved views, GPU capabilities, device status and any draw error. A draw error means the frame is broken before you've changed anything.

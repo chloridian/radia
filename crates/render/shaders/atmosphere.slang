@@ -37,8 +37,8 @@ public struct AtmosphereUniforms
     public float3 skyViewBasisX;
     public uint skyMode;
     public float3 skyViewBasisZ;
-    public float skyIntensity;
-    public float skyRotationRadians;
+    public float hdriIntensity;
+    public float hdriRotationRadians;
 
     public float3 reconstructViewRay(float2 uv)
     {

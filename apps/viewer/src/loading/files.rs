@@ -6,15 +6,21 @@ use std::{
     time::Duration,
 };
 
-use assets::{Library, LibraryError, LibraryMap, MapError, MapFile, RecentMap, RecentMaps, Wake};
+use assets::{
+    AssetRegistry, MetaPolicy, Project, ProjectScene, ProjectSceneError, RecentProjects, Scene,
+    SceneError, Wake, find_scene, list_scenes,
+};
 use thiserror::Error;
-use tracing::{trace, warn};
+use tracing::{info, trace, warn};
+use world::PreparedScene;
+
+use super::project::save_recent;
 
 pub(super) const MAX_FILE_REQUESTS: usize = 8;
-const TEST_MAP_NAME: &str = "test";
-const SHADOW_TEST_MAP_NAME: &str = "shadow_test";
-const CULLING_STRESS_MAP_NAME: &str = "culling_stress";
-const MAP_SUFFIX: &str = ".map";
+const TEST_SCENE_NAME: &str = "test";
+const SHADOW_TEST_SCENE_NAME: &str = "shadow_test";
+const CULLING_STRESS_SCENE_NAME: &str = "culling_stress";
+const SCENE_SUFFIX: &str = ".scn";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ticket(u64);
@@ -31,17 +37,17 @@ impl Ticket {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MapTarget {
+pub enum SceneTarget {
     Name(String),
     Path(PathBuf),
 }
 
-impl MapTarget {
+impl SceneTarget {
     pub fn from_arg(value: &str) -> Self {
-        if value != TEST_MAP_NAME
-            && value != SHADOW_TEST_MAP_NAME
-            && value != CULLING_STRESS_MAP_NAME
-            && (value.ends_with(MAP_SUFFIX) || value.contains(['/', '\\', ':']))
+        if value != TEST_SCENE_NAME
+            && value != SHADOW_TEST_SCENE_NAME
+            && value != CULLING_STRESS_SCENE_NAME
+            && (value.ends_with(SCENE_SUFFIX) || value.contains(['/', '\\', ':']))
         {
             Self::Path(PathBuf::from(value))
         } else {
@@ -51,11 +57,18 @@ impl MapTarget {
 }
 
 #[derive(Debug)]
-pub enum OpenedMap {
+pub enum OpenedScene {
     Test,
     ShadowTest,
     CullingStress,
-    File(Box<MapFile>),
+    File { scene: Box<Scene>, entities: PreparedScene },
+}
+
+#[derive(Debug)]
+pub struct OpenedProject {
+    pub project: Project,
+    pub scene: OpenedScene,
+    pub recent_projects: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -68,42 +81,64 @@ pub enum OpenError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum RequestError {
-    #[error("too many map requests are waiting")]
+    #[error("too many scene requests are waiting")]
     Busy,
-    #[error("the map file thread stopped")]
+    #[error("the scene file thread stopped")]
     Closed,
 }
 
 #[derive(Debug)]
 pub(super) enum FileRequest {
-    Open { ticket: Ticket, target: MapTarget },
+    Open { ticket: Ticket, target: SceneTarget },
+    OpenProject { ticket: Ticket, path: PathBuf },
     List { ticket: Ticket },
 }
 
 #[derive(Debug)]
 pub(super) enum FileResult {
-    Opened { ticket: Ticket, result: Result<OpenedMap, OpenError>, recent: Vec<RecentMap> },
-    Listed { ticket: Ticket, result: Result<Vec<LibraryMap>, OpenError>, recent: Vec<RecentMap> },
+    Opened { ticket: Ticket, result: Result<OpenedScene, OpenError> },
+    Listed { ticket: Ticket, result: Result<Vec<ProjectScene>, OpenError> },
+    ProjectOpened { ticket: Ticket, result: Result<OpenedProject, OpenError> },
 }
 
-pub(super) struct MapFiles {
+struct OpenProject {
+    project: Project,
+    registry: AssetRegistry,
+}
+
+impl OpenProject {
+    fn scan(project: Project, meta_policy: MetaPolicy) -> Self {
+        let registry = AssetRegistry::scan(&project, meta_policy);
+        Self { project, registry }
+    }
+}
+
+pub(super) struct SceneFiles {
     requests: SyncSender<FileRequest>,
     results: Receiver<FileResult>,
     done: Receiver<()>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl MapFiles {
+impl SceneFiles {
     pub(super) fn start(
-        library: PathBuf,
-        recent_path: Option<PathBuf>,
+        project: Option<Project>,
+        meta_policy: MetaPolicy,
+        recent_projects: RecentProjects,
+        recent_projects_path: Option<PathBuf>,
         wake: Wake,
     ) -> io::Result<Self> {
         let (request_tx, request_rx) = mpsc::sync_channel(MAX_FILE_REQUESTS);
         let (result_tx, result_rx) = mpsc::sync_channel(MAX_FILE_REQUESTS);
         let (done_tx, done_rx) = mpsc::sync_channel(1);
-        let thread = thread::Builder::new().name("map-files".to_owned()).spawn(move || {
-            run_worker(&library, recent_path.as_deref(), &request_rx, &result_tx, &wake, &done_tx)
+        let thread = thread::Builder::new().name("scene-files".to_owned()).spawn(move || {
+            let worker = Worker {
+                open: project.map(|project| OpenProject::scan(project, meta_policy)),
+                meta_policy,
+                recent_projects,
+                recent_projects_path,
+            };
+            run_worker(worker, &request_rx, &result_tx, &wake, &done_tx)
         })?;
         Ok(Self { requests: request_tx, results: result_rx, done: done_rx, thread: Some(thread) })
     }
@@ -120,8 +155,12 @@ impl MapFiles {
         )
     }
 
-    pub(super) fn open(&self, ticket: Ticket, target: MapTarget) -> Result<(), RequestError> {
+    pub(super) fn open(&self, ticket: Ticket, target: SceneTarget) -> Result<(), RequestError> {
         self.send(FileRequest::Open { ticket, target })
+    }
+
+    pub(super) fn open_project(&self, ticket: Ticket, path: PathBuf) -> Result<(), RequestError> {
+        self.send(FileRequest::OpenProject { ticket, path })
     }
 
     pub(super) fn list(&self, ticket: Ticket) -> Result<(), RequestError> {
@@ -147,11 +186,11 @@ impl MapFiles {
         match done.recv_timeout(limit) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {
                 if thread.join().is_err() {
-                    warn!("the map file thread panicked");
+                    warn!("the scene file thread panicked");
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                warn!("the map file thread didn't stop in time");
+                warn!("the scene file thread didn't stop in time");
             }
         }
     }
@@ -164,89 +203,119 @@ impl MapFiles {
     }
 }
 
+struct Worker {
+    open: Option<OpenProject>,
+    meta_policy: MetaPolicy,
+    recent_projects: RecentProjects,
+    recent_projects_path: Option<PathBuf>,
+}
+
+impl Worker {
+    fn handle(&mut self, request: FileRequest) -> FileResult {
+        match request {
+            FileRequest::Open { ticket, target } => {
+                FileResult::Opened { ticket, result: open_target(self.open.as_ref(), &target) }
+            }
+            FileRequest::OpenProject { ticket, path } => {
+                FileResult::ProjectOpened { ticket, result: self.open_project(&path) }
+            }
+            FileRequest::List { ticket } => {
+                FileResult::Listed { ticket, result: list_project_scenes(self.open.as_ref()) }
+            }
+        }
+    }
+
+    fn open_project(&mut self, path: &Path) -> Result<OpenedProject, OpenError> {
+        let project = Project::open(path).map_err(|error| OpenError::Invalid(error.to_string()))?;
+        let open = OpenProject::scan(project, self.meta_policy);
+        let startup = open.project.root().join(open.project.startup());
+        let scene = read_file(&open, &startup).map_err(|error| {
+            OpenError::Invalid(format!(
+                "project \"{}\" has no usable startup scene: {error}",
+                open.project.title()
+            ))
+        })?;
+        info!(title = open.project.title(), root = %open.project.root().display(), "opened project");
+        self.recent_projects.record(open.project.root().to_owned());
+        save_recent(&self.recent_projects, self.recent_projects_path.as_deref());
+        let project = open.project.clone();
+        self.open = Some(open);
+        Ok(OpenedProject {
+            project,
+            scene,
+            recent_projects: self.recent_projects.entries().to_vec(),
+        })
+    }
+}
+
 fn run_worker(
-    library: &Path,
-    recent_path: Option<&Path>,
+    mut worker: Worker,
     requests: &Receiver<FileRequest>,
     results: &SyncSender<FileResult>,
     wake: &Wake,
     done: &SyncSender<()>,
 ) {
-    let mut recent = recent_path.map(RecentMaps::load).unwrap_or_default();
     while let Ok(request) = requests.recv() {
-        let result = match request {
-            FileRequest::Open { ticket, target } => {
-                let result = open_target(library, &target);
-                if let Ok(OpenedMap::File(ref file)) = result {
-                    recent.record(file.name.clone(), file.path.clone());
-                    if let Some(path) = recent_path
-                        && let Err(error) = recent.save(path)
-                    {
-                        warn!(path = %path.display(), %error, "couldn't save recent maps");
-                    }
-                }
-                FileResult::Opened { ticket, result, recent: recent.entries().to_vec() }
-            }
-            FileRequest::List { ticket } => FileResult::Listed {
-                ticket,
-                result: list_library(library),
-                recent: recent.entries().to_vec(),
-            },
-        };
-        if results.send(result).is_err() {
+        if results.send(worker.handle(request)).is_err() {
             break;
         }
         wake();
     }
     if done.send(()).is_err() {
-        trace!("the map file thread finished after its receiver closed");
+        trace!("the scene file thread finished after its receiver closed");
     }
 }
 
-fn open_target(library: &Path, target: &MapTarget) -> Result<OpenedMap, OpenError> {
+fn open_target(open: Option<&OpenProject>, target: &SceneTarget) -> Result<OpenedScene, OpenError> {
     match target {
-        MapTarget::Name(name) if name == TEST_MAP_NAME => Ok(OpenedMap::Test),
-        MapTarget::Name(name) if name == SHADOW_TEST_MAP_NAME => Ok(OpenedMap::ShadowTest),
-        MapTarget::Name(name) if name == CULLING_STRESS_MAP_NAME => Ok(OpenedMap::CullingStress),
-        MapTarget::Name(name) => {
-            let library = match Library::open(library) {
-                Ok(library) => library,
-                Err(LibraryError::Missing { .. }) => {
-                    return Err(OpenError::NotFound(format!(
-                        "map \"{name}\" isn't in the library"
-                    )));
-                }
-                Err(error) => return Err(OpenError::Invalid(error.to_string())),
-            };
-            let path = match library.find(name) {
-                Ok(path) => path,
-                Err(LibraryError::NotFound { .. }) => {
-                    return Err(OpenError::NotFound(format!(
-                        "map \"{name}\" isn't in the library"
-                    )));
-                }
-                Err(error) => return Err(OpenError::Invalid(error.to_string())),
-            };
-            read_file(&path)
+        SceneTarget::Name(name) if name == TEST_SCENE_NAME => Ok(OpenedScene::Test),
+        SceneTarget::Name(name) if name == SHADOW_TEST_SCENE_NAME => Ok(OpenedScene::ShadowTest),
+        SceneTarget::Name(name) if name == CULLING_STRESS_SCENE_NAME => {
+            Ok(OpenedScene::CullingStress)
         }
-        MapTarget::Path(path) => read_file(path),
+        SceneTarget::Name(name) => {
+            let Some(open) = open else {
+                return Err(OpenError::NotFound(format!(
+                    "scene \"{name}\" wasn't found because no project is open"
+                )));
+            };
+            match find_scene(&open.project, name) {
+                Ok(path) => read_file(open, &path),
+                Err(ProjectSceneError::NotFound { .. }) => {
+                    Err(OpenError::NotFound(format!("scene \"{name}\" isn't in the project")))
+                }
+                Err(error) => Err(OpenError::Invalid(error.to_string())),
+            }
+        }
+        SceneTarget::Path(path) => match open {
+            Some(open) => read_file(open, path),
+            None => Err(OpenError::Invalid(format!(
+                "scene {} can't be opened because no project is open",
+                path.display()
+            ))),
+        },
     }
 }
 
-fn read_file(path: &Path) -> Result<OpenedMap, OpenError> {
-    match assets::read_map(path) {
-        Ok(file) => Ok(OpenedMap::File(Box::new(file))),
-        Err(MapError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-            Err(OpenError::NotFound(format!("map {} wasn't found", path.display())))
+fn read_file(open: &OpenProject, path: &Path) -> Result<OpenedScene, OpenError> {
+    let scene = match assets::read_scene(path, &open.project, &open.registry) {
+        Ok(scene) => scene,
+        Err(SceneError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            return Err(OpenError::NotFound(format!("scene {} wasn't found", path.display())));
         }
-        Err(error) => Err(OpenError::Invalid(error.to_string())),
-    }
+        Err(error) => return Err(OpenError::Invalid(error.to_string())),
+    };
+    let entities = PreparedScene::new(&scene.file).map_err(|error| {
+        OpenError::Invalid(format!("scene {} can't be placed: {error}", path.display()))
+    })?;
+    Ok(OpenedScene::File { scene: Box::new(scene), entities })
 }
 
-fn list_library(library: &Path) -> Result<Vec<LibraryMap>, OpenError> {
-    match Library::open(library) {
-        Ok(library) => library.list().map_err(|error| OpenError::Invalid(error.to_string())),
-        Err(LibraryError::Missing { .. }) => Ok(Vec::new()),
-        Err(error) => Err(OpenError::Invalid(error.to_string())),
+fn list_project_scenes(open: Option<&OpenProject>) -> Result<Vec<ProjectScene>, OpenError> {
+    match open {
+        Some(open) => {
+            list_scenes(&open.project).map_err(|error| OpenError::Invalid(error.to_string()))
+        }
+        None => Ok(Vec::new()),
     }
 }

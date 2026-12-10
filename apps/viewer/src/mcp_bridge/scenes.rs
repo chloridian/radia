@@ -2,8 +2,8 @@ use std::mem;
 
 use mcp::{Page, Pending, QUEUE_LIMIT, Reply, ToolError};
 
-use super::map_status;
-use crate::loading::{LoadPhase, MapStatus, OpenId, Ticket};
+use super::scene_status;
+use crate::loading::{LoadPhase, OpenId, SceneStatus, Ticket};
 
 pub trait Responder {
     fn is_abandoned(&self) -> bool;
@@ -20,20 +20,20 @@ impl Responder for Pending {
     }
 }
 
-pub struct MapRequests<P = Pending> {
+pub struct SceneRequests<P = Pending> {
     opens: Vec<(Ticket, P, bool)>,
     lists: Vec<(Ticket, P, Page)>,
     loads: Vec<(OpenId, P)>,
     captures: Vec<P>,
 }
 
-impl<P> Default for MapRequests<P> {
+impl<P> Default for SceneRequests<P> {
     fn default() -> Self {
         Self { opens: Vec::new(), lists: Vec::new(), loads: Vec::new(), captures: Vec::new() }
     }
 }
 
-impl<P: Responder> MapRequests<P> {
+impl<P: Responder> SceneRequests<P> {
     pub fn can_open(&mut self) -> bool {
         self.prune();
         self.opens.len() < QUEUE_LIMIT
@@ -114,7 +114,7 @@ impl<P: Responder> MapRequests<P> {
         Some((pending, page))
     }
 
-    pub fn finish_loads(&mut self, status: Option<&MapStatus>) {
+    pub fn finish_loads(&mut self, status: Option<&SceneStatus>) {
         self.prune();
         let Some(status) = status else {
             return;
@@ -127,7 +127,7 @@ impl<P: Responder> MapRequests<P> {
             if open != status.open {
                 pending.reply(Err(ToolError::Superseded));
             } else if matches!(status.phase, LoadPhase::Loaded | LoadPhase::Failed) {
-                pending.reply(Ok(Reply::Map(Box::new(map_status(status)))));
+                pending.reply(Ok(Reply::Scene(Box::new(scene_status(status)))));
             } else {
                 remaining.push((open, pending));
             }
@@ -170,7 +170,7 @@ impl<P: Responder> MapRequests<P> {
 mod tests {
     use std::sync::mpsc::{self, Receiver, SyncSender};
 
-    use mcp::MapLoadStatus;
+    use mcp::SceneLoadStatus;
 
     use super::*;
 
@@ -196,12 +196,12 @@ mod tests {
         }
     }
 
-    fn map_status_for(open: u64, phase: LoadPhase) -> MapStatus {
-        MapStatus {
+    fn scene_status_for(open: u64, phase: LoadPhase) -> SceneStatus {
+        SceneStatus {
             open: OpenId::new(open),
             name: "sponza".to_owned(),
             path: None,
-            scene: None,
+            load: None,
             phase,
             jobs_submitted: 1,
             jobs_waiting: usize::from(phase == LoadPhase::Loading),
@@ -215,12 +215,12 @@ mod tests {
     }
 
     #[test]
-    fn waiting_open_is_superseded_by_newer_map() {
-        let mut requests = MapRequests::default();
+    fn waiting_open_is_superseded_by_newer_scene() {
+        let mut requests = SceneRequests::default();
         let (pending, reply_rx) = TestPending::pair();
         requests.push_load(OpenId::new(1), pending);
 
-        let newer = map_status_for(2, LoadPhase::Loading);
+        let newer = scene_status_for(2, LoadPhase::Loading);
         requests.finish_loads(Some(&newer));
 
         assert_eq!(reply_rx.try_recv(), Ok(Err(ToolError::Superseded)));
@@ -228,26 +228,26 @@ mod tests {
 
     #[test]
     fn waiting_open_replies_when_loaded() {
-        let mut requests = MapRequests::default();
+        let mut requests = SceneRequests::default();
         let (pending, reply_rx) = TestPending::pair();
         requests.push_load(OpenId::new(1), pending);
 
-        let loading = map_status_for(1, LoadPhase::Loading);
+        let loading = scene_status_for(1, LoadPhase::Loading);
         requests.finish_loads(Some(&loading));
         assert!(reply_rx.try_recv().is_err());
 
-        let loaded = map_status_for(1, LoadPhase::Loaded);
+        let loaded = scene_status_for(1, LoadPhase::Loaded);
         requests.finish_loads(Some(&loaded));
         let reply = reply_rx.try_recv().expect("expected loaded reply");
         assert!(matches!(
             reply,
-            Ok(Reply::Map(state)) if state.name == "sponza" && state.status == MapLoadStatus::Loaded
+            Ok(Reply::Scene(state)) if state.name == "sponza" && state.status == SceneLoadStatus::Loaded
         ));
     }
 
     #[test]
     fn full_list_replies_busy() {
-        let mut requests = MapRequests::default();
+        let mut requests = SceneRequests::default();
         let page = Page { offset: 0, limit: 10 };
         let mut receivers = Vec::with_capacity(QUEUE_LIMIT);
         for index in 0..QUEUE_LIMIT {
@@ -264,7 +264,7 @@ mod tests {
 
     #[test]
     fn parked_captures_wait_while_loading() {
-        let mut requests = MapRequests::default();
+        let mut requests = SceneRequests::default();
         let (pending, reply_rx) = TestPending::pair();
         requests.push_capture(pending);
 
@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn full_capture_list_replies_busy() {
-        let mut requests = MapRequests::default();
+        let mut requests = SceneRequests::default();
         let mut receivers = Vec::with_capacity(QUEUE_LIMIT);
         for _ in 0..QUEUE_LIMIT {
             let (pending, rx) = TestPending::pair();
@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn close_replies_to_parked_captures() {
-        let mut requests = MapRequests::default();
+        let mut requests = SceneRequests::default();
         let (pending, reply_rx) = TestPending::pair();
         requests.push_capture(pending);
 

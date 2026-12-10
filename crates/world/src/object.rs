@@ -1,4 +1,6 @@
-use std::fmt;
+use std::{collections::HashMap, fmt};
+
+use assets::scene::Id;
 
 use crate::transform::Transform;
 
@@ -58,7 +60,9 @@ pub struct Object {
 
 #[derive(Default)]
 pub struct World {
-    entities: hecs::World,
+    pub(crate) entities: hecs::World,
+    pub(crate) index: HashMap<Id, hecs::Entity>,
+    pub(crate) children: HashMap<hecs::Entity, Vec<hecs::Entity>>,
 }
 
 impl World {

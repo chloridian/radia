@@ -8,7 +8,6 @@ pub use compile::{CompileError, compile_model};
 pub use frame::TangentFrame;
 use glam::Mat4;
 pub use payload::PayloadError;
-pub(crate) use payload::{read_mesh, write_mesh};
 
 use crate::material::{Image, Material};
 

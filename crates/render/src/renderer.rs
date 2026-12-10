@@ -998,8 +998,8 @@ impl Renderer {
             solar_irradiance,
             SkyParams {
                 mode: if equirect { SKY_MODE_EQUIRECTANGULAR } else { SKY_MODE_PROCEDURAL },
-                intensity: environment.sky_intensity,
-                rotation_radians: environment.sky_rotation_degrees.to_radians(),
+                intensity: environment.hdri_intensity,
+                rotation_radians: environment.hdri_rotation_degrees.to_radians(),
             },
         );
         gpu.queue.write_buffer(
@@ -1014,8 +1014,8 @@ impl Renderer {
         };
         let ibl_dirty = self.ibl.prepare(
             atmosphere_dirty.sky_view,
-            environment.sky_intensity,
-            environment.sky_rotation_degrees,
+            environment.hdri_intensity,
+            environment.hdri_rotation_degrees,
         );
         let temporal_frame = self.shadow_frame_index % 64;
         if shadows_active {

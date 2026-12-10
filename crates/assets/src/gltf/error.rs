@@ -8,8 +8,8 @@ use crate::paths::PathRule;
 pub enum GltfError {
     #[error("couldn't read {}", path.display())]
     Io { path: PathBuf, source: io::Error },
-    #[error("{} is outside its scene folder", path.display())]
-    OutsideFolder { path: PathBuf },
+    #[error("{} is outside the project", path.display())]
+    OutsideProject { path: PathBuf },
     #[error("{} is larger than 64 MiB", path.display())]
     TooLarge { path: PathBuf },
     #[error("{} is a GLB file, and only .gltf with separate buffers is supported", path.display())]
