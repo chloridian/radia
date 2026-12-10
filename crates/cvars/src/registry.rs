@@ -93,6 +93,7 @@ impl<S: 'static> CVar<S> {
         Self::typed(name, help, Range::Any, C::kind(), field)
     }
 
+    #[must_use]
     pub fn scene(mut self) -> Self {
         self.scene = true;
         self
@@ -246,6 +247,7 @@ impl<T: Copy + Default + 'static> Registry<T> {
 }
 
 impl<T: Copy + 'static> Registry<T> {
+    /// Applies every value or none: a failure leaves the registry unchanged.
     pub fn set<N: AsRef<str>>(
         &mut self,
         layer: Layer,
@@ -265,6 +267,7 @@ impl<T: Copy + 'static> Registry<T> {
         self.commit(layers)
     }
 
+    /// Applies every value or none: a failure leaves the registry unchanged.
     pub fn set_text<N: AsRef<str>, V: AsRef<str>>(
         &mut self,
         layer: Layer,
