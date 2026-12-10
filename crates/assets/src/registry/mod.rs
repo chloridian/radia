@@ -72,18 +72,6 @@ pub struct AssetRegistry {
     paths: HashMap<PathBuf, PathSlot>,
 }
 
-#[derive(Debug)]
-enum Slot {
-    Unique(Asset),
-    Ambiguous { first: PathBuf, second: PathBuf },
-}
-
-#[derive(Debug)]
-enum PathSlot {
-    Id(AssetId),
-    Unusable(String),
-}
-
 impl AssetRegistry {
     pub fn asset(&self, id: AssetId) -> Result<&Asset, RegistryError> {
         match self.assets.get(&id) {
@@ -104,4 +92,16 @@ impl AssetRegistry {
             None => Err(RegistryError::Unregistered { path: path.to_owned() }),
         }
     }
+}
+
+#[derive(Debug)]
+enum Slot {
+    Unique(Asset),
+    Ambiguous { first: PathBuf, second: PathBuf },
+}
+
+#[derive(Debug)]
+enum PathSlot {
+    Id(AssetId),
+    Unusable(String),
 }

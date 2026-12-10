@@ -14,14 +14,6 @@ pub enum Icon {
     ChevronRight,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Caption {
-    Minimize,
-    Maximize,
-    Restore,
-    Close,
-}
-
 impl Icon {
     fn glyph(self) -> char {
         match self {
@@ -33,6 +25,14 @@ impl Icon {
             Self::ChevronRight => '\u{e06f}',
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Caption {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
 }
 
 impl Caption {

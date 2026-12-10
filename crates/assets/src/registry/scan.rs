@@ -36,6 +36,40 @@ struct Walk {
     too_deep: bool,
 }
 
+impl Walk {
+    fn visit(&mut self, dir: &Path, depth: usize) {
+        let entries = match sorted_entries(dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                warn!(path = %dir.display(), %error, "couldn't list a folder while scanning for assets");
+                return;
+            }
+        };
+        let mut folders = Vec::new();
+        for (path, kind) in entries {
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file() && is_referenceable(&path) {
+                if self.files.len() == self.max_assets {
+                    self.full = true;
+                    return;
+                }
+                self.files.push(path);
+            }
+        }
+        for folder in folders {
+            if self.full {
+                return;
+            }
+            if depth >= self.max_depth {
+                self.too_deep = true;
+                return;
+            }
+            self.visit(&folder, depth + 1);
+        }
+    }
+}
+
 impl AssetRegistry {
     pub fn scan(project: &Project, policy: MetaPolicy) -> Self {
         Self::scan_limited(project.root(), policy, MAX_ASSETS, MAX_DEPTH)
@@ -111,40 +145,6 @@ impl AssetRegistry {
             }
         }
         self.paths.insert(path, PathSlot::Id(id));
-    }
-}
-
-impl Walk {
-    fn visit(&mut self, dir: &Path, depth: usize) {
-        let entries = match sorted_entries(dir) {
-            Ok(entries) => entries,
-            Err(error) => {
-                warn!(path = %dir.display(), %error, "couldn't list a folder while scanning for assets");
-                return;
-            }
-        };
-        let mut folders = Vec::new();
-        for (path, kind) in entries {
-            if kind.is_dir() {
-                folders.push(path);
-            } else if kind.is_file() && is_referenceable(&path) {
-                if self.files.len() == self.max_assets {
-                    self.full = true;
-                    return;
-                }
-                self.files.push(path);
-            }
-        }
-        for folder in folders {
-            if self.full {
-                return;
-            }
-            if depth >= self.max_depth {
-                self.too_deep = true;
-                return;
-            }
-            self.visit(&folder, depth + 1);
-        }
     }
 }
 

@@ -27,6 +27,13 @@ pub enum AppEvent {
     DialogClosed,
 }
 
+enum State {
+    Starting,
+    Running(Box<Viewer>),
+    Failed { window: Option<Arc<Window>>, timed_out: bool },
+    Closed,
+}
+
 pub struct App {
     proxy: EventLoopProxy<AppEvent>,
     logs: Arc<LogBuffer>,
@@ -34,13 +41,6 @@ pub struct App {
     woken: Arc<AtomicBool>,
     state: State,
     exit_code: ExitCode,
-}
-
-enum State {
-    Starting,
-    Running(Box<Viewer>),
-    Failed { window: Option<Arc<Window>>, timed_out: bool },
-    Closed,
 }
 
 impl App {

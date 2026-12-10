@@ -59,6 +59,8 @@ Entities:
       Fov: 60.0
 ";
 
+type Check = fn(&SceneError) -> bool;
+
 struct Fixture {
     dir: TempDir,
     project: Project,
@@ -125,8 +127,6 @@ fn entity(number: u32, extra: &str) -> String {
 fn child(number: u32, parent: u32) -> String {
     entity(number, &format!("Parent: {}", id(parent)))
 }
-
-type Check = fn(&SceneError) -> bool;
 
 fn invalid(error: &SceneError, check: fn(&SceneFileProblem) -> bool) -> bool {
     matches!(error, SceneError::Invalid { source, .. } if check(source))

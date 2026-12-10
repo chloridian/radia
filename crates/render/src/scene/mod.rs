@@ -1,8 +1,6 @@
 mod geometry;
 mod gpu;
 mod index;
-#[cfg(test)]
-mod index_tests;
 mod table;
 mod texture;
 mod uploads;
@@ -164,3 +162,6 @@ pub enum SceneError {
     #[error("the GPU device was lost while uploading the scene")]
     DeviceLost,
 }
+
+#[cfg(test)]
+mod index_tests;

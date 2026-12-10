@@ -18,6 +18,21 @@ pub struct Stats {
     pub max: Duration,
 }
 
+impl Stats {
+    pub fn of(values: &mut [Duration]) -> Option<Self> {
+        let count = u32::try_from(values.len()).ok().filter(|&count| count > 0)?;
+        values.sort_unstable();
+        let total: Duration = values.iter().sum();
+        Some(Self {
+            mean: total / count,
+            p50: nearest_rank(values, 50),
+            p95: nearest_rank(values, 95),
+            p99: nearest_rank(values, 99),
+            max: values[values.len() - 1],
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PassMean {
     pub name: &'static str,
@@ -38,21 +53,6 @@ pub struct Summary {
     pub gpu_missing: usize,
     pub dropped_timings: u64,
     pub passes: Vec<PassMean>,
-}
-
-impl Stats {
-    pub fn of(values: &mut [Duration]) -> Option<Self> {
-        let count = u32::try_from(values.len()).ok().filter(|&count| count > 0)?;
-        values.sort_unstable();
-        let total: Duration = values.iter().sum();
-        Some(Self {
-            mean: total / count,
-            p50: nearest_rank(values, 50),
-            p95: nearest_rank(values, 95),
-            p99: nearest_rank(values, 99),
-            max: values[values.len() - 1],
-        })
-    }
 }
 
 impl Summary {

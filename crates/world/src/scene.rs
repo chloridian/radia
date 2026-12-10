@@ -41,14 +41,6 @@ pub struct PreparedScene {
     entities: Vec<Prepared>,
 }
 
-#[derive(Clone, Debug)]
-struct Prepared {
-    source: Entity,
-    transform: Transform,
-    matrix: Affine3A,
-    parent: Option<usize>,
-}
-
 impl PreparedScene {
     pub fn new(file: &SceneFile) -> Result<Self, SceneEntityError> {
         file.check()?;
@@ -102,6 +94,14 @@ impl PreparedScene {
             .find(|prepared| prepared.source.id == id)
             .map(|prepared| prepared.matrix)
     }
+}
+
+#[derive(Clone, Debug)]
+struct Prepared {
+    source: Entity,
+    transform: Transform,
+    matrix: Affine3A,
+    parent: Option<usize>,
 }
 
 impl World {

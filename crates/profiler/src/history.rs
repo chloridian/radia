@@ -39,12 +39,6 @@ pub struct History {
     revision: u64,
 }
 
-impl Default for History {
-    fn default() -> Self {
-        Self { records: VecDeque::with_capacity(HISTORY_FRAMES), revision: 0 }
-    }
-}
-
 impl History {
     pub fn push(&mut self, record: FrameRecord) {
         if self.records.len() == HISTORY_FRAMES {
@@ -109,6 +103,12 @@ impl History {
 
     fn index(&self, frame: RecordedFrame) -> Option<usize> {
         self.records.binary_search_by_key(&frame, |record| record.frame).ok()
+    }
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self { records: VecDeque::with_capacity(HISTORY_FRAMES), revision: 0 }
     }
 }
 

@@ -1,16 +1,6 @@
 mod files;
-#[cfg(test)]
-mod files_tests;
 mod load;
-#[cfg(test)]
-mod load_tests;
-#[cfg(test)]
-mod mod_tests;
 mod project;
-#[cfg(test)]
-mod project_tests;
-#[cfg(test)]
-mod test_dir;
 
 #[cfg(test)]
 use std::sync::mpsc::SyncSender;
@@ -717,3 +707,14 @@ fn open_cache() -> (Option<Cache>, Option<PathBuf>) {
         }
     }
 }
+
+#[cfg(test)]
+mod files_tests;
+#[cfg(test)]
+mod load_tests;
+#[cfg(test)]
+mod mod_tests;
+#[cfg(test)]
+mod project_tests;
+#[cfg(test)]
+mod test_dir;

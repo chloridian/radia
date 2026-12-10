@@ -6,31 +6,6 @@ use crate::{
     field::{Enumeration, Level},
 };
 
-fn cvars() -> Vec<CVar<Settings>> {
-    vec![
-        CVar::bool("a.enabled", "Enabled.", |s| &mut s.enabled),
-        CVar::int("a.count", "Count.", 1..=8, |s| &mut s.count),
-        CVar::float("a.scale", "Scale.", 0.0..=2.0, |s| &mut s.scale),
-        CVar::enumeration("a.mode", "Mode.", |s| &mut s.mode),
-        CVar::vec3("a.tint", "Tint.", 0.0..=1.0, |s| &mut s.tint),
-        CVar::vec2("a.offset", "Offset.", 0.0..=1.0, |s| &mut s.offset),
-        CVar::vec4("a.rect", "Rect.", 0.0..=1.0, |s| &mut s.rect),
-        CVar::color("a.color", "Color.", |s| &mut s.color),
-    ]
-}
-
-fn scene() -> Vec<CVar<Settings>> {
-    vec![CVar::float("env.level", "Level.", 0.0..=10.0, |s: &mut Settings| &mut s.level).scene()]
-}
-
-fn scalability_cvars() -> Vec<CVar<Settings>> {
-    vec![
-        CVar::enumeration("sg.preset", "Preset.", |s| &mut s.preset),
-        CVar::enumeration("sg.group", "Group.", |s| &mut s.group),
-        CVar::enumeration("sg.second", "Second group.", |s| &mut s.second),
-    ]
-}
-
 const DEFAULTS: &str = "a.enabled true
 a.count 1
 a.scale 1
@@ -104,23 +79,6 @@ struct Settings {
     second: Level,
 }
 
-fn declared() -> Settings {
-    Settings {
-        enabled: true,
-        count: 1,
-        scale: 1.0,
-        mode: Mode::Fast,
-        tint: Vec3::ONE,
-        offset: Vec2::new(0.5, 0.5),
-        rect: Vec4::new(0.0, 0.0, 1.0, 1.0),
-        color: Vec3::new(1.0, 0.5, 0.0),
-        level: 1.0,
-        preset: Level::Medium,
-        group: Level::Medium,
-        second: Level::Medium,
-    }
-}
-
 #[derive(Clone)]
 struct Files {
     defaults: String,
@@ -160,6 +118,48 @@ impl Files {
             ],
             &config,
         )
+    }
+}
+
+fn cvars() -> Vec<CVar<Settings>> {
+    vec![
+        CVar::bool("a.enabled", "Enabled.", |s| &mut s.enabled),
+        CVar::int("a.count", "Count.", 1..=8, |s| &mut s.count),
+        CVar::float("a.scale", "Scale.", 0.0..=2.0, |s| &mut s.scale),
+        CVar::enumeration("a.mode", "Mode.", |s| &mut s.mode),
+        CVar::vec3("a.tint", "Tint.", 0.0..=1.0, |s| &mut s.tint),
+        CVar::vec2("a.offset", "Offset.", 0.0..=1.0, |s| &mut s.offset),
+        CVar::vec4("a.rect", "Rect.", 0.0..=1.0, |s| &mut s.rect),
+        CVar::color("a.color", "Color.", |s| &mut s.color),
+    ]
+}
+
+fn scene() -> Vec<CVar<Settings>> {
+    vec![CVar::float("env.level", "Level.", 0.0..=10.0, |s: &mut Settings| &mut s.level).scene()]
+}
+
+fn scalability_cvars() -> Vec<CVar<Settings>> {
+    vec![
+        CVar::enumeration("sg.preset", "Preset.", |s| &mut s.preset),
+        CVar::enumeration("sg.group", "Group.", |s| &mut s.group),
+        CVar::enumeration("sg.second", "Second group.", |s| &mut s.second),
+    ]
+}
+
+fn declared() -> Settings {
+    Settings {
+        enabled: true,
+        count: 1,
+        scale: 1.0,
+        mode: Mode::Fast,
+        tint: Vec3::ONE,
+        offset: Vec2::new(0.5, 0.5),
+        rect: Vec4::new(0.0, 0.0, 1.0, 1.0),
+        color: Vec3::new(1.0, 0.5, 0.0),
+        level: 1.0,
+        preset: Level::Medium,
+        group: Level::Medium,
+        second: Level::Medium,
     }
 }
 

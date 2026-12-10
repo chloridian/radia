@@ -48,12 +48,6 @@ pub struct Profiler {
     workers: Workers,
 }
 
-impl Default for Profiler {
-    fn default() -> Self {
-        Self::with_workers(Workers::connect())
-    }
-}
-
 impl Profiler {
     fn with_workers(workers: Workers) -> Self {
         Self {
@@ -150,6 +144,12 @@ impl Profiler {
         let bytes = memory::process_memory();
         self.ram = Some(RamSample { read_at: now, bytes });
         bytes
+    }
+}
+
+impl Default for Profiler {
+    fn default() -> Self {
+        Self::with_workers(Workers::connect())
     }
 }
 

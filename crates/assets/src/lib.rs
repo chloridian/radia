@@ -11,10 +11,6 @@ mod paths;
 mod project;
 mod registry;
 pub mod scene;
-#[cfg(test)]
-mod test_dir;
-#[cfg(test)]
-mod test_gltf;
 mod texture;
 mod workers;
 mod yaml;
@@ -59,3 +55,8 @@ pub use workers::{
     AssetWorkers, CloseOutcome, HANDOFF_CAPACITY, JOB_CAPACITY, Job, Loaded, SceneId, SubmitError,
     Wake,
 };
+
+#[cfg(test)]
+mod test_dir;
+#[cfg(test)]
+mod test_gltf;

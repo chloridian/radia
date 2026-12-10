@@ -1,14 +1,8 @@
 #[cfg(any(debug_assertions, test))]
 mod compile;
-#[cfg(test)]
-mod compile_tests;
 mod diagnostics;
 #[cfg(debug_assertions)]
 mod files;
-#[cfg(test)]
-mod frame_decode_tests;
-#[cfg(test)]
-mod reflection_tests;
 #[cfg(debug_assertions)]
 mod reload;
 mod sources;
@@ -110,3 +104,10 @@ pub(crate) fn create_module(
 fn join_messages(messages: &[ShaderMessage]) -> String {
     messages.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
 }
+
+#[cfg(test)]
+mod compile_tests;
+#[cfg(test)]
+mod frame_decode_tests;
+#[cfg(test)]
+mod reflection_tests;

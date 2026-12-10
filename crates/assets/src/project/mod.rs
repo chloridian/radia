@@ -54,13 +54,6 @@ pub struct Project {
     startup: PathBuf,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "PascalCase")]
-struct Manifest {
-    title: String,
-    startup_scene: String,
-}
-
 impl Project {
     pub fn open(path: &Path) -> Result<Self, ProjectError> {
         let io_error = |source| ProjectError::Io { path: path.to_owned(), source };
@@ -106,6 +99,13 @@ impl Project {
     pub fn startup(&self) -> &Path {
         &self.startup
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "PascalCase")]
+struct Manifest {
+    title: String,
+    startup_scene: String,
 }
 
 fn is_manifest_name(path: &Path) -> bool {

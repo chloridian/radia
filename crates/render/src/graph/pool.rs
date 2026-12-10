@@ -54,12 +54,6 @@ pub(crate) struct TexturePool {
     freed: Vec<PooledTextureId>,
 }
 
-impl Default for TexturePool {
-    fn default() -> Self {
-        Self { textures: Vec::new(), frame: 0, next_id: PooledTextureId::FIRST, freed: Vec::new() }
-    }
-}
-
 impl TexturePool {
     pub(crate) fn count(&self) -> usize {
         self.textures.len()
@@ -165,6 +159,12 @@ impl TexturePool {
                 index += 1;
             }
         }
+    }
+}
+
+impl Default for TexturePool {
+    fn default() -> Self {
+        Self { textures: Vec::new(), frame: 0, next_id: PooledTextureId::FIRST, freed: Vec::new() }
     }
 }
 

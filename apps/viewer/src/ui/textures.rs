@@ -12,6 +12,24 @@ pub struct TextureChanges {
     free: Vec<TextureId>,
 }
 
+impl TextureChanges {
+    pub fn take(delta: &mut TexturesDelta) -> Self {
+        let set = mem::take(&mut delta.set)
+            .into_iter()
+            .flat_map(|(id, deltas)| deltas.into_iter().map(move |delta| (id, delta)))
+            .collect();
+        Self { set, free: mem::take(&mut delta.free).into_iter().collect() }
+    }
+
+    pub fn set(&self) -> &[(TextureId, ImageDelta)] {
+        &self.set
+    }
+
+    pub fn free(&self) -> &[TextureId] {
+        &self.free
+    }
+}
+
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum TextureError {
     #[error("egui textures would need more than {} MiB", BUDGET_BYTES >> 20)]
@@ -31,24 +49,6 @@ struct Stored {
 pub struct TextureCopies {
     copies: HashMap<TextureId, Stored>,
     bytes: usize,
-}
-
-impl TextureChanges {
-    pub fn take(delta: &mut TexturesDelta) -> Self {
-        let set = mem::take(&mut delta.set)
-            .into_iter()
-            .flat_map(|(id, deltas)| deltas.into_iter().map(move |delta| (id, delta)))
-            .collect();
-        Self { set, free: mem::take(&mut delta.free).into_iter().collect() }
-    }
-
-    pub fn set(&self) -> &[(TextureId, ImageDelta)] {
-        &self.set
-    }
-
-    pub fn free(&self) -> &[TextureId] {
-        &self.free
-    }
 }
 
 impl TextureCopies {

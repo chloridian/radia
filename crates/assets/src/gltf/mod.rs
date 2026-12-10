@@ -5,8 +5,6 @@ mod error;
 mod materials;
 mod nodes;
 mod read;
-#[cfg(test)]
-mod read_tests;
 
 pub use error::{
     AccessorProblem, Attribute, BufferProblem, CameraProblem, GltfError, Limit, MaterialProblem,
@@ -40,6 +38,8 @@ fn hex_value(digit: u8) -> Option<u8> {
     char::from(digit).to_digit(16).and_then(|value| u8::try_from(value).ok())
 }
 
+#[cfg(test)]
+mod read_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

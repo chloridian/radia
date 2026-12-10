@@ -9,6 +9,14 @@ pub(crate) enum CfgLine<'a> {
     Entry { name: &'a str, value: &'a str, line: usize },
 }
 
+impl CfgLine<'_> {
+    pub(crate) fn line(&self) -> usize {
+        match *self {
+            Self::Section { line, .. } | Self::Entry { line, .. } => line,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 #[error("{reason}")]
 pub(crate) struct CfgError {
@@ -26,14 +34,6 @@ pub(crate) enum CfgReason {
     MalformedSection,
     #[error("the entry has no value")]
     MissingValue,
-}
-
-impl CfgLine<'_> {
-    pub(crate) fn line(&self) -> usize {
-        match *self {
-            Self::Section { line, .. } | Self::Entry { line, .. } => line,
-        }
-    }
 }
 
 pub(crate) fn parse(text: &str) -> Result<Vec<CfgLine<'_>>, CfgError> {

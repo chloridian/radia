@@ -27,12 +27,6 @@ pub struct SceneRequests<P = Pending> {
     captures: Vec<P>,
 }
 
-impl<P> Default for SceneRequests<P> {
-    fn default() -> Self {
-        Self { opens: Vec::new(), lists: Vec::new(), loads: Vec::new(), captures: Vec::new() }
-    }
-}
-
 impl<P: Responder> SceneRequests<P> {
     pub fn can_open(&mut self) -> bool {
         self.prune();
@@ -163,6 +157,12 @@ impl<P: Responder> SceneRequests<P> {
         self.lists.retain(|(_, pending, _)| !pending.is_abandoned());
         self.loads.retain(|(_, pending)| !pending.is_abandoned());
         self.captures.retain(|pending| !pending.is_abandoned());
+    }
+}
+
+impl<P> Default for SceneRequests<P> {
+    fn default() -> Self {
+        Self { opens: Vec::new(), lists: Vec::new(), loads: Vec::new(), captures: Vec::new() }
     }
 }
 

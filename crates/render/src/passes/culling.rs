@@ -95,17 +95,6 @@ pub(crate) struct CullParams {
     pub(crate) _pad: [u32; 3],
 }
 
-pub(crate) struct CullFrameInput<'c> {
-    pub(crate) camera: &'c Camera,
-    pub(crate) aspect: f32,
-    pub(crate) hiz_width: u32,
-    pub(crate) hiz_height: u32,
-    pub(crate) hiz_mips: u32,
-    pub(crate) object_count: u32,
-    pub(crate) list_stride: u32,
-    pub(crate) multi_draw_count: bool,
-}
-
 impl CullParams {
     pub(crate) fn pair(input: &CullFrameInput<'_>) -> (Self, Self) {
         let view =
@@ -136,6 +125,17 @@ impl CullParams {
         let phase2 = Self { flags: base_flags | CULL_PHASE_2 | CULL_HIZ_ENABLED, ..phase1 };
         (phase1, phase2)
     }
+}
+
+pub(crate) struct CullFrameInput<'c> {
+    pub(crate) camera: &'c Camera,
+    pub(crate) aspect: f32,
+    pub(crate) hiz_width: u32,
+    pub(crate) hiz_height: u32,
+    pub(crate) hiz_mips: u32,
+    pub(crate) object_count: u32,
+    pub(crate) list_stride: u32,
+    pub(crate) multi_draw_count: bool,
 }
 
 #[derive(Clone)]
@@ -228,6 +228,14 @@ impl HiZBuild {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HiZTexels {
+    mip: u32,
+    min: [u32; 2],
+    max: [u32; 2],
+}
+
 #[must_use]
 pub(crate) fn world_bounding_sphere(
     transform: &Affine3A,
@@ -278,14 +286,6 @@ pub(crate) fn hiz_mip_count(width: u32, height: u32) -> u32 {
 pub(crate) fn hiz_mip_size(width: u32, height: u32, mip: u32) -> (u32, u32) {
     let shift = mip.min(u32::BITS - 1);
     ((width >> shift).max(1), (height >> shift).max(1))
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct HiZTexels {
-    mip: u32,
-    min: [u32; 2],
-    max: [u32; 2],
 }
 
 #[cfg(test)]

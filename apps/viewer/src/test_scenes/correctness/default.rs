@@ -33,6 +33,46 @@ pub enum TestSceneError {
     ZeroNormal,
 }
 
+#[derive(Default)]
+struct Builder {
+    world: World,
+    materials: Vec<Material>,
+}
+
+impl Builder {
+    fn material(&mut self, base_color: Vec3, metallic: f32, roughness: f32) -> MaterialKey {
+        self.materials.push(Material {
+            base_color,
+            metallic,
+            roughness,
+            normal_scale: 1.0,
+            occlusion_strength: 1.0,
+            base_color_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            occlusion_texture: None,
+        });
+        MaterialKey::new(index(self.materials.len() - 1))
+    }
+
+    fn object(&mut self, mesh: MeshKey, material: MaterialKey, transform: Transform) -> ObjectId {
+        self.world.spawn(transform, Model { mesh, material })
+    }
+
+    fn sphere(
+        &mut self,
+        center: Vec3,
+        radius: f32,
+        color: Vec3,
+        metallic: f32,
+        roughness: f32,
+    ) -> Result<(), TransformError> {
+        let material = self.material(color, metallic, roughness);
+        self.object(SPHERE, material, Transform::new(center, Quat::IDENTITY, Vec3::splat(radius))?);
+        Ok(())
+    }
+}
+
 pub fn views() -> Vec<View> {
     let entries = [
         ("Overview", Vec3::new(0.0, 4.0, 10.0), Vec3::new(0.0, 0.5, -0.5)),
@@ -128,46 +168,6 @@ pub fn build() -> Result<TestScene, TestSceneError> {
         world: scene.world,
         assets: Assets { meshes, materials: scene.materials, dynamic: Vec::new() },
     })
-}
-
-#[derive(Default)]
-struct Builder {
-    world: World,
-    materials: Vec<Material>,
-}
-
-impl Builder {
-    fn material(&mut self, base_color: Vec3, metallic: f32, roughness: f32) -> MaterialKey {
-        self.materials.push(Material {
-            base_color,
-            metallic,
-            roughness,
-            normal_scale: 1.0,
-            occlusion_strength: 1.0,
-            base_color_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            occlusion_texture: None,
-        });
-        MaterialKey::new(index(self.materials.len() - 1))
-    }
-
-    fn object(&mut self, mesh: MeshKey, material: MaterialKey, transform: Transform) -> ObjectId {
-        self.world.spawn(transform, Model { mesh, material })
-    }
-
-    fn sphere(
-        &mut self,
-        center: Vec3,
-        radius: f32,
-        color: Vec3,
-        metallic: f32,
-        roughness: f32,
-    ) -> Result<(), TransformError> {
-        let material = self.material(color, metallic, roughness);
-        self.object(SPHERE, material, Transform::new(center, Quat::IDENTITY, Vec3::splat(radius))?);
-        Ok(())
-    }
 }
 
 fn index(value: usize) -> u32 {

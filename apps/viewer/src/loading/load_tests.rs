@@ -14,13 +14,13 @@ use world::{PreparedScene, World};
 
 use super::load::SceneLoad;
 
-fn test_asset(path: PathBuf) -> Asset {
-    Asset { id: AssetId::generate(), path, import: ImportSettings::default() }
-}
-
 struct TestScene {
     scene: Scene,
     entities: PreparedScene,
+}
+
+fn test_asset(path: PathBuf) -> Asset {
+    Asset { id: AssetId::generate(), path, import: ImportSettings::default() }
 }
 
 fn test_scene(models: &[(&str, f32)]) -> TestScene {

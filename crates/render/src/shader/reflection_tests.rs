@@ -34,6 +34,13 @@ struct Layout {
     fields: Vec<(String, usize)>,
 }
 
+struct Reflected {
+    program: &'static str,
+    name: String,
+    size: usize,
+    fields: Vec<(String, usize)>,
+}
+
 fn camel_case(snake: &str) -> String {
     let mut camel = String::new();
     let mut upper = false;
@@ -276,13 +283,6 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
             },
         ),
     ])
-}
-
-struct Reflected {
-    program: &'static str,
-    name: String,
-    size: usize,
-    fields: Vec<(String, usize)>,
 }
 
 fn uniform_size(value: &Value) -> Option<usize> {

@@ -49,144 +49,6 @@ pub(crate) struct Tools {
     changes: Arc<AtomicU64>,
     tool_router: ToolRouter<Self>,
 }
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct GetStateArgs {
-    #[schemars(
-        description = "In dev builds, run an immediate shader check before reading state so draw_error reflects the latest shader files. Ignored in release builds. Defaults to false."
-    )]
-    check_shaders: Option<bool>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct GetCVarsArgs {
-    #[schemars(description = "Only variables whose name starts with this, such as \"r.shadow\".")]
-    prefix: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct SetCVarsArgs {
-    #[schemars(
-        description = "Variable names from get_cvars, mapped to true/false, a number or a string."
-    )]
-    values: BTreeMap<String, CVarValue>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ResetCVarsArgs {
-    #[schemars(
-        description = "Also clear the user's own settings, back to the defaults. Defaults to false."
-    )]
-    user: Option<bool>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct GetChangeArgs {
-    #[schemars(description = "The change ID returned by a tool that changed something.")]
-    change: ChangeId,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct SetCameraArgs {
-    #[schemars(
-        description = "Name of a saved view from get_state. Use this or position and forward, not both."
-    )]
-    view: Option<String>,
-    #[schemars(description = "Position in meters, at most 10 km from the origin.")]
-    position: Option<[f32; 3]>,
-    #[schemars(description = "Direction to look in. Can't be zero; pitch is limited to 89°.")]
-    forward: Option<[f32; 3]>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct SetRenderSizeArgs {
-    #[schemars(
-        description = "Fixed render width in pixels, from 256 to 4096. Give with height, or omit both to follow the window."
-    )]
-    width: Option<u32>,
-    #[schemars(
-        description = "Fixed render height in pixels, from 256 to 4096. Give with width, or omit both to follow the window."
-    )]
-    height: Option<u32>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct PageArgs {
-    #[schemars(description = "Index of the first object. Defaults to 0.")]
-    offset: Option<usize>,
-    #[schemars(description = "Objects to return, from 1 to 100. Defaults to 100.")]
-    limit: Option<usize>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct OpenSceneArgs {
-    #[schemars(
-        description = "Name of a scene in the open project, or \"test\" for the test scene."
-    )]
-    name: Option<String>,
-    #[schemars(description = "Path to a .scn file inside the open project.")]
-    path: Option<String>,
-    #[schemars(description = "Wait until loading finishes before replying. Defaults to false.")]
-    wait: Option<bool>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct SetEnvironmentArgs {
-    #[schemars(
-        description = "Path to a local .hdr or .exr equirectangular environment map, or omit/null to restore the procedural sky."
-    )]
-    path: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct LogArgs {
-    #[schemars(description = "Return entries numbered after this. Defaults to 0.")]
-    after: Option<u64>,
-    #[schemars(description = "The lowest level to return. Defaults to info.")]
-    min_level: Option<LogLevel>,
-    #[schemars(description = "Entries to return, from 1 to 100. Defaults to 100.")]
-    limit: Option<usize>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ProfileArgs {
-    #[schemars(
-        description = "Newest recorded frames to summarize, from 1 to 2000. Defaults to 120."
-    )]
-    frames: Option<u32>,
-    #[schemars(description = "Newest frames to list one by one, from 0 to 100. Defaults to 0.")]
-    recent: Option<usize>,
-}
-
-#[derive(Serialize)]
-struct ChangeReply {
-    change: ChangeId,
-    #[serde(flatten)]
-    status: ChangeStatus,
-}
-
-#[derive(Serialize)]
-struct RecordingReply {
-    recording: bool,
-}
-
-#[derive(Serialize)]
-struct DeviceLossReply {
-    generation: u64,
-}
-
 #[tool_router]
 impl Tools {
     pub(crate) fn new(queue: Queue) -> Self {
@@ -647,6 +509,143 @@ impl ServerHandler for Tools {
         debug!(tool = ?request.name, protocol = ?context.protocol_version(), "MCP call");
         self.tool_router.call(ToolCallContext::new(self, request, context)).await
     }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GetStateArgs {
+    #[schemars(
+        description = "In dev builds, run an immediate shader check before reading state so draw_error reflects the latest shader files. Ignored in release builds. Defaults to false."
+    )]
+    check_shaders: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GetCVarsArgs {
+    #[schemars(description = "Only variables whose name starts with this, such as \"r.shadow\".")]
+    prefix: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetCVarsArgs {
+    #[schemars(
+        description = "Variable names from get_cvars, mapped to true/false, a number or a string."
+    )]
+    values: BTreeMap<String, CVarValue>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ResetCVarsArgs {
+    #[schemars(
+        description = "Also clear the user's own settings, back to the defaults. Defaults to false."
+    )]
+    user: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GetChangeArgs {
+    #[schemars(description = "The change ID returned by a tool that changed something.")]
+    change: ChangeId,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetCameraArgs {
+    #[schemars(
+        description = "Name of a saved view from get_state. Use this or position and forward, not both."
+    )]
+    view: Option<String>,
+    #[schemars(description = "Position in meters, at most 10 km from the origin.")]
+    position: Option<[f32; 3]>,
+    #[schemars(description = "Direction to look in. Can't be zero; pitch is limited to 89°.")]
+    forward: Option<[f32; 3]>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetRenderSizeArgs {
+    #[schemars(
+        description = "Fixed render width in pixels, from 256 to 4096. Give with height, or omit both to follow the window."
+    )]
+    width: Option<u32>,
+    #[schemars(
+        description = "Fixed render height in pixels, from 256 to 4096. Give with width, or omit both to follow the window."
+    )]
+    height: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PageArgs {
+    #[schemars(description = "Index of the first object. Defaults to 0.")]
+    offset: Option<usize>,
+    #[schemars(description = "Objects to return, from 1 to 100. Defaults to 100.")]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OpenSceneArgs {
+    #[schemars(
+        description = "Name of a scene in the open project, or \"test\" for the test scene."
+    )]
+    name: Option<String>,
+    #[schemars(description = "Path to a .scn file inside the open project.")]
+    path: Option<String>,
+    #[schemars(description = "Wait until loading finishes before replying. Defaults to false.")]
+    wait: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetEnvironmentArgs {
+    #[schemars(
+        description = "Path to a local .hdr or .exr equirectangular environment map, or omit/null to restore the procedural sky."
+    )]
+    path: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LogArgs {
+    #[schemars(description = "Return entries numbered after this. Defaults to 0.")]
+    after: Option<u64>,
+    #[schemars(description = "The lowest level to return. Defaults to info.")]
+    min_level: Option<LogLevel>,
+    #[schemars(description = "Entries to return, from 1 to 100. Defaults to 100.")]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ProfileArgs {
+    #[schemars(
+        description = "Newest recorded frames to summarize, from 1 to 2000. Defaults to 120."
+    )]
+    frames: Option<u32>,
+    #[schemars(description = "Newest frames to list one by one, from 0 to 100. Defaults to 0.")]
+    recent: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct ChangeReply {
+    change: ChangeId,
+    #[serde(flatten)]
+    status: ChangeStatus,
+}
+
+#[derive(Serialize)]
+struct RecordingReply {
+    recording: bool,
+}
+
+#[derive(Serialize)]
+struct DeviceLossReply {
+    generation: u64,
 }
 
 fn page_limit(limit: Option<usize>) -> Option<usize> {

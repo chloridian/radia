@@ -15,6 +15,213 @@ pub const HDRI_INTENSITY: RangeInclusive<f64> = 0.0..=100_000.0;
 pub const HDRI_ROTATION_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
 const SATURATION_EXPOSURE_SCALE: f32 = 1.2;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToneMapper {
+    #[default]
+    AgX,
+    PbrNeutral,
+}
+
+impl ToneMapper {
+    pub(crate) fn shader_value(self) -> u32 {
+        match self {
+            Self::AgX => 0,
+            Self::PbrNeutral => 1,
+        }
+    }
+}
+
+impl Enumeration for ToneMapper {
+    const NAMES: &'static [(&'static str, Self)] =
+        &[("agx", Self::AgX), ("pbr_neutral", Self::PbrNeutral)];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ViewMode {
+    #[default]
+    Lit,
+    BaseColor,
+    WorldNormal,
+    Roughness,
+    Metallic,
+    Depth,
+    Luminance,
+    Wireframe,
+    ShadowCascades,
+    ContactShadows,
+    AmbientOcclusion,
+}
+
+impl ViewMode {
+    pub(crate) fn shader_value(self) -> u32 {
+        match self {
+            Self::Lit => 0,
+            Self::BaseColor => 1,
+            Self::WorldNormal => 2,
+            Self::Roughness => 3,
+            Self::Metallic => 4,
+            Self::Depth => 5,
+            Self::Luminance => 6,
+            Self::Wireframe => 7,
+            Self::ShadowCascades => 8,
+            Self::ContactShadows => 9,
+            Self::AmbientOcclusion => 10,
+        }
+    }
+}
+
+impl Enumeration for ViewMode {
+    const NAMES: &'static [(&'static str, Self)] = &[
+        ("lit", Self::Lit),
+        ("base_color", Self::BaseColor),
+        ("world_normal", Self::WorldNormal),
+        ("roughness", Self::Roughness),
+        ("metallic", Self::Metallic),
+        ("depth", Self::Depth),
+        ("luminance", Self::Luminance),
+        ("wireframe", Self::Wireframe),
+        ("shadow_cascades", Self::ShadowCascades),
+        ("contact_shadows", Self::ContactShadows),
+        ("ao", Self::AmbientOcclusion),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderSize {
+    Window,
+    Fixed(SurfaceSize),
+}
+
+impl RenderSize {
+    pub fn resolve(self, scale: f32, window: SurfaceSize) -> SurfaceSize {
+        let base = match self {
+            Self::Window => window,
+            Self::Fixed(size) => size,
+        };
+        let side = |side: u32| {
+            (((side as f32) * scale).round() as u32).clamp(*RENDER_SIDE.start(), *RENDER_SIDE.end())
+        };
+        SurfaceSize::new(side(base.width.get()), side(base.height.get())).unwrap_or(window)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sun {
+    pub elevation_degrees: f32,
+    pub azimuth_degrees: f32,
+    pub color: Vec3,
+    pub illuminance: f32,
+}
+
+impl Sun {
+    pub fn to_light(&self) -> Vec3 {
+        let (elevation, azimuth) =
+            (self.elevation_degrees.to_radians(), self.azimuth_degrees.to_radians());
+        Vec3::new(elevation.cos() * azimuth.sin(), elevation.sin(), elevation.cos() * azimuth.cos())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Environment {
+    pub sun: Sun,
+    pub hdri_intensity: f32,
+    pub hdri_rotation_degrees: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ContactShadowSettings {
+    pub enabled: bool,
+    pub step_count: u32,
+    pub thickness: f32,
+    pub contrast: f32,
+    pub bilinear_threshold: f32,
+    pub opacity: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CascadeSettings {
+    pub resolution: u32,
+    pub max_cascades: u32,
+    pub distance: f32,
+    pub split_lambda: f32,
+    pub blend_fraction: f32,
+    pub fade_fraction: f32,
+    pub cache: bool,
+    pub cache_margin: f32,
+    pub caster_padding: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShadowFilterSettings {
+    pub blocker_samples: u32,
+    pub pcf_samples: u32,
+    pub max_penumbra: f32,
+    pub min_texels: f32,
+    pub cone_angle: f32,
+    pub blocker_distance_scale: f32,
+    pub max_compare_offset: f32,
+    pub max_compare_offset_fraction: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShadowBiasSettings {
+    pub normal: f32,
+    pub normal_slope: f32,
+    pub depth: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShadowTemporalSettings {
+    pub alpha: f32,
+    pub variance_gamma: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShadowSettings {
+    pub enabled: bool,
+    pub csm: CascadeSettings,
+    pub filter: ShadowFilterSettings,
+    pub bias: ShadowBiasSettings,
+    pub temporal: ShadowTemporalSettings,
+    pub contact: ContactShadowSettings,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AoTemporalSettings {
+    pub alpha: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AoSettings {
+    pub enabled: bool,
+    pub slices: u32,
+    pub steps_per_slice: u32,
+    pub radius: f32,
+    pub falloff_range: f32,
+    pub power: f32,
+    pub sample_distribution_power: f32,
+    pub thin_occluder_compensation: f32,
+    pub depth_mip_offset: f32,
+    pub denoise_blur_beta: f32,
+    pub temporal: AoTemporalSettings,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RenderSettings {
+    pub tone_mapper: ToneMapper,
+    pub ev100: f32,
+    pub view_mode: ViewMode,
+    pub shadow: ShadowSettings,
+    pub ao: AoSettings,
+    pub render_scale: f32,
+}
+
+impl RenderSettings {
+    pub fn exposure(&self) -> f32 {
+        1.0 / (SATURATION_EXPOSURE_SCALE * 2f32.powf(self.ev100))
+    }
+}
+
 pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
     vec![
         CVar::enumeration("r.post_process.tone_mapper", "Tone mapping curve.", |s| {
@@ -300,213 +507,6 @@ pub fn environment_cvars() -> Vec<CVar<Environment>> {
         )
         .scene(),
     ]
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ToneMapper {
-    #[default]
-    AgX,
-    PbrNeutral,
-}
-
-impl ToneMapper {
-    pub(crate) fn shader_value(self) -> u32 {
-        match self {
-            Self::AgX => 0,
-            Self::PbrNeutral => 1,
-        }
-    }
-}
-
-impl Enumeration for ToneMapper {
-    const NAMES: &'static [(&'static str, Self)] =
-        &[("agx", Self::AgX), ("pbr_neutral", Self::PbrNeutral)];
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ViewMode {
-    #[default]
-    Lit,
-    BaseColor,
-    WorldNormal,
-    Roughness,
-    Metallic,
-    Depth,
-    Luminance,
-    Wireframe,
-    ShadowCascades,
-    ContactShadows,
-    AmbientOcclusion,
-}
-
-impl ViewMode {
-    pub(crate) fn shader_value(self) -> u32 {
-        match self {
-            Self::Lit => 0,
-            Self::BaseColor => 1,
-            Self::WorldNormal => 2,
-            Self::Roughness => 3,
-            Self::Metallic => 4,
-            Self::Depth => 5,
-            Self::Luminance => 6,
-            Self::Wireframe => 7,
-            Self::ShadowCascades => 8,
-            Self::ContactShadows => 9,
-            Self::AmbientOcclusion => 10,
-        }
-    }
-}
-
-impl Enumeration for ViewMode {
-    const NAMES: &'static [(&'static str, Self)] = &[
-        ("lit", Self::Lit),
-        ("base_color", Self::BaseColor),
-        ("world_normal", Self::WorldNormal),
-        ("roughness", Self::Roughness),
-        ("metallic", Self::Metallic),
-        ("depth", Self::Depth),
-        ("luminance", Self::Luminance),
-        ("wireframe", Self::Wireframe),
-        ("shadow_cascades", Self::ShadowCascades),
-        ("contact_shadows", Self::ContactShadows),
-        ("ao", Self::AmbientOcclusion),
-    ];
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RenderSize {
-    Window,
-    Fixed(SurfaceSize),
-}
-
-impl RenderSize {
-    pub fn resolve(self, scale: f32, window: SurfaceSize) -> SurfaceSize {
-        let base = match self {
-            Self::Window => window,
-            Self::Fixed(size) => size,
-        };
-        let side = |side: u32| {
-            (((side as f32) * scale).round() as u32).clamp(*RENDER_SIDE.start(), *RENDER_SIDE.end())
-        };
-        SurfaceSize::new(side(base.width.get()), side(base.height.get())).unwrap_or(window)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Sun {
-    pub elevation_degrees: f32,
-    pub azimuth_degrees: f32,
-    pub color: Vec3,
-    pub illuminance: f32,
-}
-
-impl Sun {
-    pub fn to_light(&self) -> Vec3 {
-        let (elevation, azimuth) =
-            (self.elevation_degrees.to_radians(), self.azimuth_degrees.to_radians());
-        Vec3::new(elevation.cos() * azimuth.sin(), elevation.sin(), elevation.cos() * azimuth.cos())
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Environment {
-    pub sun: Sun,
-    pub hdri_intensity: f32,
-    pub hdri_rotation_degrees: f32,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ContactShadowSettings {
-    pub enabled: bool,
-    pub step_count: u32,
-    pub thickness: f32,
-    pub contrast: f32,
-    pub bilinear_threshold: f32,
-    pub opacity: f32,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct CascadeSettings {
-    pub resolution: u32,
-    pub max_cascades: u32,
-    pub distance: f32,
-    pub split_lambda: f32,
-    pub blend_fraction: f32,
-    pub fade_fraction: f32,
-    pub cache: bool,
-    pub cache_margin: f32,
-    pub caster_padding: f32,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ShadowFilterSettings {
-    pub blocker_samples: u32,
-    pub pcf_samples: u32,
-    pub max_penumbra: f32,
-    pub min_texels: f32,
-    pub cone_angle: f32,
-    pub blocker_distance_scale: f32,
-    pub max_compare_offset: f32,
-    pub max_compare_offset_fraction: f32,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ShadowBiasSettings {
-    pub normal: f32,
-    pub normal_slope: f32,
-    pub depth: f32,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ShadowTemporalSettings {
-    pub alpha: f32,
-    pub variance_gamma: f32,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ShadowSettings {
-    pub enabled: bool,
-    pub csm: CascadeSettings,
-    pub filter: ShadowFilterSettings,
-    pub bias: ShadowBiasSettings,
-    pub temporal: ShadowTemporalSettings,
-    pub contact: ContactShadowSettings,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct AoTemporalSettings {
-    pub alpha: f32,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct AoSettings {
-    pub enabled: bool,
-    pub slices: u32,
-    pub steps_per_slice: u32,
-    pub radius: f32,
-    pub falloff_range: f32,
-    pub power: f32,
-    pub sample_distribution_power: f32,
-    pub thin_occluder_compensation: f32,
-    pub depth_mip_offset: f32,
-    pub denoise_blur_beta: f32,
-    pub temporal: AoTemporalSettings,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct RenderSettings {
-    pub tone_mapper: ToneMapper,
-    pub ev100: f32,
-    pub view_mode: ViewMode,
-    pub shadow: ShadowSettings,
-    pub ao: AoSettings,
-    pub render_scale: f32,
-}
-
-impl RenderSettings {
-    pub fn exposure(&self) -> f32 {
-        1.0 / (SATURATION_EXPOSURE_SCALE * 2f32.powf(self.ev100))
-    }
 }
 
 #[cfg(test)]

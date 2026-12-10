@@ -24,30 +24,6 @@ const CONFIG: Config<'static> = Config {
     }),
 };
 
-fn scalability_cvars() -> Vec<CVar<Settings>> {
-    vec![
-        CVar::enumeration("sg.preset", "Graphics preset: sets every scalability group.", |s| {
-            &mut s.scalability.preset
-        }),
-        CVar::enumeration("sg.shadow", "Shadow quality.", |s| &mut s.scalability.shadow),
-        CVar::enumeration("sg.post_process", "Post-processing quality.", |s| {
-            &mut s.scalability.post_process
-        }),
-    ]
-}
-
-fn viewer_cvars() -> Vec<CVar<Settings>> {
-    vec![
-        CVar::float("camera.fov", "Vertical field of view in degrees.", FOV_DEGREES, |s| {
-            &mut s.fov_degrees
-        }),
-        CVar::int("t.max_fps", "Frame rate limit; 0 means unlimited.", MAX_FPS, |s| &mut s.max_fps),
-        CVar::bool("r.vsync", "Waits for the display's refresh.", |s| &mut s.vsync),
-        CVar::bool("ui.panels", "Shows the tool panels.", |s| &mut s.panels),
-        CVar::bool("ui.profiler_window", "Shows the profiler window.", |s| &mut s.profiler_window),
-    ]
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Scalability {
     pub preset: Level,
@@ -75,6 +51,30 @@ impl Settings {
     pub fn frame_limit(&self) -> Option<u32> {
         (self.max_fps != 0).then_some(self.max_fps)
     }
+}
+
+fn scalability_cvars() -> Vec<CVar<Settings>> {
+    vec![
+        CVar::enumeration("sg.preset", "Graphics preset: sets every scalability group.", |s| {
+            &mut s.scalability.preset
+        }),
+        CVar::enumeration("sg.shadow", "Shadow quality.", |s| &mut s.scalability.shadow),
+        CVar::enumeration("sg.post_process", "Post-processing quality.", |s| {
+            &mut s.scalability.post_process
+        }),
+    ]
+}
+
+fn viewer_cvars() -> Vec<CVar<Settings>> {
+    vec![
+        CVar::float("camera.fov", "Vertical field of view in degrees.", FOV_DEGREES, |s| {
+            &mut s.fov_degrees
+        }),
+        CVar::int("t.max_fps", "Frame rate limit; 0 means unlimited.", MAX_FPS, |s| &mut s.max_fps),
+        CVar::bool("r.vsync", "Waits for the display's refresh.", |s| &mut s.vsync),
+        CVar::bool("ui.panels", "Shows the tool panels.", |s| &mut s.panels),
+        CVar::bool("ui.profiler_window", "Shows the profiler window.", |s| &mut s.profiler_window),
+    ]
 }
 
 pub fn registry() -> anyhow::Result<Registry<Settings>> {

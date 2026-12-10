@@ -45,6 +45,15 @@ pub struct SceneFile {
     pub entities: Vec<Entity>,
 }
 
+impl SceneFile {
+    pub fn to_yaml(&self) -> Result<String, serde_saphyr::SerializeError> {
+        serde_saphyr::to_string_with_options(
+            self,
+            serde_saphyr::ser_options! { compact_list_indent: false },
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "PascalCase")]
 pub struct Entity {
@@ -118,15 +127,6 @@ pub struct HdriSky {
     pub sky_id: AssetId,
     pub intensity: f32,
     pub rotation: f32,
-}
-
-impl SceneFile {
-    pub fn to_yaml(&self) -> Result<String, serde_saphyr::SerializeError> {
-        serde_saphyr::to_string_with_options(
-            self,
-            serde_saphyr::ser_options! { compact_list_indent: false },
-        )
-    }
 }
 
 fn flow<S: Serializer>(value: &[f32], serializer: S) -> Result<S::Ok, S::Error> {

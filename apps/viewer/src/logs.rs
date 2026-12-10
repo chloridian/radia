@@ -147,30 +147,6 @@ pub struct LogBuffer {
     entries: Mutex<Entries>,
 }
 
-#[derive(Default)]
-struct Entries {
-    entries: VecDeque<Entry>,
-    bytes: usize,
-    next: u64,
-    removed: u64,
-}
-
-struct Entry {
-    number: u64,
-    uptime: Duration,
-    level: LogLevel,
-    target: &'static str,
-    message: String,
-}
-
-struct MemoryLayer(Arc<LogBuffer>);
-
-impl Entry {
-    fn bytes(&self) -> usize {
-        size_of::<Self>() + self.target.len() + self.message.len()
-    }
-}
-
 impl LogBuffer {
     fn new(started: Instant) -> Self {
         Self { started, entries: Mutex::new(Entries::default()) }
@@ -222,6 +198,30 @@ impl LogBuffer {
         Logs { entries: selected, next_after, removed: entries.removed }
     }
 }
+
+#[derive(Default)]
+struct Entries {
+    entries: VecDeque<Entry>,
+    bytes: usize,
+    next: u64,
+    removed: u64,
+}
+
+struct Entry {
+    number: u64,
+    uptime: Duration,
+    level: LogLevel,
+    target: &'static str,
+    message: String,
+}
+
+impl Entry {
+    fn bytes(&self) -> usize {
+        size_of::<Self>() + self.target.len() + self.message.len()
+    }
+}
+
+struct MemoryLayer(Arc<LogBuffer>);
 
 impl<S: Subscriber> Layer<S> for MemoryLayer {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {

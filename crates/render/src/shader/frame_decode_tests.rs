@@ -22,13 +22,6 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 }
 ";
 
-struct Golden {
-    bits: u32,
-    normal: [f32; 3],
-    tangent: [f32; 3],
-    handedness: f32,
-}
-
 const GOLDENS: [Golden; 8] = [
     Golden {
         bits: 0x001ffffe,
@@ -69,6 +62,13 @@ const GOLDENS: [Golden; 8] = [
         handedness: -1.0,
     },
 ];
+
+struct Golden {
+    bits: u32,
+    normal: [f32; 3],
+    tangent: [f32; 3],
+    handedness: f32,
+}
 
 fn compile_kernel() -> String {
     let path = env::temp_dir().join(format!("radia-frame-decode-{}.slang", process::id()));

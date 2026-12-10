@@ -20,75 +20,10 @@ use tracing::warn;
 const FILE_NAME: &str = "settings.cfg";
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 
-#[cfg(target_os = "windows")]
-pub fn config_dir() -> Option<PathBuf> {
-    absolute_var("APPDATA").map(|roaming| roaming.join("Radia"))
-}
-
-#[cfg(target_os = "macos")]
-pub fn config_dir() -> Option<PathBuf> {
-    absolute_var("HOME").map(|home| home.join("Library").join("Application Support").join("Radia"))
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-pub fn config_dir() -> Option<PathBuf> {
-    absolute_var("XDG_CONFIG_HOME")
-        .map(|config| config.join("radia"))
-        .or_else(|| absolute_var("HOME").map(|home| home.join(".config").join("radia")))
-}
-
-pub fn read(dir: &Path) -> Option<String> {
-    let path = dir.join(FILE_NAME);
-    let file = match File::open(&path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-        Err(error) => {
-            warn!(path = %path.display(), %error, "couldn't read the settings file");
-            return None;
-        }
-    };
-    let mut bytes = Vec::new();
-    if let Err(error) = file.take(MAX_CFG_BYTES as u64 + 1).read_to_end(&mut bytes) {
-        warn!(path = %path.display(), %error, "couldn't read the settings file");
-        return None;
-    }
-    if bytes.len() > MAX_CFG_BYTES {
-        warn!(path = %path.display(), limit = MAX_CFG_BYTES, "the settings file is too large, so it was ignored");
-        return None;
-    }
-    match String::from_utf8(bytes) {
-        Ok(text) => Some(text),
-        Err(error) => {
-            warn!(path = %path.display(), %error, "the settings file isn't valid UTF-8, so it was ignored");
-            None
-        }
-    }
-}
-
 pub struct Saver {
     shared: Arc<Shared>,
     done: Receiver<()>,
     thread: Option<JoinHandle<()>>,
-}
-
-struct Shared {
-    slot: Mutex<Slot>,
-    wake: Condvar,
-    retry_delay: Duration,
-    #[cfg(test)]
-    failed_writes: AtomicU64,
-}
-
-enum Next {
-    Text(String),
-    Retry,
-    Stop,
-}
-
-#[derive(Default)]
-struct Slot {
-    pending: Option<String>,
-    stop: bool,
 }
 
 impl Saver {
@@ -151,6 +86,14 @@ impl Drop for Saver {
     fn drop(&mut self) {
         self.shared.stop();
     }
+}
+
+struct Shared {
+    slot: Mutex<Slot>,
+    wake: Condvar,
+    retry_delay: Duration,
+    #[cfg(test)]
+    failed_writes: AtomicU64,
 }
 
 impl Shared {
@@ -219,6 +162,63 @@ impl Shared {
             if stopping {
                 return;
             }
+        }
+    }
+}
+
+enum Next {
+    Text(String),
+    Retry,
+    Stop,
+}
+
+#[derive(Default)]
+struct Slot {
+    pending: Option<String>,
+    stop: bool,
+}
+
+#[cfg(target_os = "windows")]
+pub fn config_dir() -> Option<PathBuf> {
+    absolute_var("APPDATA").map(|roaming| roaming.join("Radia"))
+}
+
+#[cfg(target_os = "macos")]
+pub fn config_dir() -> Option<PathBuf> {
+    absolute_var("HOME").map(|home| home.join("Library").join("Application Support").join("Radia"))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn config_dir() -> Option<PathBuf> {
+    absolute_var("XDG_CONFIG_HOME")
+        .map(|config| config.join("radia"))
+        .or_else(|| absolute_var("HOME").map(|home| home.join(".config").join("radia")))
+}
+
+pub fn read(dir: &Path) -> Option<String> {
+    let path = dir.join(FILE_NAME);
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            warn!(path = %path.display(), %error, "couldn't read the settings file");
+            return None;
+        }
+    };
+    let mut bytes = Vec::new();
+    if let Err(error) = file.take(MAX_CFG_BYTES as u64 + 1).read_to_end(&mut bytes) {
+        warn!(path = %path.display(), %error, "couldn't read the settings file");
+        return None;
+    }
+    if bytes.len() > MAX_CFG_BYTES {
+        warn!(path = %path.display(), limit = MAX_CFG_BYTES, "the settings file is too large, so it was ignored");
+        return None;
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        Err(error) => {
+            warn!(path = %path.display(), %error, "the settings file isn't valid UTF-8, so it was ignored");
+            None
         }
     }
 }

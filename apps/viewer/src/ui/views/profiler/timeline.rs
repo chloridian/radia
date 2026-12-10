@@ -52,9 +52,21 @@ struct Block {
     end: f64,
 }
 
+impl Block {
+    fn duration(&self) -> f64 {
+        self.end - self.start
+    }
+}
+
 struct Lane {
     name: Arc<str>,
     blocks: Vec<Block>,
+}
+
+pub struct Frames<'h> {
+    pub previous: Option<&'h FrameRecord>,
+    pub current: &'h FrameRecord,
+    pub next: Option<&'h FrameRecord>,
 }
 
 #[derive(Default)]
@@ -62,12 +74,6 @@ pub struct Timeline {
     view: Option<(f64, f64)>,
     scroll: f32,
     selected: Option<(BlockKey, &'static str)>,
-}
-
-pub struct Frames<'h> {
-    pub previous: Option<&'h FrameRecord>,
-    pub current: &'h FrameRecord,
-    pub next: Option<&'h FrameRecord>,
 }
 
 impl Timeline {
@@ -226,9 +232,46 @@ impl Timeline {
     }
 }
 
-impl Block {
-    fn duration(&self) -> f64 {
-        self.end - self.start
+struct Place {
+    zero: u64,
+    frame: RecordedFrame,
+    current: bool,
+}
+
+impl Place {
+    fn block(&self, span: &Span, thread: usize, index: usize) -> Block {
+        let opacity = if self.current { 1.0 } else { NEIGHBOR_OPACITY };
+        let (color, text) = match span.kind {
+            SpanKind::Work(category) => (palette::category(category), palette::BLOCK_TEXT),
+            SpanKind::Wait => (palette::WAITING, theme::TEXT_TERTIARY),
+        };
+        let start = seconds(span.start, self.zero);
+        Block {
+            key: BlockKey { frame: self.frame, thread, span: index },
+            name: span.name(),
+            current: self.current,
+            color: color.gamma_multiply(opacity),
+            text: text.gamma_multiply(opacity),
+            depth: span.depth,
+            start,
+            end: start + span.duration().as_secs_f64(),
+        }
+    }
+
+    fn gpu_block(&self, pass: &GpuPass, origin: f64, index: usize) -> Block {
+        let opacity = if self.current { 1.0 } else { NEIGHBOR_OPACITY };
+        let color = pass.category().map_or(palette::GPU_OTHER, palette::gpu_category);
+        let start = origin + pass.start.as_secs_f64();
+        Block {
+            key: BlockKey { frame: self.frame, thread: GPU_LANE_INDEX, span: index },
+            name: pass.entry.name,
+            current: self.current,
+            color: color.gamma_multiply(opacity),
+            text: palette::BLOCK_TEXT.gamma_multiply(opacity),
+            depth: pass.entry.depth,
+            start,
+            end: start + pass.duration.as_secs_f64(),
+        }
     }
 }
 
@@ -441,49 +484,6 @@ fn lanes(frames: &Frames<'_>, zero: u64) -> Vec<Lane> {
         }
     }
     lanes
-}
-
-struct Place {
-    zero: u64,
-    frame: RecordedFrame,
-    current: bool,
-}
-
-impl Place {
-    fn block(&self, span: &Span, thread: usize, index: usize) -> Block {
-        let opacity = if self.current { 1.0 } else { NEIGHBOR_OPACITY };
-        let (color, text) = match span.kind {
-            SpanKind::Work(category) => (palette::category(category), palette::BLOCK_TEXT),
-            SpanKind::Wait => (palette::WAITING, theme::TEXT_TERTIARY),
-        };
-        let start = seconds(span.start, self.zero);
-        Block {
-            key: BlockKey { frame: self.frame, thread, span: index },
-            name: span.name(),
-            current: self.current,
-            color: color.gamma_multiply(opacity),
-            text: text.gamma_multiply(opacity),
-            depth: span.depth,
-            start,
-            end: start + span.duration().as_secs_f64(),
-        }
-    }
-
-    fn gpu_block(&self, pass: &GpuPass, origin: f64, index: usize) -> Block {
-        let opacity = if self.current { 1.0 } else { NEIGHBOR_OPACITY };
-        let color = pass.category().map_or(palette::GPU_OTHER, palette::gpu_category);
-        let start = origin + pass.start.as_secs_f64();
-        Block {
-            key: BlockKey { frame: self.frame, thread: GPU_LANE_INDEX, span: index },
-            name: pass.entry.name,
-            current: self.current,
-            color: color.gamma_multiply(opacity),
-            text: palette::BLOCK_TEXT.gamma_multiply(opacity),
-            depth: pass.entry.depth,
-            start,
-            end: start + pass.duration.as_secs_f64(),
-        }
-    }
 }
 
 fn gpu_origin(record: &FrameRecord, zero: u64) -> f64 {
