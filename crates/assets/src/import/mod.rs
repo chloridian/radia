@@ -1,6 +1,6 @@
-mod map;
 mod model;
 mod texture;
+mod world;
 
 use std::{
     fmt::Display,
@@ -9,11 +9,11 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-pub use map::LoadedCompiledMap;
 pub use model::ModelImport;
 pub use texture::TextureImport;
 use thiserror::Error;
 use tracing::{debug, warn};
+pub use world::{LoadedCompiledWorld, WorldPlacement};
 
 use crate::{
     budget::{BudgetError, CpuBudget},

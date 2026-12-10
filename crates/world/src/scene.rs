@@ -28,9 +28,7 @@ pub enum SceneEntityError {
     Invalid(#[from] SceneFileProblem),
     #[error("entity {entity} has a transform that isn't valid: {source}")]
     Transform { entity: Id, source: TransformError },
-    #[error(
-        "entity {entity} ends up where it can't be placed: not finite, flat, or over {MAX_DISTANCE} m from the origin"
-    )]
+    #[error("entity {entity}'s world transform is non-finite, flat or over {MAX_DISTANCE} m out")]
     NotPlaceable { entity: Id },
     #[error("entity {entity} is already in the world")]
     Duplicate { entity: Id },
@@ -38,12 +36,12 @@ pub enum SceneEntityError {
     Missing { entity: Id },
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PreparedScene {
     entities: Vec<Prepared>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Prepared {
     source: Entity,
     transform: Transform,
@@ -96,6 +94,13 @@ impl PreparedScene {
             }
         }
         Ok(Self { entities })
+    }
+
+    pub fn world_matrix(&self, id: Id) -> Option<Affine3A> {
+        self.entities
+            .iter()
+            .find(|prepared| prepared.source.id == id)
+            .map(|prepared| prepared.matrix)
     }
 }
 

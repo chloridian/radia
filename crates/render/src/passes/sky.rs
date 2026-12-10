@@ -64,8 +64,8 @@ pub(crate) struct AtmosphereUniforms {
     pub(crate) sky_view_basis_x: [f32; 3],
     pub(crate) sky_mode: u32,
     pub(crate) sky_view_basis_z: [f32; 3],
-    pub(crate) sky_intensity: f32,
-    pub(crate) sky_rotation_radians: f32,
+    pub(crate) hdri_intensity: f32,
+    pub(crate) hdri_rotation_radians: f32,
     pub(crate) _pad: [f32; 3],
 }
 
@@ -91,8 +91,8 @@ impl AtmosphereUniforms {
             sky_view_basis_x: basis_x.to_array(),
             sky_mode: sky.mode,
             sky_view_basis_z: basis_z.to_array(),
-            sky_intensity: sky.intensity,
-            sky_rotation_radians: sky.rotation_radians,
+            hdri_intensity: sky.intensity,
+            hdri_rotation_radians: sky.rotation_radians,
             _pad: [0.0; 3],
         }
     }

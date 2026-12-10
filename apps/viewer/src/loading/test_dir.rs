@@ -30,7 +30,7 @@ impl Drop for TempDir {
 
 pub(super) fn open_project(root: &Path) -> Project {
     fs::create_dir_all(root).expect("creating project failed");
-    fs::write(root.join("game.proj"), "Title: Game\nStartupScene: sponza.map\n")
+    fs::write(root.join("game.proj"), "Title: Game\nStartupScene: scenes/sponza.scn\n")
         .expect("writing manifest failed");
     Project::open(root).expect("opening project failed")
 }

@@ -27,17 +27,17 @@ use std::{
 
 use anyhow::Context;
 use assets::{
-    AssetWorkers, Cache, CancelToken, CloseOutcome, CpuBudget, Importer, Job, Loaded, MapFile,
-    MetaPolicy, Project, ProjectMap, RecentMap, SceneId, Wake,
+    AssetWorkers, Cache, CancelToken, CloseOutcome, CpuBudget, Importer, Job, Loaded, MetaPolicy,
+    Project, ProjectScene, Scene, SceneId, Wake,
 };
 #[cfg(test)]
 use files::FileRequest;
-use files::{FileResult, MapFiles, OpenedProject};
-pub use files::{MapTarget, OpenError, OpenedMap, RequestError, Ticket};
+use files::{FileResult, OpenedProject, SceneFiles};
+pub use files::{OpenError, OpenedScene, RequestError, SceneTarget, Ticket};
 use load::SceneLoad;
 use render::{FrameId, SceneChanges, SceneError, SceneUpdate, UploadProgress};
 use tracing::{debug, error, info, warn};
-use world::World;
+use world::{PreparedScene, World};
 
 use crate::views::{self, MAX_VIEWS, View};
 
@@ -67,11 +67,11 @@ pub enum LoadPhase {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MapStatus {
+pub struct SceneStatus {
     pub open: OpenId,
     pub name: String,
     pub path: Option<PathBuf>,
-    pub scene: Option<SceneId>,
+    pub load: Option<SceneId>,
     pub phase: LoadPhase,
     pub jobs_submitted: usize,
     pub jobs_waiting: usize,
@@ -87,8 +87,7 @@ pub struct MapStatus {
 pub enum FileEvent {
     Opened {
         ticket: Ticket,
-        map: OpenedMap,
-        recent: Vec<RecentMap>,
+        scene: OpenedScene,
     },
     OpenFailed {
         ticket: Ticket,
@@ -99,15 +98,13 @@ pub enum FileEvent {
     },
     Listed {
         ticket: Ticket,
-        result: Result<Vec<ProjectMap>, OpenError>,
-        recent: Vec<RecentMap>,
+        result: Result<Vec<ProjectScene>, OpenError>,
     },
     ProjectOpened {
         ticket: Ticket,
         project: Project,
-        map: Option<OpenedMap>,
+        scene: Option<OpenedScene>,
         recent_projects: Vec<PathBuf>,
-        recent_maps: Vec<RecentMap>,
     },
     ProjectOpenFailed {
         ticket: Ticket,
@@ -134,7 +131,9 @@ enum ReplaceState {
 
 struct FileScene {
     open: OpenId,
-    file: MapFile,
+    scene: Scene,
+    entities: PreparedScene,
+    views: Vec<View>,
     load: Option<SceneLoad>,
     replace: ReplaceState,
     last_progress: UploadProgress,
@@ -155,7 +154,7 @@ enum ActiveScene {
 pub struct Loader {
     workers: AssetWorkers,
     loaded: Receiver<Loaded>,
-    files: MapFiles,
+    files: SceneFiles,
     project: Option<Project>,
     recent_projects: Vec<PathBuf>,
     budget: CpuBudget,
@@ -185,17 +184,15 @@ impl Loader {
         let (project, recent_projects) =
             project::open_launch_project(requested_project, recent_projects_path.as_deref())
                 .context("opening the project")?;
-        let recent_maps_path = cache_root.as_ref().map(|root| root.join("recent_maps.json"));
         let recent_project_roots = recent_projects.entries().to_vec();
-        let files = MapFiles::start(
+        let files = SceneFiles::start(
             project.clone(),
             meta_policy,
-            recent_maps_path,
             recent_projects,
             recent_projects_path,
             Arc::clone(&wake),
         )
-        .context("starting the map file thread")?;
+        .context("starting the scene file thread")?;
         let (workers, loaded) = match AssetWorkers::start(importer, worker_count, Arc::clone(&wake))
         {
             Ok(started) => started,
@@ -237,7 +234,7 @@ impl Loader {
         let importer = Importer::new(None, budget.clone());
         let (workers, loaded) = AssetWorkers::start(importer, 1, Arc::clone(&wake))
             .expect("starting test asset workers failed");
-        let (files, request_rx, result_tx) = MapFiles::without_thread();
+        let (files, request_rx, result_tx) = SceneFiles::without_thread();
         let loader = Self {
             workers,
             loaded,
@@ -271,7 +268,7 @@ impl Loader {
         Ok(ticket)
     }
 
-    pub fn request_open(&mut self, target: MapTarget) -> Result<Ticket, RequestError> {
+    pub fn request_open(&mut self, target: SceneTarget) -> Result<Ticket, RequestError> {
         let ticket = self.next_ticket();
         self.files.open(ticket, target)?;
         self.latest_open = Some(ticket);
@@ -316,24 +313,33 @@ impl Loader {
         match &self.active {
             ActiveScene::None => Vec::new(),
             ActiveScene::Test { views, .. } => views.clone(),
-            ActiveScene::File(scene) => match &scene.load {
-                Some(load) => load.views(),
-                None => scene.file.start.into_iter().map(views::from_map_start).collect(),
-            },
+            ActiveScene::File(scene) => scene.views.clone(),
         }
     }
 
-    pub fn open_map(&mut self, file: MapFile, world: &mut World) -> OpenId {
+    pub fn open_scene(
+        &mut self,
+        scene: Scene,
+        entities: PreparedScene,
+        world: &mut World,
+    ) -> OpenId {
         self.cancel_active();
         let open = self.next_open_id();
         let id = self.next_scene_id();
-        let load =
-            SceneLoad::start(id, file.clone(), self.budget.clone(), world, |scene, cancel, job| {
-                self.workers.submit(scene, cancel, job)
-            });
+        let load = SceneLoad::start(
+            id,
+            &scene,
+            entities.clone(),
+            self.budget.clone(),
+            world,
+            |scene_id, cancel, job| self.workers.submit(scene_id, cancel, job),
+        );
+        let views = views::from_scene(&scene.file, world);
         self.active = ActiveScene::File(Box::new(FileScene {
             open,
-            file,
+            scene,
+            entities,
+            views,
             load: Some(load),
             replace: ReplaceState::Pending,
             last_progress: UploadProgress::default(),
@@ -341,17 +347,17 @@ impl Loader {
         open
     }
 
-    pub fn status(&self) -> Option<MapStatus> {
+    pub fn status(&self) -> Option<SceneStatus> {
         let phase = self.phase()?;
         let cpu_budget_in_use_bytes = self.budget.in_use();
         let cpu_budget_bytes = self.budget.total();
         match &self.active {
             ActiveScene::None => None,
-            ActiveScene::Test { open, name, .. } => Some(MapStatus {
+            ActiveScene::Test { open, name, .. } => Some(SceneStatus {
                 open: *open,
                 name: (*name).to_owned(),
                 path: None,
-                scene: None,
+                load: None,
                 phase,
                 jobs_submitted: 0,
                 jobs_waiting: 0,
@@ -374,11 +380,11 @@ impl Loader {
                         ),
                         None => (0, 0, 0, 0, Vec::new()),
                     };
-                Some(MapStatus {
+                Some(SceneStatus {
                     open: scene.open,
-                    name: scene.file.name.clone(),
-                    path: Some(scene.file.path.clone()),
-                    scene: scene.load.as_ref().map(SceneLoad::id),
+                    name: scene.scene.name.clone(),
+                    path: Some(scene.scene.path.clone()),
+                    load: scene.load.as_ref().map(SceneLoad::id),
                     phase,
                     jobs_submitted,
                     jobs_waiting,
@@ -531,7 +537,8 @@ impl Loader {
                     }
                     let load = SceneLoad::start(
                         id,
-                        scene.file.clone(),
+                        &scene.scene,
+                        scene.entities.clone(),
                         self.budget.clone(),
                         world,
                         |scene_id, cancel, job| self.workers.submit(scene_id, cancel, job),
@@ -674,34 +681,29 @@ impl Loader {
 
 fn classify_file_result(latest_open: &mut Option<Ticket>, result: FileResult) -> FileEvent {
     match result {
-        FileResult::Opened { ticket, result, recent } => {
+        FileResult::Opened { ticket, result } => {
             if *latest_open != Some(ticket) {
                 return FileEvent::Superseded { ticket };
             }
             *latest_open = None;
             match result {
-                Ok(map) => FileEvent::Opened { ticket, map, recent },
+                Ok(scene) => FileEvent::Opened { ticket, scene },
                 Err(error) => FileEvent::OpenFailed { ticket, error },
             }
         }
-        FileResult::Listed { ticket, result, recent } => {
-            FileEvent::Listed { ticket, result, recent }
-        }
+        FileResult::Listed { ticket, result } => FileEvent::Listed { ticket, result },
         FileResult::ProjectOpened { ticket, result } => {
             let current = *latest_open == Some(ticket);
             if current {
                 *latest_open = None;
             }
             match result {
-                Ok(OpenedProject { project, map, recent_projects, recent_maps }) => {
-                    FileEvent::ProjectOpened {
-                        ticket,
-                        project,
-                        map: current.then_some(map),
-                        recent_projects,
-                        recent_maps,
-                    }
-                }
+                Ok(OpenedProject { project, scene, recent_projects }) => FileEvent::ProjectOpened {
+                    ticket,
+                    project,
+                    scene: current.then_some(scene),
+                    recent_projects,
+                },
                 Err(error) => FileEvent::ProjectOpenFailed { ticket, error },
             }
         }

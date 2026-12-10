@@ -11,6 +11,7 @@ mod logs;
 mod mcp_bridge;
 mod navigation;
 mod scene;
+mod scene_environment;
 mod settings;
 mod test_scenes;
 mod ui;
@@ -30,7 +31,8 @@ use crate::{
 
 const MCP_FLAG: &str = "--mcp";
 const HEADLESS_FLAG: &str = "--headless";
-const MAP_FLAG: &str = "--map";
+const SCENE_FLAG: &str = "--scene";
+const SCENE_SHORT_FLAG: &str = "-s";
 const PROJECT_FLAG: &str = "--proj";
 const PROJECT_SHORT_FLAG: &str = "-p";
 const CVAR_PREFIX: char = '+';
@@ -39,7 +41,7 @@ const CVAR_PREFIX: char = '+';
 pub struct Launch {
     pub mcp: bool,
     pub headless: bool,
-    pub map: Option<String>,
+    pub scene: Option<String>,
     pub project: Option<PathBuf>,
     pub cvars: Vec<(String, String)>,
 }
@@ -52,7 +54,7 @@ impl Launch {
     fn parse(args: impl IntoIterator<Item = OsString>) -> anyhow::Result<Self> {
         let mut headless = false;
         let mut mcp_flag = false;
-        let mut map = None;
+        let mut scene = None;
         let mut project = None;
         let mut cvars = Vec::new();
         let mut args = args.into_iter();
@@ -61,16 +63,19 @@ impl Launch {
                 headless = true;
             } else if arg == MCP_FLAG {
                 mcp_flag = true;
-            } else if arg == MAP_FLAG {
+            } else if arg == SCENE_FLAG || arg == SCENE_SHORT_FLAG {
                 match args.next() {
                     Some(value) => match value.into_string() {
-                        Ok(value) => map = Some(value),
+                        Ok(value) => scene = Some(value),
                         Err(_) => warn!(
-                            flag = MAP_FLAG,
+                            flag = %arg.to_string_lossy(),
                             "flag value isn't valid UTF-8, so it was ignored"
                         ),
                     },
-                    None => warn!(flag = MAP_FLAG, "flag needs a value, so it was ignored"),
+                    None => warn!(
+                        flag = %arg.to_string_lossy(),
+                        "flag needs a value, so it was ignored"
+                    ),
                 }
             } else if arg == PROJECT_FLAG || arg == PROJECT_SHORT_FLAG {
                 match args.next() {
@@ -89,7 +94,7 @@ impl Launch {
         }
         let headless = headless && cfg!(debug_assertions);
         let mcp = cfg!(debug_assertions) || mcp_flag;
-        Ok(Self { mcp, headless, map, project, cvars })
+        Ok(Self { mcp, headless, scene, project, cvars })
     }
 }
 
@@ -167,6 +172,14 @@ mod tests {
     }
 
     #[test]
+    fn scene_flags_take_the_next_argument() {
+        for flag in [SCENE_FLAG, SCENE_SHORT_FLAG] {
+            let launch = parse(&[flag, "scenes/demo.scn"]).expect("parsing failed");
+            assert_eq!(launch.scene.as_deref(), Some("scenes/demo.scn"), "{flag}");
+        }
+    }
+
+    #[test]
     fn cvar_entries_take_the_next_argument_and_mix_with_flags() {
         let launch = parse(&[
             "+r.vsync",
@@ -203,7 +216,7 @@ mod tests {
         let cases: [(&[&str], &str); 4] = [
             (&["+r.vsync"], "+r.vsync"),
             (&["+a", "+b", "1"], "+a"),
-            (&["--map", "x", "+a"], "+a"),
+            (&["--scene", "x", "+a"], "+a"),
             (&["+"], "cvar name"),
         ];
         for (args, detail) in cases {

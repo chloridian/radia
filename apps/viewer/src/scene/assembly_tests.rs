@@ -84,8 +84,13 @@ fn primitives_become_one_mesh_and_object_each() {
         material_count: 1,
     };
     let materials = [opaque_material()];
-    let parts =
-        ModelParts { model: &model, materials: &materials, textures: &[], material_textures: &[] };
+    let parts = ModelParts {
+        root: Mat4::IDENTITY,
+        model: &model,
+        materials: &materials,
+        textures: &[],
+        material_textures: &[],
+    };
 
     let result = assembly.add_model(&mut world, parts).unwrap();
 
@@ -120,6 +125,7 @@ fn ids_stay_unique_across_models() {
         .add_model(
             &mut world,
             ModelParts {
+                root: Mat4::IDENTITY,
                 model: &model,
                 materials: &materials,
                 textures: &textures_a,
@@ -131,6 +137,7 @@ fn ids_stay_unique_across_models() {
         .add_model(
             &mut world,
             ModelParts {
+                root: Mat4::IDENTITY,
                 model: &model,
                 materials: &materials,
                 textures: &textures_b,
@@ -193,6 +200,7 @@ fn shared_texture_job_is_submitted_once() {
         .add_model(
             &mut world,
             ModelParts {
+                root: Mat4::IDENTITY,
                 model: &model_a,
                 materials: &materials_a,
                 textures: &textures,
@@ -219,6 +227,7 @@ fn shared_texture_job_is_submitted_once() {
         .add_model(
             &mut world,
             ModelParts {
+                root: Mat4::IDENTITY,
                 model: &model_b,
                 materials: &materials_b,
                 textures: &textures,
@@ -268,6 +277,7 @@ fn material_uses_texture_once_it_is_ready() {
         .add_model(
             &mut world,
             ModelParts {
+                root: Mat4::IDENTITY,
                 model: &model,
                 materials: &materials,
                 textures: &textures,
@@ -333,6 +343,7 @@ fn texture_results_change_state_once() {
             .add_model(
                 &mut world,
                 ModelParts {
+                    root: Mat4::IDENTITY,
                     model: &model,
                     materials: &materials,
                     textures: &textures,
@@ -413,6 +424,7 @@ fn skipped_objects_are_reported() {
             .add_model(
                 &mut world,
                 ModelParts {
+                    root: Mat4::IDENTITY,
                     model: &model,
                     materials: &materials,
                     textures: &[],
@@ -468,6 +480,7 @@ fn factors_are_clamped_for_the_renderer() {
             .add_model(
                 &mut world,
                 ModelParts {
+                    root: Mat4::IDENTITY,
                     model: &model,
                     materials: &materials,
                     textures: &[],
@@ -513,6 +526,7 @@ fn textures_past_the_scene_limit_are_never_submitted() {
         .add_model(
             &mut world,
             ModelParts {
+                root: Mat4::IDENTITY,
                 model: &model,
                 materials: &materials,
                 textures: &textures,
@@ -550,6 +564,7 @@ fn occlusion_texture_and_strength_wire_into_material() {
         .add_model(
             &mut world,
             ModelParts {
+                root: Mat4::IDENTITY,
                 model: &model,
                 materials: &materials,
                 textures: &textures,

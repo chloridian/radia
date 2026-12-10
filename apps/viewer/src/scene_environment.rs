@@ -1,0 +1,200 @@
+use assets::Scene;
+use cvars::{Registry, SetError, Value};
+use glam::Vec3;
+use tracing::warn;
+use world::PreparedScene;
+
+use crate::settings::Settings;
+
+pub fn values(scene: &Scene, entities: &PreparedScene) -> Vec<(&'static str, Value)> {
+    let mut values = Vec::new();
+    if let Some(sky) = scene.file.entities.iter().find_map(|entity| entity.hdri_sky) {
+        values.push(("env.hdri.intensity", Value::Float(f64::from(sky.intensity))));
+        values.push(("env.hdri.rotation", Value::Float(f64::from(sky.rotation))));
+    }
+    let sun =
+        scene.file.entities.iter().find_map(|entity| Some((entity.id, entity.directional_light?)));
+    if let Some((id, light)) = sun
+        && let Some(matrix) = entities.world_matrix(id)
+    {
+        let travel = matrix.transform_vector3(Vec3::NEG_Z);
+        if let Some(to_light) = (-travel).try_normalize() {
+            let elevation = to_light.y.clamp(-1.0, 1.0).asin().to_degrees();
+            let azimuth = to_light.x.atan2(to_light.z).to_degrees().rem_euclid(360.0);
+            values.push(("env.sun.elevation", Value::Float(f64::from(elevation))));
+            values.push(("env.sun.azimuth", Value::Float(f64::from(azimuth))));
+            values.push(("env.sun.color", Value::Vec3(light.color.map(f64::from))));
+            values.push(("env.sun.illuminance", Value::Float(f64::from(light.illuminance))));
+        } else {
+            warn!(scene = %scene.name, "skipped the sun with a zero or non-finite direction");
+        }
+    }
+    values
+}
+
+pub fn open(
+    cvars: &mut Registry<Settings>,
+    scene: Option<(&Scene, &PreparedScene)>,
+) -> Result<(), SetError> {
+    let values = scene.map(|(scene, entities)| values(scene, entities)).unwrap_or_default();
+    cvars.open_scene(values)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{f32::consts::FRAC_PI_2, path::PathBuf};
+
+    use assets::{
+        AssetId, SceneFile,
+        scene::{DirectionalLight, Entity, HdriSky, Id, Transform},
+    };
+    use cvars::{Layer, Source};
+    use glam::Quat;
+
+    use super::*;
+    use crate::settings;
+
+    const COLOR: [f32; 3] = [1.0, 0.9, 0.8];
+
+    fn sun_looking_along(travel: Vec3) -> Entity {
+        let rotation = Quat::from_rotation_arc(Vec3::NEG_Z, travel.normalize());
+        let mut entity = Entity::new(Id::generate());
+        entity.transform = Some(Transform {
+            translation: [4.0, 5.0, 6.0],
+            rotation: rotation.to_array(),
+            scale: [1.0; 3],
+        });
+        entity.directional_light = Some(DirectionalLight { color: COLOR, illuminance: 50_000.0 });
+        entity
+    }
+
+    fn scene(entities: Vec<Entity>) -> (Scene, PreparedScene) {
+        let file =
+            SceneFile { scene_id: AssetId::generate(), scene_name: "lit".to_owned(), entities };
+        let prepared = PreparedScene::new(&file).expect("preparing the scene failed");
+        let scene = Scene {
+            name: "lit".to_owned(),
+            path: PathBuf::from("lit.scn"),
+            root: PathBuf::from("test-project"),
+            file,
+            models: Vec::new(),
+            sky: None,
+        };
+        (scene, prepared)
+    }
+
+    fn float(values: &[(&str, Value)], name: &str) -> f64 {
+        values
+            .iter()
+            .find_map(|(found, value)| match value {
+                Value::Float(number) if *found == name => Some(*number),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{name} is missing from {values:?}"))
+    }
+
+    fn legacy_sun_angles(travel: Vec3) -> (f32, f32) {
+        let to_light = (-travel).normalize();
+        (
+            to_light.y.clamp(-1.0, 1.0).asin().to_degrees(),
+            to_light.x.atan2(to_light.z).to_degrees().rem_euclid(360.0),
+        )
+    }
+
+    #[test]
+    fn sun_rotation_gives_the_angles_the_map_light_direction_gave() {
+        let travels = [
+            Vec3::new(0.3, -1.0, 0.2),
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.01),
+            Vec3::new(1.0, -0.2, -1.0),
+            Vec3::new(0.0, 1.0, 0.5),
+        ];
+        for travel in travels {
+            let (scene, prepared) = scene(vec![sun_looking_along(travel)]);
+            let values = values(&scene, &prepared);
+            let (elevation, azimuth) = legacy_sun_angles(travel);
+            let found_elevation = float(&values, "env.sun.elevation");
+            let found_azimuth = float(&values, "env.sun.azimuth");
+            assert!((found_elevation - f64::from(elevation)).abs() < 1e-3, "{travel}");
+            let azimuth_gap = (found_azimuth - f64::from(azimuth)).rem_euclid(360.0);
+            assert!(azimuth_gap < 1e-3 || azimuth_gap > 360.0 - 1e-3, "{travel}: {azimuth_gap}");
+        }
+    }
+
+    #[test]
+    fn sun_follows_its_parent_rotation() {
+        let mut parent = Entity::new(Id::generate());
+        parent.transform = Some(Transform {
+            translation: [0.0; 3],
+            rotation: Quat::from_rotation_y(FRAC_PI_2).to_array(),
+            scale: [1.0; 3],
+        });
+        let mut sun = sun_looking_along(Vec3::NEG_Z);
+        sun.transform = None;
+        sun.parent = Some(parent.id);
+        let (scene, prepared) = scene(vec![parent, sun]);
+        let values = values(&scene, &prepared);
+        assert!((float(&values, "env.sun.azimuth") - 90.0).abs() < 1e-3, "{values:?}");
+    }
+
+    #[test]
+    fn sun_light_fields_become_sun_cvars() {
+        let (scene, prepared) = scene(vec![sun_looking_along(Vec3::NEG_Y)]);
+        let values = values(&scene, &prepared);
+        assert_eq!(float(&values, "env.sun.illuminance"), 50_000.0);
+        assert!(
+            values.contains(&("env.sun.color", Value::Vec3(COLOR.map(f64::from)))),
+            "{values:?}"
+        );
+        assert!((float(&values, "env.sun.elevation") - 90.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn hdri_sky_fields_become_hdri_cvars() {
+        let mut sky = Entity::new(Id::generate());
+        sky.hdri_sky =
+            Some(HdriSky { sky_id: AssetId::generate(), intensity: 2.5, rotation: 90.0 });
+        let (scene, prepared) = scene(vec![sky]);
+        let values = values(&scene, &prepared);
+        assert_eq!(float(&values, "env.hdri.intensity"), 2.5);
+        assert_eq!(float(&values, "env.hdri.rotation"), 90.0);
+        assert!(values.iter().all(|(name, _)| !name.starts_with("env.sun")), "{values:?}");
+    }
+
+    #[test]
+    fn scene_without_sun_or_sky_sets_no_environment() {
+        let (scene, prepared) = scene(vec![Entity::new(Id::generate())]);
+        assert!(values(&scene, &prepared).is_empty());
+    }
+
+    #[test]
+    fn opening_a_scene_keeps_an_exposure_tweak() {
+        let mut cvars = match settings::registry() {
+            Ok(cvars) => cvars,
+            Err(error) => panic!("the settings registry is invalid: {error}"),
+        };
+        let tweaks = [
+            ("r.exposure.ev100", Value::Float(12.0)),
+            ("env.sun.illuminance", Value::Float(1_000.0)),
+        ];
+        assert_eq!(cvars.set(Layer::User, tweaks), Ok(()));
+        let (scene, prepared) = scene(vec![sun_looking_along(Vec3::NEG_Y)]);
+        assert_eq!(open(&mut cvars, Some((&scene, &prepared))), Ok(()));
+        let entries = cvars.entries();
+        let entry = |name: &str| entries.iter().find(|entry| entry.name == name);
+        let exposure = entry("r.exposure.ev100");
+        assert_eq!(
+            exposure.map(|entry| (&entry.value, entry.source)),
+            Some((&Value::Float(12.0), Source::User))
+        );
+        let elevation = entry("env.sun.elevation");
+        assert!(
+            elevation.is_some_and(|entry| entry.source == Source::Scene
+                && matches!(entry.value, Value::Float(degrees) if (degrees - 90.0).abs() < 1e-3)),
+            "{elevation:?}"
+        );
+        let illuminance = entry("env.sun.illuminance");
+        assert!(illuminance.is_some_and(|entry| entry.source != Source::User), "{illuminance:?}");
+    }
+}

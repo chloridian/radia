@@ -1,31 +1,27 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::{self, Path},
+    path::{self, Path, PathBuf},
     time::Instant,
 };
 
 use assets::{
-    AlphaMode, Camera, CancelToken, CompiledMesh, CompiledPrimitive, CompiledView,
-    CompiledWorldNode, CpuBudget, ImportError, Job, Loaded, LoadedCompiledMap, MapFile,
-    ModelImport, NodeMaterial, NodeObject, NodeTexture, ProductKey, ProductKind, Reservation,
-    SceneId, SubmitError, TextureJob, TextureKind, VertexAttributes,
+    AlphaMode, Asset, CancelToken, CompiledMesh, CompiledPrimitive, CompiledWorldNode, CpuBudget,
+    ImportError, Job, Loaded, LoadedCompiledWorld, ModelImport, NodeMaterial, NodeObject,
+    NodeTexture, ProductKey, ProductKind, Reservation, Scene, SceneId, SubmitError, TextureJob,
+    TextureKind, VertexAttributes, WorldPlacement,
 };
 use glam::{Mat4, Vec3};
 use render::{
     FrameId, Material, MaterialId, SceneChanges, SceneError, SceneUpdate, UploadProgress,
 };
 use tracing::{error, info, warn};
-use world::World;
+use world::{PreparedScene, World};
 
-use crate::{
-    scene::{ModelParts, SceneAssembly, SkippedObject},
-    views::{self, MAX_VIEWS, View},
-};
+use crate::scene::{ModelParts, SceneAssembly, SkippedObject};
 
 const MAX_MERGE_BYTES: u64 = 64 << 20;
 const MAX_FAILED_ERRORS: usize = 256;
 const MAX_SKIPPED_REASONS: usize = 8;
-const MAX_COMPILED_STRING_BYTES: usize = 4096;
 
 enum BatchTexture {
     Job(TextureJob),
@@ -64,7 +60,7 @@ struct CompileCollector {
 }
 
 impl CompileCollector {
-    fn add_model(&mut self, import: &ModelImport) {
+    fn add_model(&mut self, import: &ModelImport, root: Mat4) {
         let mut material_map = Vec::with_capacity(import.materials.len());
         for (index, material) in import.materials.iter().enumerate() {
             if matches!(material.alpha_mode, AlphaMode::Blend) {
@@ -138,7 +134,8 @@ impl CompileCollector {
         }
 
         for instance in &import.model.instances {
-            if !valid_transform(instance.world) {
+            let placed = root * instance.world;
+            if !valid_transform(placed) {
                 continue;
             }
             let Some(primitive_refs) = mesh_refs.get(instance.mesh) else {
@@ -148,10 +145,10 @@ impl CompileCollector {
                 self.objects.push(NodeObject {
                     mesh: mesh_index,
                     material: material_index,
-                    transform: instance.world,
-                    mirrored: instance.mirrored,
+                    transform: placed,
+                    mirrored: placed.determinant() < 0.0,
                 });
-                self.expand_bounds(instance.world, min, max);
+                self.expand_bounds(placed, min, max);
             }
         }
     }
@@ -249,12 +246,11 @@ impl CompileCollector {
 pub struct SceneLoad {
     id: SceneId,
     cancel: CancelToken,
-    file: MapFile,
+    name: String,
+    root: PathBuf,
+    placements: Vec<WorldPlacement>,
+    assets: Vec<Asset>,
     assembly: SceneAssembly,
-    model_views: Vec<Vec<View>>,
-    model_dropped: Vec<usize>,
-    compiled_views: Vec<View>,
-    from_compiled: bool,
     budget: CpuBudget,
     collector: Option<CompileCollector>,
     save_reservations: Vec<Reservation>,
@@ -274,23 +270,38 @@ pub struct SceneLoad {
 impl SceneLoad {
     pub fn start(
         id: SceneId,
-        file: MapFile,
+        scene: &Scene,
+        entities: PreparedScene,
         budget: CpuBudget,
         world: &mut World,
         mut submit: impl FnMut(SceneId, &CancelToken, Job) -> Result<(), SubmitError>,
     ) -> Self {
         *world = World::default();
-        let cancel = CancelToken::new();
-        let model_count = file.models.len();
+        let mut failed = Vec::new();
+        if let Err(error) = world.spawn_scene(entities) {
+            error!(scene = %scene.name, %error, "failed to place the scene entities");
+            failed.push(error.to_string());
+        }
+        let mut placements = Vec::with_capacity(scene.models.len());
+        let mut assets: Vec<Asset> = Vec::new();
+        for model in &scene.models {
+            let Some(matrix) = world.world_matrix(model.entity) else {
+                continue;
+            };
+            if !assets.iter().any(|asset| asset.path == model.asset.path) {
+                assets.push(model.asset.clone());
+            }
+            placements
+                .push(WorldPlacement { asset: model.asset.clone(), matrix: Mat4::from(matrix) });
+        }
         let mut load = Self {
             id,
-            cancel,
-            file,
+            cancel: CancelToken::new(),
+            name: scene.name.clone(),
+            root: scene.root.clone(),
+            placements,
+            assets,
             assembly: SceneAssembly::new(),
-            model_views: vec![Vec::new(); model_count],
-            model_dropped: vec![0; model_count],
-            compiled_views: Vec::new(),
-            from_compiled: false,
             budget,
             collector: None,
             save_reservations: Vec::new(),
@@ -301,19 +312,23 @@ impl SceneLoad {
             queue: VecDeque::new(),
             in_flight: None,
             last_sent: None,
-            failed: Vec::new(),
+            failed,
             failed_overflow: 0,
             started: Instant::now(),
             done_logged: false,
         };
-        let job = Job::CompiledMap { file: load.file.clone() };
+        if load.placements.is_empty() {
+            return load;
+        }
+        let job =
+            Job::CompiledWorld { root: load.root.clone(), placements: load.placements.clone() };
         match submit(load.id, &load.cancel, job) {
             Ok(()) => {
                 load.submitted = load.submitted.saturating_add(1);
                 load.outstanding = load.outstanding.saturating_add(1);
             }
             Err(error) => {
-                error!(map = %load.file.name, %error, "failed to submit compiled map lookup");
+                error!(scene = %load.name, %error, "failed to submit compiled world lookup");
                 load.record_error(error.to_string());
             }
         }
@@ -329,15 +344,15 @@ impl SceneLoad {
         let scene = match &loaded {
             Loaded::Model { scene, .. }
             | Loaded::Texture { scene, .. }
-            | Loaded::CompiledMap { scene, .. }
+            | Loaded::CompiledWorld { scene, .. }
             | Loaded::CachedTexture { scene, .. }
-            | Loaded::CompiledMapSaved { scene, .. } => *scene,
+            | Loaded::CompiledWorldSaved { scene, .. } => *scene,
         };
         if scene != self.id {
             return;
         }
         let loaded = match loaded {
-            Loaded::CompiledMapSaved { products, .. } => {
+            Loaded::CompiledWorldSaved { products, .. } => {
                 self.kept_products.extend(products);
                 self.save_reservations.clear();
                 return;
@@ -346,64 +361,42 @@ impl SceneLoad {
         };
         self.outstanding = self.outstanding.saturating_sub(1);
         match loaded {
-            Loaded::CompiledMap { result: Ok(Some(compiled)), .. } => {
+            Loaded::CompiledWorld { result: Ok(Some(compiled)), .. } => {
                 self.handle_compiled_hit(compiled, world, &mut submit);
             }
-            Loaded::CompiledMap { result: Err(ImportError::Canceled), .. } => {}
-            Loaded::CompiledMap { result: Ok(None), .. } => {
+            Loaded::CompiledWorld { result: Err(ImportError::Canceled), .. } => {}
+            Loaded::CompiledWorld { result: Ok(None), .. } => {
                 self.start_source_import(&mut submit);
             }
-            Loaded::CompiledMap { result: Err(error), .. } => {
-                warn!(map = %self.file.name, %error, "failed to load compiled map");
+            Loaded::CompiledWorld { result: Err(error), .. } => {
+                warn!(scene = %self.name, %error, "failed to load compiled world");
                 self.start_source_import(&mut submit);
             }
             Loaded::Model { path, result: Ok(import), .. } => {
                 self.loaded = self.loaded.saturating_add(1);
-                self.record_model_views(&path, &import.model.cameras);
-                self.collect_model(&import);
-                match self.assembly.add_model(world, ModelParts::from(&import)) {
-                    Ok(model_changes) => {
-                        if !model_changes.skipped.is_empty() {
-                            info!(
-                                map = %self.file.name,
-                                model = %model_path(&self.file.root, &path),
-                                skipped = %skipped_summary(&model_changes.skipped),
-                                "skipped objects"
-                            );
-                        }
-                        for job in model_changes.texture_jobs {
-                            match submit(self.id, &self.cancel, Job::Texture(job.clone())) {
-                                Ok(()) => {
-                                    self.submitted = self.submitted.saturating_add(1);
-                                    self.outstanding = self.outstanding.saturating_add(1);
-                                }
-                                Err(error) => {
-                                    error!(?job, %error, "failed to submit texture");
-                                    self.record_error(error.to_string());
-                                    let fix = self.assembly.fail_texture(&job);
-                                    self.push_if_non_empty(fix, Vec::new(), Vec::new());
-                                }
-                            }
-                        }
-                        self.push_if_non_empty(
-                            model_changes.changes,
-                            vec![import.reservation],
-                            Vec::new(),
-                        );
-                    }
-                    Err(error) => {
-                        let model = model_path(&self.file.root, &path);
-                        error!(map = %self.file.name, %model, %error, "failed to assemble model");
-                        self.record_error(format!("{model}: {error}"));
-                    }
+                let matrices: Vec<Mat4> = self
+                    .placements
+                    .iter()
+                    .filter(|placement| placement.asset.path == path)
+                    .map(|placement| placement.matrix)
+                    .collect();
+                let first_queued = self.queue.len();
+                for matrix in matrices {
+                    self.collect_model(&import, matrix);
+                    self.place_model(&path, &import, matrix, world, &mut submit);
+                }
+                if self.queue.len() > first_queued
+                    && let Some(batch) = self.queue.back_mut()
+                {
+                    batch.reservations.push(import.reservation);
                 }
             }
             Loaded::Model { result: Err(ImportError::Canceled), .. }
             | Loaded::Texture { result: Err(ImportError::Canceled), .. }
             | Loaded::CachedTexture { result: Err(ImportError::Canceled), .. } => {}
             Loaded::Model { path, result: Err(error), .. } => {
-                let model = model_path(&self.file.root, &path);
-                error!(map = %self.file.name, %model, %error, "failed to import model");
+                let model = model_path(&self.root, &path);
+                error!(scene = %self.name, %model, %error, "failed to import model");
                 self.record_error(error.to_string());
             }
             Loaded::Texture { job, result: Ok(import), .. } => {
@@ -447,7 +440,7 @@ impl SceneLoad {
                 let fix = self.assembly.fail_cached_texture(key);
                 self.push_if_non_empty(fix, Vec::new(), Vec::new());
             }
-            Loaded::CompiledMapSaved { .. } => {}
+            Loaded::CompiledWorldSaved { .. } => {}
         }
         self.maybe_compile(&mut submit);
     }
@@ -518,17 +511,8 @@ impl SceneLoad {
         let done = self.is_done(progress);
         if done && !self.done_logged {
             self.done_logged = true;
-            let dropped = self.dropped_views();
-            if dropped > 0 {
-                info!(
-                    map = %self.file.name,
-                    dropped,
-                    limit = MAX_VIEWS,
-                    "dropped extra saved views"
-                );
-            }
             info!(
-                map = %self.file.name,
+                scene = %self.name,
                 errors = self.error_count(),
                 elapsed_ms = self.started.elapsed().as_millis(),
                 "scene loaded"
@@ -608,26 +592,6 @@ impl SceneLoad {
         &self.kept_products
     }
 
-    pub fn views(&self) -> Vec<View> {
-        if self.from_compiled {
-            return self.compiled_views.clone();
-        }
-        let mut result = Vec::new();
-        if let Some(start) = self.file.start {
-            result.push(views::from_map_start(start));
-        }
-        for model in &self.model_views {
-            for view in model {
-                if result.len() >= MAX_VIEWS {
-                    return result;
-                }
-                let name = views::unique_name(&result, &view.name);
-                result.push(View { name, ..view.clone() });
-            }
-        }
-        result
-    }
-
     #[cfg(test)]
     pub fn cancel_token(&self) -> &CancelToken {
         &self.cancel
@@ -635,26 +599,12 @@ impl SceneLoad {
 
     fn handle_compiled_hit(
         &mut self,
-        compiled: LoadedCompiledMap,
+        compiled: LoadedCompiledWorld,
         world: &mut World,
         submit: &mut impl FnMut(SceneId, &CancelToken, Job) -> Result<(), SubmitError>,
     ) {
         self.loaded = self.loaded.saturating_add(1);
-        self.from_compiled = true;
-        self.compiled_views = compiled
-            .map
-            .views
-            .into_iter()
-            .take(MAX_VIEWS)
-            .map(|view| View {
-                name: view.name,
-                position: Vec3::from_array(view.position),
-                forward: Vec3::from_array(view.forward),
-                fov_degrees: view.fov_degrees,
-            })
-            .collect();
-        self.kept_products.insert((ProductKind::Map, compiled.key));
-        self.kept_products.insert((ProductKind::World, compiled.map.world));
+        self.kept_products.insert((ProductKind::World, compiled.key));
 
         let node_count = compiled.nodes.len();
         let mut texture_count = 0usize;
@@ -689,16 +639,16 @@ impl SceneLoad {
                     self.push_if_non_empty(changes, reservations, Vec::new());
                 }
                 Err(error) => {
-                    error!(map = %self.file.name, %error, "failed to assemble compiled world node");
+                    error!(scene = %self.name, %error, "failed to assemble compiled world node");
                     self.record_error(error.to_string());
                 }
             }
         }
         info!(
-            map = %self.file.name,
+            scene = %self.name,
             nodes = node_count,
             textures = texture_count,
-            "loaded compiled map"
+            "loaded compiled world"
         );
     }
 
@@ -707,14 +657,9 @@ impl SceneLoad {
         submit: &mut impl FnMut(SceneId, &CancelToken, Job) -> Result<(), SubmitError>,
     ) {
         self.collector = Some(CompileCollector::default());
-        let models = self.file.models.clone();
-        let root = self.file.root.clone();
-        for message in self.file.unresolved.clone() {
-            error!(map = %self.file.name, %message, "a map asset has no ID");
-            self.record_error(message);
-        }
-        for asset in models {
+        for asset in self.assets.clone() {
             let path = asset.path.clone();
+            let root = self.root.clone();
             let job = Job::Model { asset, root: root.clone() };
             match submit(self.id, &self.cancel, job) {
                 Ok(()) => {
@@ -723,14 +668,56 @@ impl SceneLoad {
                 }
                 Err(error) => {
                     let model = model_path(&root, &path);
-                    error!(map = %self.file.name, %model, %error, "failed to submit model");
+                    error!(scene = %self.name, %model, %error, "failed to submit model");
                     self.record_error(format!("{model}: {error}"));
                 }
             }
         }
     }
 
-    fn collect_model(&mut self, import: &ModelImport) {
+    fn place_model(
+        &mut self,
+        path: &Path,
+        import: &ModelImport,
+        matrix: Mat4,
+        world: &mut World,
+        submit: &mut impl FnMut(SceneId, &CancelToken, Job) -> Result<(), SubmitError>,
+    ) {
+        match self.assembly.add_model(world, ModelParts::placed(import, matrix)) {
+            Ok(model_changes) => {
+                if !model_changes.skipped.is_empty() {
+                    info!(
+                        scene = %self.name,
+                        model = %model_path(&self.root, path),
+                        skipped = %skipped_summary(&model_changes.skipped),
+                        "skipped objects"
+                    );
+                }
+                for job in model_changes.texture_jobs {
+                    match submit(self.id, &self.cancel, Job::Texture(job.clone())) {
+                        Ok(()) => {
+                            self.submitted = self.submitted.saturating_add(1);
+                            self.outstanding = self.outstanding.saturating_add(1);
+                        }
+                        Err(error) => {
+                            error!(?job, %error, "failed to submit texture");
+                            self.record_error(error.to_string());
+                            let fix = self.assembly.fail_texture(&job);
+                            self.push_if_non_empty(fix, Vec::new(), Vec::new());
+                        }
+                    }
+                }
+                self.push_if_non_empty(model_changes.changes, Vec::new(), Vec::new());
+            }
+            Err(error) => {
+                let model = model_path(&self.root, path);
+                error!(scene = %self.name, %model, %error, "failed to assemble model");
+                self.record_error(format!("{model}: {error}"));
+            }
+        }
+    }
+
+    fn collect_model(&mut self, import: &ModelImport, matrix: Mat4) {
         if self.collector.is_none() {
             return;
         }
@@ -743,11 +730,11 @@ impl SceneLoad {
         };
         let Some(reservation) = self.budget.try_reserve(compile_bytes(import)) else {
             self.collector = None;
-            info!(map = %self.file.name, "skipped saving the compiled map: not enough CPU budget");
+            info!(scene = %self.name, "skipped saving the compiled world: not enough CPU budget");
             return;
         };
         collector.reservations.push(reservation);
-        collector.add_model(import);
+        collector.add_model(import, matrix);
     }
 
     fn holds_compile_copy(&self) -> bool {
@@ -756,7 +743,7 @@ impl SceneLoad {
 
     fn skip_compile_for_imports(&mut self) {
         self.collector = None;
-        info!(map = %self.file.name, "skipped saving the compiled map: imports needed the CPU budget");
+        info!(scene = %self.name, "skipped saving the compiled world: imports needed the CPU budget");
     }
 
     fn maybe_compile(
@@ -773,74 +760,29 @@ impl SceneLoad {
         if failures > 0 {
             drop(collector);
             info!(
-                map = %self.file.name,
+                scene = %self.name,
                 failures,
-                "skipped saving the compiled map: some imports failed"
+                "skipped saving the compiled world: some imports failed"
             );
             return;
         }
         let (node, bounds_min, bounds_max, reservations) = collector.finish();
-        let views = self
-            .views()
-            .into_iter()
-            .map(|view| CompiledView {
-                name: truncate_utf8(&view.name, MAX_COMPILED_STRING_BYTES),
-                position: view.position.to_array(),
-                forward: view.forward.to_array(),
-                fov_degrees: view.fov_degrees,
-            })
-            .collect();
         for texture in &node.textures {
             self.kept_products.insert((ProductKind::Texture, texture.key));
         }
-        let job = Job::SaveCompiledMap {
-            file: self.file.clone(),
+        let job = Job::SaveCompiledWorld {
+            root: self.root.clone(),
+            placements: self.placements.clone(),
             node: Box::new(node),
             bounds_min,
             bounds_max,
-            light: self.file.light,
-            start: self.file.start,
-            views,
         };
         match submit(self.id, &self.cancel, job) {
             Ok(()) => self.save_reservations = reservations,
             Err(error) => {
-                warn!(map = %self.file.name, %error, "failed to submit compiled map save")
+                warn!(scene = %self.name, %error, "failed to submit compiled world save")
             }
         }
-    }
-
-    fn record_model_views(&mut self, path: &Path, cameras: &[Camera]) {
-        let Some(index) = self.file.models.iter().position(|model| model.path == path) else {
-            return;
-        };
-        let mut views = Vec::new();
-        let mut dropped = 0usize;
-        for camera in cameras {
-            if let Some(view) = views::from_camera(camera) {
-                if views.len() < MAX_VIEWS {
-                    views.push(view);
-                } else {
-                    dropped = dropped.saturating_add(1);
-                }
-            }
-        }
-        if let Some(slot) = self.model_views.get_mut(index) {
-            *slot = views;
-        }
-        if let Some(slot) = self.model_dropped.get_mut(index) {
-            *slot = dropped;
-        }
-    }
-
-    fn dropped_views(&self) -> usize {
-        if self.from_compiled {
-            return 0;
-        }
-        let start_count = usize::from(self.file.start.is_some());
-        let stored: usize = self.model_views.iter().map(Vec::len).sum();
-        let overflow: usize = self.model_dropped.iter().sum();
-        start_count.saturating_add(stored).saturating_add(overflow).saturating_sub(MAX_VIEWS)
     }
 
     fn record_error(&mut self, message: String) {
@@ -917,17 +859,6 @@ fn valid_transform(world: Mat4) -> bool {
         && scale.x != 0.0
         && scale.y != 0.0
         && scale.z != 0.0
-}
-
-fn truncate_utf8(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_owned();
-    }
-    let mut end = max_bytes;
-    while !text.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
-    text[..end].to_owned()
 }
 
 fn model_path<'a>(root: &Path, path: &'a Path) -> path::Display<'a> {

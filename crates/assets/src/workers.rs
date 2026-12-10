@@ -18,8 +18,10 @@ use tracing::{debug, error};
 use crate::{
     cache::{ProductKey, ProductKind},
     cancel::CancelToken,
-    import::{ImportError, Importer, LoadedCompiledMap, ModelImport, TextureImport},
-    map::{CompiledView, CompiledWorldNode, MapFile, MapLight, MapStart},
+    compiled_world::CompiledWorldNode,
+    import::{
+        ImportError, Importer, LoadedCompiledWorld, ModelImport, TextureImport, WorldPlacement,
+    },
     material::TextureJob,
     registry::Asset,
 };
@@ -39,20 +41,19 @@ pub enum Job {
         root: PathBuf,
     },
     Texture(TextureJob),
-    CompiledMap {
-        file: MapFile,
+    CompiledWorld {
+        root: PathBuf,
+        placements: Vec<WorldPlacement>,
     },
     CachedTexture {
         key: ProductKey,
     },
-    SaveCompiledMap {
-        file: MapFile,
+    SaveCompiledWorld {
+        root: PathBuf,
+        placements: Vec<WorldPlacement>,
         node: Box<CompiledWorldNode>,
         bounds_min: [f32; 3],
         bounds_max: [f32; 3],
-        light: Option<MapLight>,
-        start: Option<MapStart>,
-        views: Vec<CompiledView>,
     },
     EvictCache {
         budget_bytes: u64,
@@ -72,16 +73,16 @@ pub enum Loaded {
         job: TextureJob,
         result: Result<TextureImport, ImportError>,
     },
-    CompiledMap {
+    CompiledWorld {
         scene: SceneId,
-        result: Result<Option<LoadedCompiledMap>, ImportError>,
+        result: Result<Option<LoadedCompiledWorld>, ImportError>,
     },
     CachedTexture {
         scene: SceneId,
         key: ProductKey,
         result: Result<Option<TextureImport>, ImportError>,
     },
-    CompiledMapSaved {
+    CompiledWorldSaved {
         scene: SceneId,
         products: Vec<(ProductKind, ProductKey)>,
     },
@@ -301,18 +302,18 @@ fn run_job(importer: &Importer, scene: SceneId, cancel: &CancelToken, job: Job) 
             let result = importer.import_texture(&job, cancel);
             Loaded::Texture { scene, job, result }
         }
-        Job::CompiledMap { file } => {
-            let result = importer.load_compiled_map(&file, cancel);
-            Loaded::CompiledMap { scene, result }
+        Job::CompiledWorld { root, placements } => {
+            let result = importer.load_compiled_world(&root, &placements, cancel);
+            Loaded::CompiledWorld { scene, result }
         }
         Job::CachedTexture { key } => {
             let result = importer.load_cached_texture(key, cancel);
             Loaded::CachedTexture { scene, key, result }
         }
-        Job::SaveCompiledMap { file, node, bounds_min, bounds_max, light, start, views } => {
-            let products = importer
-                .save_compiled_map(&file, &node, bounds_min, bounds_max, light, start, views);
-            Loaded::CompiledMapSaved { scene, products }
+        Job::SaveCompiledWorld { root, placements, node, bounds_min, bounds_max } => {
+            let products =
+                importer.save_compiled_world(&root, &placements, &node, bounds_min, bounds_max);
+            Loaded::CompiledWorldSaved { scene, products }
         }
         Job::EvictCache { budget_bytes, keep } => {
             importer.evict_cache(budget_bytes, &keep);
@@ -322,7 +323,7 @@ fn run_job(importer: &Importer, scene: SceneId, cancel: &CancelToken, job: Job) 
     match &loaded {
         Loaded::Model { result: Err(ImportError::Canceled), .. }
         | Loaded::Texture { result: Err(ImportError::Canceled), .. }
-        | Loaded::CompiledMap { result: Err(ImportError::Canceled), .. }
+        | Loaded::CompiledWorld { result: Err(ImportError::Canceled), .. }
         | Loaded::CachedTexture { result: Err(ImportError::Canceled), .. } => None,
         _ => Some(loaded),
     }
@@ -337,8 +338,8 @@ fn job_label(job: &Job) -> String {
             | TextureJob::RoughnessMetallic { image, .. }
             | TextureJob::Occlusion { image },
         ) => image.display().to_string(),
-        Job::CompiledMap { file } | Job::SaveCompiledMap { file, .. } => {
-            file.path.display().to_string()
+        Job::CompiledWorld { root, .. } | Job::SaveCompiledWorld { root, .. } => {
+            root.display().to_string()
         }
         Job::CachedTexture { key } => format!("{key}.tex_c"),
         Job::EvictCache { .. } => "cache eviction".to_owned(),
@@ -413,9 +414,9 @@ mod tests {
                 assert!(result.is_ok());
             }
             Loaded::Model { .. }
-            | Loaded::CompiledMap { .. }
+            | Loaded::CompiledWorld { .. }
             | Loaded::CachedTexture { .. }
-            | Loaded::CompiledMapSaved { .. } => panic!("expected texture result"),
+            | Loaded::CompiledWorldSaved { .. } => panic!("expected texture result"),
         }
         assert_eq!(workers.close(Duration::from_secs(3)), CloseOutcome::Stopped);
         assert!(wakes.load(Ordering::Acquire) >= 1);
@@ -443,9 +444,9 @@ mod tests {
                 assert!(result.is_ok());
             }
             Loaded::Model { .. }
-            | Loaded::CompiledMap { .. }
+            | Loaded::CompiledWorld { .. }
             | Loaded::CachedTexture { .. }
-            | Loaded::CompiledMapSaved { .. } => panic!("expected texture result"),
+            | Loaded::CompiledWorldSaved { .. } => panic!("expected texture result"),
         }
         assert_eq!(workers.close(Duration::from_secs(3)), CloseOutcome::Stopped);
         assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected | TryRecvError::Empty)));
@@ -497,9 +498,9 @@ mod tests {
                     assert!(result.is_ok());
                 }
                 Loaded::Model { .. }
-                | Loaded::CompiledMap { .. }
+                | Loaded::CompiledWorld { .. }
                 | Loaded::CachedTexture { .. }
-                | Loaded::CompiledMapSaved { .. } => panic!("expected texture result"),
+                | Loaded::CompiledWorldSaved { .. } => panic!("expected texture result"),
             }
         }
         assert_eq!(workers.close(Duration::from_secs(3)), CloseOutcome::Stopped);

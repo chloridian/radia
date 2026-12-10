@@ -346,10 +346,10 @@ fn read_rejects_a_scene_outside_the_project() {
 #[test]
 fn read_rejects_a_file_without_the_scene_extension() {
     let fixture = Fixture::new();
-    let path = fixture.dir.0.join("hall.map");
+    let path = fixture.dir.0.join("hall.txt");
     fs::write(&path, scene(&[])).expect("writing the file failed");
-    let error =
-        read_scene(&path, &fixture.project, &fixture.registry).expect_err("a .map file was read");
+    let error = read_scene(&path, &fixture.project, &fixture.registry)
+        .expect_err("a non-scene file was read");
     assert!(matches!(error, SceneError::NotAScene { .. }), "{error:?}");
 }
 

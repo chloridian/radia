@@ -150,7 +150,7 @@ pub enum Layer {
 pub enum Source {
     Default,
     Scalability,
-    Map,
+    Scene,
     User,
     Session,
 }
@@ -192,7 +192,7 @@ pub enum SetError {
     UnknownName(String),
     #[error("{name} {error}")]
     Invalid { name: &'static str, error: ValueError },
-    #[error("{0} isn't a scene variable; a map can set only scene variables")]
+    #[error("{0} isn't a scene variable; a scene can set only scene variables")]
     NotScene(String),
 }
 
@@ -355,13 +355,13 @@ impl<T: Copy + 'static> Registry<T> {
         self.commit(layers)
     }
 
-    pub fn open_map<N: AsRef<str>>(
+    pub fn open_scene<N: AsRef<str>>(
         &mut self,
         values: impl IntoIterator<Item = (N, Value)>,
     ) -> Result<(), SetError> {
         let mut layers = self.layers.clone();
         for (var, layered) in self.vars.iter().zip(&mut layers) {
-            layered.map = None;
+            layered.scene = None;
             if var.scene {
                 layered.user = None;
                 layered.session = None;
@@ -379,7 +379,7 @@ impl<T: Copy + 'static> Registry<T> {
                 return Err(SetError::NotScene(name.to_owned()));
             }
             if let Some(layered) = layers.get_mut(index) {
-                layered.map = Some(value);
+                layered.scene = Some(value);
             }
         }
         self.commit(layers)
@@ -449,7 +449,7 @@ impl<T: Copy + 'static> Registry<T> {
         let (index, value) =
             self.parse_entry(scratch, name, text).map_err(|error| error.to_string())?;
         if self.vars.get(index).is_some_and(|var| var.scene) {
-            return Err(format!("{name} is a scene variable; only maps set it"));
+            return Err(format!("{name} is a scene variable; only scenes set it"));
         }
         Ok((index, value))
     }
@@ -501,7 +501,7 @@ pub(crate) struct Var<T> {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Layers {
-    map: Option<Value>,
+    scene: Option<Value>,
     pub(crate) user: Option<Value>,
     pub(crate) session: Option<Value>,
 }
@@ -529,14 +529,14 @@ impl Layers {
     }
 
     fn top(&self) -> Option<&Value> {
-        self.session.as_ref().or(self.user.as_ref()).or(self.map.as_ref())
+        self.session.as_ref().or(self.user.as_ref()).or(self.scene.as_ref())
     }
 
     fn source(&self, scaled: bool) -> Source {
-        match (&self.session, &self.user, &self.map) {
+        match (&self.session, &self.user, &self.scene) {
             (Some(_), _, _) => Source::Session,
             (None, Some(_), _) => Source::User,
-            (None, None, Some(_)) => Source::Map,
+            (None, None, Some(_)) => Source::Scene,
             (None, None, None) if scaled => Source::Scalability,
             (None, None, None) => Source::Default,
         }

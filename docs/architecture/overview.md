@@ -54,15 +54,15 @@ Radia's workspace crates each own their state, and no crate reaches into another
 
 A project is a folder with exactly one `.proj` file, a YAML manifest with a `Title` (at most 128 bytes) and a `StartupScene` path relative to the folder. The manifest is at most 64 KiB, and aliases, anchors, merge keys, several documents and unknown fields are errors. `assets::Project::open` validates all of it before the viewer uses the project, and it accepts the folder or the `.proj` file.
 
-The project folder is the boundary for maps: `open_map` and the map list only reach `.map` files and models inside it. Until scenes replace maps, `StartupScene` names a `.map` file, and it opens when Radia starts without `--map`.
+The project folder is the boundary for scenes: `open_scene` and the scene list only reach `.scn` files and models inside it. `StartupScene` names a `.scn` file, and it opens when Radia starts without `--scene` (short form `-s`).
 
 `--proj <folder or .proj>` (short form `-p`) picks the project. Without it, every build opens the most recent entry in `recent_projects.json` in the cache folder (10 entries, 64 KiB). With no usable entry, Radia shows the built-in test scene and "No project open" in the side panel. An explicit `--proj` that fails to open is fatal; a failing recent project only logs.
 
-The side panel's **Open project…** button picks a folder through the OS dialog, and **Recent projects** reopens an entry. The dialog runs on its own thread, so Radia keeps drawing and cancelling changes nothing. The map files thread then validates the folder, rescans the asset registry and reads the startup map, and it replaces the open project only when all three succeed. A failure shows its error in the panel and keeps the current project and map.
+The side panel's **Open project…** button picks a folder through the OS dialog, and **Recent projects** reopens an entry. The dialog runs on its own thread, so Radia keeps drawing and cancelling changes nothing. The scene files thread then validates the folder, rescans the asset registry and reads the startup scene, and it replaces the open project only when all three succeed. A failure shows its error in the panel and keeps the current project and scene.
 
 ## Asset IDs
 
-Each glTF (`.gltf`, `.glb`) and HDR sky (`.hdr`, `.exr`) in a project has a sidecar `<file>.<ext>.meta`: YAML with `Id`, a UUID v4, and `Import`, the import settings, which are empty for now. The file is at most 16 KiB, aliases, anchors, merge keys and unknown fields are errors, and the `.meta` is committed and moves with its file. `assets::AssetRegistry::scan` builds the ID-to-path and path-to-ID maps on the map files thread when a project opens. It reaches at most 65,536 assets and 16 folder levels, and it doesn't follow symlinks.
+Each glTF (`.gltf`, `.glb`) and HDR sky (`.hdr`, `.exr`) in a project has a sidecar `<file>.<ext>.meta`: YAML with `Id`, a UUID v4, and `Import`, the import settings, which are empty for now. The file is at most 16 KiB, aliases, anchors, merge keys and unknown fields are errors, and the `.meta` is committed and moves with its file. `assets::AssetRegistry::scan` builds the ID-to-path and path-to-ID maps on the scene files thread when a project opens. It reaches at most 65,536 assets and 16 folder levels, and it doesn't follow symlinks.
 
 | Case | Result |
 | --- | --- |
@@ -73,7 +73,15 @@ Each glTF (`.gltf`, `.glb`) and HDR sky (`.hdr`, `.exr`) in a project has a side
 
 A new `.meta` is written to a temporary file and hard-linked into place, so two Radia instances can't overwrite each other, and the one that loses rereads the winner's file. A folder that doesn't support hard links can't get new `.meta` files. Cache keys stay content-addressed: an ID only resolves to a path, and `Import` settings feed the product key's settings bytes.
 
-Until scenes replace maps, a `.map` model or environment path resolves to a file and then through the registry. A path with no ID fails that model or sky with an error in the map's error list, and the other models load.
+A scene refers to models and the HDR sky by ID, and the registry resolves each ID to a file. An ID with no asset fails that model or sky with an error in the scene's error list, and the other models load.
+
+## Scenes
+
+A scene is a `.scn` YAML file in the project: `SceneId`, `SceneName` and a list of entities, each with a UUID `Id` and optional `Tag`, `Transform`, `Mesh`, `Camera`, `DirectionalLight`, `HdriSky` and `Parent`. The file is at most 16 MiB with at most 32,768 entities, 16 levels of YAML depth and 64 parents in a chain, and aliases, anchors, merge keys and unknown fields are errors. `assets::read_scene` validates the file and resolves every `MeshId` and `SkyId` through the registry, and `world::PreparedScene` validates and composes the world matrices before anything touches the live world. An invalid scene changes nothing.
+
+- **Views.** Each `Camera` entity is a view, with the main camera first and at most 64 views. They come from the entities, never from the cache or from glTF cameras.
+- **Environment.** The first `DirectionalLight` and `HdriSky` set the `env.sun.*` and `env.hdri.*` cvars on the Scene layer, which the registry replaces atomically when the scene opens. A scene with no `HdriSky` uses the physically based sky.
+- **Compiled world.** Models import once per asset and are placed once per `Mesh` entity. The compiled-world product is keyed on each placement's model product key and world matrix, so moving or changing a model entity rebuilds it and changing a camera or the sun doesn't.
 
 ## Other docs
 

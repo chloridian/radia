@@ -378,16 +378,16 @@ fn vec2_and_vec4_fields_validate_each_component() {
 }
 
 #[test]
-fn open_map_sets_scene_values_and_drops_scene_tweaks() {
+fn open_scene_sets_scene_values_and_drops_scene_tweaks() {
     let mut registry = registry();
     let tweaks = [("env.level", Value::Float(2.0)), ("a.count", Value::Int(2))];
     assert_eq!(registry.set(Layer::User, tweaks.clone()), Ok(()));
     let tweaks = [("env.level", Value::Float(3.0)), ("a.count", Value::Int(3))];
     assert_eq!(registry.set(Layer::Session, tweaks), Ok(()));
 
-    assert_eq!(registry.open_map([("env.level", Value::Float(5.0))]), Ok(()));
+    assert_eq!(registry.open_scene([("env.level", Value::Float(5.0))]), Ok(()));
     assert_eq!(registry.settings().level, 5.0);
-    assert_eq!(source(&registry, "env.level"), Some(Source::Map));
+    assert_eq!(source(&registry, "env.level"), Some(Source::Scene));
     assert_eq!(registry.settings().count, 3);
     assert_eq!(source(&registry, "a.count"), Some(Source::Session));
 
@@ -397,17 +397,17 @@ fn open_map_sets_scene_values_and_drops_scene_tweaks() {
 }
 
 #[test]
-fn open_map_rejects_non_scene_names() {
+fn open_scene_rejects_non_scene_names() {
     let mut registry = registry();
     assert_eq!(registry.set(Layer::User, [("env.level", Value::Float(2.0))]), Ok(()));
     let entries = registry.entries();
     let values = [("env.level", Value::Float(5.0)), ("a.count", Value::Int(4))];
-    assert_eq!(registry.open_map(values), Err(SetError::NotScene("a.count".to_owned())));
+    assert_eq!(registry.open_scene(values), Err(SetError::NotScene("a.count".to_owned())));
     assert_eq!(registry.entries(), entries);
 }
 
 #[test]
-fn open_map_rejects_an_unflagged_var() {
+fn open_scene_rejects_an_unflagged_var() {
     let mixed = vec![
         CVar::float("env.level", "Level.", 0.0..=10.0, |s: &mut Settings| &mut s.level).scene(),
         CVar::float("env.other", "Other.", 0.0..=10.0, |s| &mut s.scale),
@@ -415,7 +415,7 @@ fn open_map_rejects_an_unflagged_var() {
     let mut registry = build([Section::new(mixed, |s| s)], "env.level 1\nenv.other 1\n");
     let entries = registry.entries();
     let values = [("env.level", Value::Float(5.0)), ("env.other", Value::Float(5.0))];
-    assert_eq!(registry.open_map(values), Err(SetError::NotScene("env.other".to_owned())));
+    assert_eq!(registry.open_scene(values), Err(SetError::NotScene("env.other".to_owned())));
     assert_eq!(registry.entries(), entries);
 }
 
@@ -904,7 +904,7 @@ fn user_revision_changes_only_with_saved_user_values() {
 
     assert_eq!(registry.set(Layer::Session, [("a.count", Value::Int(3))]), Ok(()));
     assert_eq!(registry.set(Layer::User, [("env.level", Value::Float(4.0))]), Ok(()));
-    assert_eq!(registry.open_map([("env.level", Value::Float(5.0))]), Ok(()));
+    assert_eq!(registry.open_scene([("env.level", Value::Float(5.0))]), Ok(()));
     assert!(registry.set(Layer::User, [("a.count", Value::Int(99))]).is_err());
     assert_eq!(registry.user_revision(), 1);
 

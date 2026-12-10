@@ -1,16 +1,16 @@
 use std::path::{Path, PathBuf};
 
-use assets::{ProjectMap, RecentMap};
-use egui::{Button, CollapsingHeader, ComboBox, Key, Label, ProgressBar, RichText, TextEdit};
+use assets::ProjectScene;
+use egui::{Button, CollapsingHeader, ComboBox, Label, ProgressBar, RichText, TextEdit};
 
 use crate::{
-    loading::{LoadPhase, MapStatus, MapTarget},
+    loading::{LoadPhase, SceneStatus, SceneTarget},
     views::View,
 };
 
 const BENCHMARK_DISABLED: &str = "Unavailable while a benchmark is running";
 const PICKER_OPEN: &str = "A folder picker is already open";
-const BUILTIN_MAPS: [(&str, &str); 3] = [
+const BUILTIN_SCENES: [(&str, &str); 3] = [
     ("test", "Built-in test scene"),
     ("shadow_test", "Built-in shadow test scene"),
     ("culling_stress", "Built-in culling stress scene"),
@@ -18,22 +18,20 @@ const BUILTIN_MAPS: [(&str, &str); 3] = [
 const MIB: f64 = (1024 * 1024) as f64;
 
 #[derive(Default)]
-pub struct MapPickerState {
+pub struct ScenePickerState {
     pub project_title: Option<String>,
     pub recent_projects: Vec<PathBuf>,
     pub picking_project: bool,
-    pub maps: Vec<ProjectMap>,
-    pub recent: Vec<RecentMap>,
+    pub scenes: Vec<ProjectScene>,
     pub list_error: Option<String>,
     pub open_error: Option<String>,
     pub filter: String,
-    pub path_input: String,
     pub picker_open: bool,
 }
 
 pub enum PanelAction {
-    RefreshMaps,
-    OpenMap(MapTarget),
+    RefreshScenes,
+    OpenScene(SceneTarget),
     PickProject,
     OpenProject(PathBuf),
     ShowProjectFolder,
@@ -42,18 +40,18 @@ pub enum PanelAction {
     RestoreDefaults,
 }
 
-pub fn show_maps(
+pub fn show_scenes(
     ui: &mut egui::Ui,
-    map_status: Option<&MapStatus>,
+    scene_status: Option<&SceneStatus>,
     views: &[View],
     benchmark_running: bool,
-    picker: &mut MapPickerState,
+    picker: &mut ScenePickerState,
     actions: &mut Vec<PanelAction>,
 ) {
-    CollapsingHeader::new("Maps").default_open(true).show(ui, |ui| {
+    CollapsingHeader::new("Scenes").default_open(true).show(ui, |ui| {
         show_current_project(ui, benchmark_running, picker, actions);
-        show_current_map(ui, map_status, benchmark_running, actions);
-        if let Some(status) = map_status {
+        show_current_scene(ui, scene_status, benchmark_running, actions);
+        if let Some(status) = scene_status {
             show_loading_status(ui, status);
         }
         if let Some(error) = &picker.open_error {
@@ -69,7 +67,7 @@ pub fn show_maps(
 fn show_current_project(
     ui: &mut egui::Ui,
     benchmark_running: bool,
-    picker: &MapPickerState,
+    picker: &ScenePickerState,
     actions: &mut Vec<PanelAction>,
 ) {
     match picker.project_title.as_deref() {
@@ -118,13 +116,13 @@ fn folder_name(root: &Path) -> String {
         .map_or_else(|| root.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
-fn show_current_map(
+fn show_current_scene(
     ui: &mut egui::Ui,
-    map_status: Option<&MapStatus>,
+    scene_status: Option<&SceneStatus>,
     benchmark_running: bool,
     actions: &mut Vec<PanelAction>,
 ) {
-    match map_status {
+    match scene_status {
         Some(status) => {
             let label = ui.add(Label::new(&status.name).truncate());
             if let Some(path) = &status.path {
@@ -132,27 +130,27 @@ fn show_current_map(
             }
         }
         None => {
-            ui.label("No map open");
+            ui.label("No scene open");
         }
     }
     ui.horizontal_wrapped(|ui| {
-        let can_reopen = map_status.is_some() && !benchmark_running;
-        let reopen_tip = if benchmark_running { BENCHMARK_DISABLED } else { "No map is open" };
+        let can_reopen = scene_status.is_some() && !benchmark_running;
+        let reopen_tip = if benchmark_running { BENCHMARK_DISABLED } else { "No scene is open" };
         let reopen =
             ui.add_enabled(can_reopen, Button::new("Reopen")).on_disabled_hover_text(reopen_tip);
         if reopen.clicked()
-            && let Some(status) = map_status
+            && let Some(status) = scene_status
         {
             let target = match &status.path {
-                Some(path) => MapTarget::Path(path.clone()),
-                None => MapTarget::Name(status.name.clone()),
+                Some(path) => SceneTarget::Path(path.clone()),
+                None => SceneTarget::Name(status.name.clone()),
             };
-            actions.push(PanelAction::OpenMap(target));
+            actions.push(PanelAction::OpenScene(target));
         }
     });
 }
 
-fn show_loading_status(ui: &mut egui::Ui, status: &MapStatus) {
+fn show_loading_status(ui: &mut egui::Ui, status: &SceneStatus) {
     if status.phase == LoadPhase::Loading {
         let bar = if status.jobs_submitted > 0 {
             let fraction =
@@ -160,7 +158,7 @@ fn show_loading_status(ui: &mut egui::Ui, status: &MapStatus) {
             ProgressBar::new(fraction)
                 .text(format!("Loading {}/{}", status.jobs_loaded, status.jobs_submitted))
         } else {
-            ProgressBar::new(0.0).text("Loading map…").animate(true)
+            ProgressBar::new(0.0).text("Loading scene…").animate(true)
         };
         ui.add(bar);
         if status.upload_pending_bytes > 0 {
@@ -171,7 +169,7 @@ fn show_loading_status(ui: &mut egui::Ui, status: &MapStatus) {
     if status.error_count > 0 {
         let error_color = ui.visuals().error_fg_color;
         CollapsingHeader::new(format!("Errors ({})", status.error_count))
-            .id_salt("map_errors")
+            .id_salt("scene_errors")
             .show(ui, |ui| {
                 for error in &status.errors {
                     ui.label(RichText::new(error).color(error_color));
@@ -206,31 +204,15 @@ fn show_saved_views(
 fn show_open_picker(
     ui: &mut egui::Ui,
     benchmark_running: bool,
-    picker: &mut MapPickerState,
+    picker: &mut ScenePickerState,
     actions: &mut Vec<PanelAction>,
 ) {
     let was_open = picker.picker_open;
-    let response = CollapsingHeader::new("Open map").show(ui, |ui| {
-        if !picker.recent.is_empty() {
-            ui.strong("Recent maps");
-            for entry in &picker.recent {
-                let button = ui
-                    .add_enabled(!benchmark_running, Button::new(&entry.name).truncate())
-                    .on_hover_text(entry.path.display().to_string())
-                    .on_disabled_hover_text(BENCHMARK_DISABLED);
-                if button.clicked() {
-                    actions.push(PanelAction::OpenMap(MapTarget::Path(entry.path.clone())));
-                }
-            }
-            ui.separator();
-        }
-        show_project_section(ui, benchmark_running, picker, actions);
-        ui.separator();
-        show_path_section(ui, benchmark_running, picker, actions);
-    });
+    let response = CollapsingHeader::new("Open scene")
+        .show(ui, |ui| show_project_section(ui, benchmark_running, picker, actions));
     let is_open = response.body_returned.is_some();
     if !was_open && is_open {
-        actions.push(PanelAction::RefreshMaps);
+        actions.push(PanelAction::RefreshScenes);
     }
     picker.picker_open = is_open;
 }
@@ -238,12 +220,12 @@ fn show_open_picker(
 fn show_project_section(
     ui: &mut egui::Ui,
     benchmark_running: bool,
-    picker: &mut MapPickerState,
+    picker: &mut ScenePickerState,
     actions: &mut Vec<PanelAction>,
 ) {
-    ui.strong("Available maps");
+    ui.strong("Available scenes");
     ui.horizontal(|ui| {
-        ui.add(TextEdit::singleline(&mut picker.filter).hint_text("Filter maps…"));
+        ui.add(TextEdit::singleline(&mut picker.filter).hint_text("Filter scenes…"));
         if !picker.filter.is_empty() && ui.button("Clear").clicked() {
             picker.filter.clear();
         }
@@ -254,7 +236,7 @@ fn show_project_section(
     let needle = picker.filter.trim().to_lowercase();
     let matches = |name: &str| needle.is_empty() || name.to_lowercase().contains(&needle);
     let mut shown = false;
-    for (name, description) in BUILTIN_MAPS {
+    for (name, description) in BUILTIN_SCENES {
         if !matches(name) {
             continue;
         }
@@ -264,10 +246,10 @@ fn show_project_section(
             .on_hover_text(description)
             .on_disabled_hover_text(BENCHMARK_DISABLED);
         if button.clicked() {
-            actions.push(PanelAction::OpenMap(MapTarget::Name(name.to_owned())));
+            actions.push(PanelAction::OpenScene(SceneTarget::Name(name.to_owned())));
         }
     }
-    for entry in &picker.maps {
+    for entry in &picker.scenes {
         if !matches(&entry.name) {
             continue;
         }
@@ -277,35 +259,10 @@ fn show_project_section(
             .on_hover_text(entry.path.display().to_string())
             .on_disabled_hover_text(BENCHMARK_DISABLED);
         if button.clicked() {
-            actions.push(PanelAction::OpenMap(MapTarget::Name(entry.name.clone())));
+            actions.push(PanelAction::OpenScene(SceneTarget::Name(entry.name.clone())));
         }
     }
     if !shown {
-        ui.label("No matching maps");
+        ui.label("No matching scenes");
     }
-}
-
-fn show_path_section(
-    ui: &mut egui::Ui,
-    benchmark_running: bool,
-    picker: &mut MapPickerState,
-    actions: &mut Vec<PanelAction>,
-) {
-    ui.horizontal(|ui| {
-        let input =
-            ui.add(TextEdit::singleline(&mut picker.path_input).hint_text("Path to .map file"));
-        let trimmed = picker.path_input.trim();
-        let can_open = !trimmed.is_empty() && !benchmark_running;
-        let disabled_tip =
-            if benchmark_running { BENCHMARK_DISABLED } else { "Enter a path to a .map file" };
-        let open_clicked = ui
-            .add_enabled(can_open, Button::new("Open"))
-            .on_disabled_hover_text(disabled_tip)
-            .clicked();
-        let submitted =
-            input.lost_focus() && ui.input(|state| state.key_pressed(Key::Enter)) && can_open;
-        if open_clicked || submitted {
-            actions.push(PanelAction::OpenMap(MapTarget::Path(PathBuf::from(trimmed))));
-        }
-    });
 }

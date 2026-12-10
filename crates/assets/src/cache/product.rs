@@ -456,10 +456,10 @@ mod tests {
     }
 
     #[test]
-    fn evict_recognizes_compiled_map_products() {
+    fn evict_recognizes_world_products() {
         let dir = TempDir::new();
         let cache = dir.cache();
-        let kinds = [ProductKind::Map, ProductKind::World, ProductKind::WorldNode];
+        let kinds = [ProductKind::World, ProductKind::WorldNode];
         for (index, kind) in kinds.into_iter().enumerate() {
             let payload = vec![index as u8; 16];
             let product_key = ProductKey::from_bytes([index as u8 + 1; 32]);
@@ -469,7 +469,7 @@ mod tests {
         let report = cache.evict(0, &HashSet::new()).expect("evicting failed");
         assert_eq!(
             report,
-            EvictReport { removed_files: 3, removed_bytes: stored_bytes(16) * 3, kept_bytes: 0 }
+            EvictReport { removed_files: 2, removed_bytes: stored_bytes(16) * 2, kept_bytes: 0 }
         );
     }
 }

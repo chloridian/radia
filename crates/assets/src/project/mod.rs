@@ -171,12 +171,12 @@ mod tests {
     #[test]
     fn open_reads_project_from_folder_and_from_manifest() {
         let dir = TempDir::new();
-        let manifest = write(&dir.0, "game.proj", "Title: Game\nStartupScene: scenes/main.map\n");
+        let manifest = write(&dir.0, "game.proj", "Title: Game\nStartupScene: scenes/main.scn\n");
         let root = paths::canonical(&dir.0).expect("canonicalizing failed");
         let expected = Project {
             root,
             title: "Game".to_owned(),
-            startup: PathBuf::from("scenes").join("main.map"),
+            startup: PathBuf::from("scenes").join("main.scn"),
         };
         assert_eq!(Project::open(&dir.0).expect("opening the folder failed"), expected);
         assert_eq!(Project::open(&manifest).expect("opening the manifest failed"), expected);
@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn open_rejects_folder_without_manifest() {
         let dir = TempDir::new();
-        write(&dir.0, "a.map", "");
+        write(&dir.0, "a.scn", "");
         let error = Project::open(&dir.0).expect_err("a folder without a manifest was opened");
         assert!(matches!(error, ProjectError::NoManifest { .. }), "{error:?}");
     }
@@ -208,7 +208,7 @@ mod tests {
     #[test]
     fn open_rejects_folder_with_two_manifests() {
         let dir = TempDir::new();
-        let contents = "Title: Game\nStartupScene: a.map\n";
+        let contents = "Title: Game\nStartupScene: a.scn\n";
         write(&dir.0, "a.proj", contents);
         let second = write(&dir.0, "b.proj", contents);
         for path in [&dir.0, &second] {
@@ -220,41 +220,41 @@ mod tests {
     #[test]
     fn open_rejects_bad_manifests() {
         let long_title =
-            format!("Title: {}\nStartupScene: a.map\n", "t".repeat(MAX_TITLE_BYTES + 1));
+            format!("Title: {}\nStartupScene: a.scn\n", "t".repeat(MAX_TITLE_BYTES + 1));
         let oversized = " ".repeat(MAX_MANIFEST_BYTES as usize + 1);
         type Check = fn(&ProjectError) -> bool;
         let cases: [(&str, &str, Check); 12] = [
             (
-                "Title: [Game\nStartupScene: a.map\n",
+                "Title: [Game\nStartupScene: a.scn\n",
                 "malformed",
                 |error| matches!(error, ProjectError::Malformed { line, .. } if *line > 0),
             ),
             ("Title: Game\n", "missing field", |error| {
                 matches!(error, ProjectError::MissingField { field: "StartupScene", .. })
             }),
-            ("Title: Game\nStartupScene: a.map\n<<: {}\n", "merge key", |error| {
+            ("Title: Game\nStartupScene: a.scn\n<<: {}\n", "merge key", |error| {
                 matches!(error, ProjectError::Malformed { .. } | ProjectError::UnknownField { .. })
             }),
-            ("Title: Game\nStartupScene: a.map\nExtra: 1\n", "unknown field", |error| {
+            ("Title: Game\nStartupScene: a.scn\nExtra: 1\n", "unknown field", |error| {
                 matches!(error, ProjectError::UnknownField { line: 3, .. })
             }),
-            ("Title: &a Game\nStartupScene: a.map\n", "anchor", |error| {
+            ("Title: &a Game\nStartupScene: a.scn\n", "anchor", |error| {
                 matches!(error, ProjectError::Malformed { .. })
             }),
-            ("Title: Game\nStartupScene: a.map\n---\nTitle: Two\n", "documents", |error| {
+            ("Title: Game\nStartupScene: a.scn\n---\nTitle: Two\n", "documents", |error| {
                 matches!(error, ProjectError::Malformed { .. })
             }),
             (&long_title, "long title", |error| {
                 matches!(error, ProjectError::TitleTooLong { bytes: 129, .. })
             }),
             (&oversized, "oversized", |error| matches!(error, ProjectError::TooLarge { .. })),
-            ("Title: Game\nStartupScene: ../a.map\n", "parent", |error| {
+            ("Title: Game\nStartupScene: ../a.scn\n", "parent", |error| {
                 matches!(error, ProjectError::StartupPath { rule: PathRule::Parent, .. })
             }),
-            ("Title: Game\nStartupScene: /a.map\n", "absolute", |error| {
+            ("Title: Game\nStartupScene: /a.scn\n", "absolute", |error| {
                 matches!(error, ProjectError::StartupPath { rule: PathRule::Absolute, .. })
             }),
-            ("Title: Game\nStartupScene: C:\\a.map\n", "drive", |error| {
+            ("Title: Game\nStartupScene: C:\\a.scn\n", "drive", |error| {
                 matches!(error, ProjectError::StartupPath { rule: PathRule::Url, .. })
             }),
             ("Title: Game\nStartupScene: ''\n", "empty", |error| {

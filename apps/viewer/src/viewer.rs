@@ -8,12 +8,12 @@ use std::{
 };
 
 use anyhow::Context;
-use assets::{MapFile, MetaPolicy};
+use assets::MetaPolicy;
 use cvars::{Layer, Registry, Value};
 use glam::{Vec2, Vec3};
 use mcp::{
-    CameraChange, CameraState, Change, EnvironmentState, MapState, Pending, Read, RenderSizeChange,
-    Reply, Request, SavedViewState, State, ToolError,
+    CameraChange, CameraState, Change, EnvironmentState, Pending, Read, RenderSizeChange, Reply,
+    Request, SavedViewState, SceneState, State, ToolError,
 };
 use profiler::Profiler;
 use render::{
@@ -44,19 +44,21 @@ use crate::{
     folder_picker::FolderPicker,
     frames::FrameClock,
     input::{Command, Input},
-    loading::{FileEvent, Loader, MapTarget, OpenError, OpenId, OpenedMap, RequestError, Ticket},
+    loading::{
+        FileEvent, Loader, OpenError, OpenId, OpenedScene, RequestError, SceneTarget, Ticket,
+    },
     logs::LogBuffer,
-    mcp_bridge::{self, MapRequests, McpBridge},
+    mcp_bridge::{self, McpBridge, SceneRequests},
     navigation::Navigation,
-    scene,
+    scene, scene_environment,
     settings::{self, Saver, Settings},
     test_scenes::{
         correctness::{default, shadows},
         stress::culling,
     },
     ui::{
-        EguiOverlay, FrameTarget, MapPickerState, PanelAction, Panels, ProfilerWindow, Ui, UiFrame,
-        show_panels,
+        EguiOverlay, FrameTarget, PanelAction, Panels, ProfilerWindow, ScenePickerState, Ui,
+        UiFrame, show_panels,
     },
     views::{self, View},
 };
@@ -102,7 +104,7 @@ pub struct Viewer {
     world: World,
     loader: Loader,
     environment: EnvironmentLoader,
-    map_picker: MapPickerState,
+    scene_picker: ScenePickerState,
     folder_picker: FolderPicker,
     wake: WakeMain,
     launch_open: Option<Ticket>,
@@ -113,7 +115,7 @@ pub struct Viewer {
     draw_error: Option<String>,
     idle: Idle,
     mcp: McpBridge,
-    map_requests: MapRequests,
+    scene_requests: SceneRequests,
     captures: Captures,
     logs: Arc<LogBuffer>,
     adapter: Option<AdapterSummary>,
@@ -152,16 +154,18 @@ impl Viewer {
         let saver = if launch.headless { None } else { settings::open_user_file(&mut cvars) };
         let mut world = World::default();
         let mut launch_open = None;
-        let launch_target = match (launch.map.as_deref(), loader.project()) {
-            (Some(value), _) => Some(MapTarget::from_arg(value)),
-            (None, Some(project)) => Some(MapTarget::Path(project.root().join(project.startup()))),
+        let launch_target = match (launch.scene.as_deref(), loader.project()) {
+            (Some(value), _) => Some(SceneTarget::from_arg(value)),
+            (None, Some(project)) => {
+                Some(SceneTarget::Path(project.root().join(project.startup())))
+            }
             (None, None) => None,
         };
         match launch_target {
             Some(target) => match loader.request_open(target.clone()) {
                 Ok(ticket) => launch_open = Some(ticket),
                 Err(error) => {
-                    error!(?target, %error, "failed to request launch map");
+                    error!(?target, %error, "failed to request launch scene");
                     open_test_scene(&mut loader, &mut world)?;
                 }
             },
@@ -169,10 +173,10 @@ impl Viewer {
                 open_test_scene(&mut loader, &mut world)?;
             }
         }
-        let map_picker = MapPickerState {
+        let scene_picker = ScenePickerState {
             project_title: loader.project().map(|project| project.title().to_owned()),
             recent_projects: loader.recent_projects().to_vec(),
-            ..MapPickerState::default()
+            ..ScenePickerState::default()
         };
         let navigation = initial_view(&loader.views(), &mut cvars);
         settings::apply_overrides(&mut cvars, &launch.cvars)?;
@@ -212,7 +216,7 @@ impl Viewer {
             world,
             loader,
             environment,
-            map_picker,
+            scene_picker,
             folder_picker: FolderPicker::default(),
             wake,
             launch_open,
@@ -223,7 +227,7 @@ impl Viewer {
             draw_error: None,
             idle: Idle::FrameLimit(Instant::now()),
             mcp,
-            map_requests: MapRequests::default(),
+            scene_requests: SceneRequests::default(),
             captures,
             logs,
             adapter: None,
@@ -255,7 +259,7 @@ impl Viewer {
         self.fail_state_checks(ToolError::Closed);
         self.loader.cancel_active();
         self.captures.cancel_pending();
-        self.map_requests.close();
+        self.scene_requests.close();
         self.mcp.close();
         let render_limit =
             deadline.saturating_duration_since(Instant::now()).min(RENDER_CLOSE_LIMIT);
@@ -410,7 +414,7 @@ impl Viewer {
         #[cfg(debug_assertions)]
         self.check_shader_check_timeouts(now);
         self.loader.pump(&mut self.world);
-        self.drain_map_files();
+        self.drain_scene_files();
         self.drain_folder_picker();
         self.drain_environment()?;
         while let Some(message) = self.render.receive() {
@@ -527,7 +531,7 @@ impl Viewer {
                 world: &self.world,
                 loader: &mut self.loader,
                 environment: &mut self.environment,
-                map_requests: &mut self.map_requests,
+                scene_requests: &mut self.scene_requests,
                 profiler: &mut self.profiler,
                 logs: &self.logs,
                 resources: self.last_resources.as_ref(),
@@ -629,7 +633,7 @@ impl Viewer {
     }
 
     fn run_ui(&mut self, size: SurfaceSize) -> UiFrame {
-        let map_status = self.loader.status();
+        let scene_status = self.loader.status();
         let views = self.loader.views();
         let panels = Panels {
             settings: self.cvars.settings(),
@@ -641,14 +645,14 @@ impl Viewer {
             profiler_error: self.profiler_error.as_deref(),
             mcp_error: self.mcp.error(),
             mcp_address: self.mcp.address(),
-            map_status: map_status.as_ref(),
+            scene_status: scene_status.as_ref(),
             environment: self.environment.ui_status(),
             views: &views,
             benchmark_running: self.benchmark.is_running(),
         };
         let mut output = None;
         let show = self.cvars.settings().panels;
-        let picker = &mut self.map_picker;
+        let picker = &mut self.scene_picker;
         let overlay = self.ui.run(&self.window, size, |ui| {
             if show {
                 output = Some(show_panels(ui, &panels, picker));
@@ -679,48 +683,49 @@ impl Viewer {
         }
         if let Err(error) = self.folder_picker.open(dialog, Arc::clone(&self.wake)) {
             error!(%error, "couldn't start the folder picker");
-            self.map_picker.open_error = Some(format!("Couldn't show the folder picker: {error}"));
+            self.scene_picker.open_error =
+                Some(format!("Couldn't show the folder picker: {error}"));
         }
-        self.map_picker.picking_project = self.folder_picker.is_open();
+        self.scene_picker.picking_project = self.folder_picker.is_open();
     }
 
     fn drain_folder_picker(&mut self) {
         if let Some(path) = self.folder_picker.take_picked() {
             self.request_project(path);
         }
-        self.map_picker.picking_project = self.folder_picker.is_open();
+        self.scene_picker.picking_project = self.folder_picker.is_open();
     }
 
     fn request_project(&mut self, path: PathBuf) {
-        self.map_picker.open_error = None;
+        self.scene_picker.open_error = None;
         if self.benchmark.is_running() {
             return;
         }
         match self.loader.request_open_project(path) {
             Ok(ticket) => self.ui_open_ticket = Some(ticket),
-            Err(error) => self.map_picker.open_error = Some(error.to_string()),
+            Err(error) => self.scene_picker.open_error = Some(error.to_string()),
         }
     }
 
     fn handle_panel_action(&mut self, action: PanelAction) {
         match action {
-            PanelAction::RefreshMaps => match self.loader.request_list() {
+            PanelAction::RefreshScenes => match self.loader.request_list() {
                 Ok(ticket) => {
                     self.ui_list_ticket = Some(ticket);
-                    self.map_picker.list_error = None;
+                    self.scene_picker.list_error = None;
                 }
                 Err(error) => {
-                    self.map_picker.list_error = Some(error.to_string());
+                    self.scene_picker.list_error = Some(error.to_string());
                 }
             },
-            PanelAction::OpenMap(target) => {
-                self.map_picker.open_error = None;
+            PanelAction::OpenScene(target) => {
+                self.scene_picker.open_error = None;
                 if self.benchmark.is_running() {
                     return;
                 }
                 match self.loader.request_open(target) {
                     Ok(ticket) => self.ui_open_ticket = Some(ticket),
-                    Err(error) => self.map_picker.open_error = Some(error.to_string()),
+                    Err(error) => self.scene_picker.open_error = Some(error.to_string()),
                 }
             }
             PanelAction::PickProject => self.pick_project_folder(),
@@ -793,7 +798,7 @@ impl Viewer {
     fn frame_done(&mut self, done: FrameDone, now: Instant) {
         trace!(frame = done.frame.get(), outcome = ?done.outcome, "frame done");
         self.loader.frame_done(done.frame, done.scene.as_ref(), done.uploads);
-        self.map_requests.finish_loads(self.loader.status().as_ref());
+        self.scene_requests.finish_loads(self.loader.status().as_ref());
         self.ui.overlay_done(done.overlay);
         let device_lost = done.outcome == FrameOutcome::NotShown(NotReady::DeviceLost);
         if let Some(error) = self.profiler_window.done(done.frame, done.profiler_window)
@@ -1012,7 +1017,7 @@ impl Viewer {
         }
         let reply = match &check.result {
             Ok(()) | Err(ShaderCheckError::Shader(_)) => Ok(build_state(StateInputs {
-                map: self.loader.status().as_ref().map(mcp_bridge::map_status),
+                scene: self.loader.status().as_ref().map(mcp_bridge::scene_status),
                 environment: self.environment.mcp_state(),
                 saved_views: mcp_bridge::saved_views(&self.loader.views()),
                 benchmark: &self.benchmark,
@@ -1076,31 +1081,30 @@ impl Viewer {
         ReportContext { adapter, backend, driver, present_mode }
     }
 
-    fn drain_map_files(&mut self) {
+    fn drain_scene_files(&mut self) {
         while let Some(event) = self.loader.next_file_result() {
             match event {
-                FileEvent::Listed { ticket, result, recent } => {
-                    self.map_picker.recent = recent.clone();
+                FileEvent::Listed { ticket, result } => {
                     if self.ui_list_ticket == Some(ticket) {
                         self.ui_list_ticket = None;
                         match result {
-                            Ok(maps) => {
-                                self.map_picker.maps = maps;
-                                self.map_picker.list_error = None;
+                            Ok(scenes) => {
+                                self.scene_picker.scenes = scenes;
+                                self.scene_picker.list_error = None;
                             }
                             Err(error) => {
-                                self.map_picker.list_error = Some(error.to_string());
+                                self.scene_picker.list_error = Some(error.to_string());
                             }
                         }
-                    } else if let Some((pending, page)) = self.map_requests.take_list(ticket) {
+                    } else if let Some((pending, page)) = self.scene_requests.take_list(ticket) {
                         match result {
-                            Ok(maps) => {
-                                pending.reply(Ok(Reply::Maps(mcp_bridge::map_list(
-                                    &maps, &recent, page,
+                            Ok(scenes) => {
+                                pending.reply(Ok(Reply::Scenes(mcp_bridge::scene_list(
+                                    &scenes, page,
                                 ))));
                             }
                             Err(error) => {
-                                pending.reply(Err(ToolError::InvalidMap(error.to_string())));
+                                pending.reply(Err(ToolError::InvalidScene(error.to_string())));
                             }
                         }
                     }
@@ -1112,93 +1116,100 @@ impl Viewer {
                     if self.ui_open_ticket == Some(ticket) {
                         self.ui_open_ticket = None;
                     }
-                    if let Some((pending, _)) = self.map_requests.take_open(ticket) {
+                    if let Some((pending, _)) = self.scene_requests.take_open(ticket) {
                         pending.reply(Err(ToolError::Superseded));
                     }
                 }
                 FileEvent::OpenFailed { ticket, error } => {
                     if self.launch_open == Some(ticket) {
                         self.launch_open = None;
-                        error!(%error, "failed to open launch map");
-                        self.switch_map(OpenedMap::Test);
+                        error!(%error, "failed to open launch scene");
+                        self.open_fallback_scene();
                     }
                     if self.ui_open_ticket == Some(ticket) {
                         self.ui_open_ticket = None;
-                        self.map_picker.open_error = Some(error.to_string());
+                        self.scene_picker.open_error = Some(error.to_string());
                     }
-                    if let Some((pending, _)) = self.map_requests.take_open(ticket) {
+                    if let Some((pending, _)) = self.scene_requests.take_open(ticket) {
                         let tool_error = match error {
                             OpenError::NotFound(message) => ToolError::NotFound(message),
-                            OpenError::Invalid(message) => ToolError::InvalidMap(message),
+                            OpenError::Invalid(message) => ToolError::InvalidScene(message),
                         };
                         pending.reply(Err(tool_error));
                     }
                 }
-                FileEvent::ProjectOpened { ticket, project, map, recent_projects, recent_maps } => {
-                    self.map_picker.project_title = Some(project.title().to_owned());
-                    self.map_picker.recent_projects = recent_projects;
-                    self.map_picker.recent = recent_maps;
-                    self.map_picker.maps.clear();
-                    self.map_picker.list_error = None;
-                    self.map_picker.filter.clear();
-                    self.map_picker.path_input.clear();
-                    if self.map_picker.picker_open {
-                        self.handle_panel_action(PanelAction::RefreshMaps);
+                FileEvent::ProjectOpened { ticket, project, scene, recent_projects } => {
+                    self.scene_picker.project_title = Some(project.title().to_owned());
+                    self.scene_picker.recent_projects = recent_projects;
+                    self.scene_picker.scenes.clear();
+                    self.scene_picker.list_error = None;
+                    self.scene_picker.filter.clear();
+                    if self.scene_picker.picker_open {
+                        self.handle_panel_action(PanelAction::RefreshScenes);
                     }
                     if self.ui_open_ticket == Some(ticket) {
                         self.ui_open_ticket = None;
-                        self.map_picker.open_error = None;
+                        self.scene_picker.open_error = None;
                     }
-                    if let Some(map) = map
+                    if let Some(scene) = scene
                         && !self.benchmark.is_running()
+                        && let Err(error) = self.switch_scene(scene)
                     {
-                        self.switch_map(map);
+                        error!(%error, "couldn't open the project's startup scene");
+                        self.scene_picker.open_error = Some(error);
                     }
                 }
                 FileEvent::ProjectOpenFailed { ticket, error } => {
                     warn!(%error, "couldn't open the project");
                     if self.ui_open_ticket == Some(ticket) {
                         self.ui_open_ticket = None;
-                        self.map_picker.open_error =
+                        self.scene_picker.open_error =
                             Some(format!("Couldn't open that project: {error}"));
                     }
                 }
-                FileEvent::Opened { ticket, map, recent } => {
-                    self.map_picker.recent = recent;
-                    if self.launch_open == Some(ticket) {
+                FileEvent::Opened { ticket, scene } => {
+                    let launching = self.launch_open == Some(ticket);
+                    if launching {
                         self.launch_open = None;
                     }
                     if self.ui_open_ticket == Some(ticket) {
                         self.ui_open_ticket = None;
-                        self.map_picker.open_error = None;
+                        self.scene_picker.open_error = None;
                     }
-                    let waiter = self.map_requests.take_open(ticket);
+                    let waiter = self.scene_requests.take_open(ticket);
                     if self.benchmark.is_running() {
                         if let Some((pending, _)) = waiter {
                             pending.reply(Err(ToolError::BenchmarkRunning));
                         }
                         continue;
                     }
-                    let Some(open) = self.switch_map(map) else {
-                        if let Some((pending, _)) = waiter {
-                            pending.reply(Err(ToolError::InvalidMap(
-                                "failed to build the test scene".to_owned(),
-                            )));
+                    let open = match self.switch_scene(scene) {
+                        Ok(open) => open,
+                        Err(error) => {
+                            error!(%error, "couldn't switch scenes");
+                            if launching {
+                                self.open_fallback_scene();
+                            }
+                            self.scene_picker.open_error = Some(error.clone());
+                            if let Some((pending, _)) = waiter {
+                                pending.reply(Err(ToolError::InvalidScene(error)));
+                            }
+                            continue;
                         }
-                        continue;
                     };
                     if let Some((pending, wait)) = waiter {
                         if wait {
-                            self.map_requests.push_load(open, pending);
+                            self.scene_requests.push_load(open, pending);
                         } else if let Some(status) = self.loader.status() {
-                            pending
-                                .reply(Ok(Reply::Map(Box::new(mcp_bridge::map_status(&status)))));
+                            pending.reply(Ok(Reply::Scene(Box::new(mcp_bridge::scene_status(
+                                &status,
+                            )))));
                         }
                     }
                 }
             }
         }
-        self.map_requests.finish_loads(self.loader.status().as_ref());
+        self.scene_requests.finish_loads(self.loader.status().as_ref());
     }
 
     fn drain_environment(&mut self) -> Result<(), String> {
@@ -1240,49 +1251,42 @@ impl Viewer {
         }
     }
 
-    fn switch_map(&mut self, map: OpenedMap) -> Option<OpenId> {
-        let mut map_environment = None;
-        let open = match map {
-            OpenedMap::File(file) => {
-                open_map_environment(&mut self.cvars, Some(&file));
-                map_environment = file.environment.as_ref().map(|env| env.path.clone());
-                self.loader.open_map(*file, &mut self.world)
+    fn open_fallback_scene(&mut self) {
+        if let Err(error) = self.switch_scene(OpenedScene::Test) {
+            error!(%error, "couldn't open the test scene");
+        }
+    }
+
+    fn switch_scene(&mut self, scene: OpenedScene) -> Result<OpenId, String> {
+        let mut hdri_path = None;
+        let open = match scene {
+            OpenedScene::File { scene, entities } => {
+                scene_environment::open(&mut self.cvars, Some((&scene, &entities)))
+                    .map_err(|error| format!("the scene's environment isn't valid: {error}"))?;
+                hdri_path = scene.sky.as_ref().map(|asset| asset.path.clone());
+                self.loader.open_scene(*scene, entities, &mut self.world)
             }
-            OpenedMap::Test => {
-                let test_scene = match default::build() {
-                    Ok(built) => built,
-                    Err(error) => {
-                        error!(%error, "failed to build the test scene");
-                        return None;
-                    }
-                };
-                open_map_environment(&mut self.cvars, None);
+            OpenedScene::Test => {
+                let test_scene = default::build()
+                    .map_err(|error| format!("failed to build the test scene: {error}"))?;
+                self.reset_environment();
                 let scene_changes = scene::scene_changes(&test_scene.world, test_scene.assets);
                 self.world = test_scene.world;
                 self.loader.open_test(scene_changes, default::views())
             }
-            OpenedMap::ShadowTest => {
-                let shadows = match shadows::build() {
-                    Ok(built) => built,
-                    Err(error) => {
-                        error!(%error, "failed to build the shadow test scene");
-                        return None;
-                    }
-                };
-                open_map_environment(&mut self.cvars, None);
+            OpenedScene::ShadowTest => {
+                let shadows = shadows::build()
+                    .map_err(|error| format!("failed to build the shadow test scene: {error}"))?;
+                self.reset_environment();
                 let scene_changes = scene::scene_changes(&shadows.world, shadows.assets);
                 self.world = shadows.world;
                 self.loader.open_procedural("shadow_test", scene_changes, shadows::views())
             }
-            OpenedMap::CullingStress => {
-                let stress = match culling::build() {
-                    Ok(built) => built,
-                    Err(error) => {
-                        error!(%error, "failed to build the culling stress scene");
-                        return None;
-                    }
-                };
-                open_map_environment(&mut self.cvars, None);
+            OpenedScene::CullingStress => {
+                let stress = culling::build().map_err(|error| {
+                    format!("failed to build the culling stress scene: {error}")
+                })?;
+                self.reset_environment();
                 let scene_changes = scene::scene_changes(&stress.world, stress.assets);
                 self.world = stress.world;
                 self.loader.open_procedural("culling_stress", scene_changes, culling::views())
@@ -1290,17 +1294,23 @@ impl Viewer {
         };
         self.environment.clear();
         self.send_environment_best_effort(None);
-        if let Some(env_path) = map_environment
-            && let Err(error) = self.environment.request_load(env_path.clone(), None)
+        if let Some(path) = hdri_path
+            && let Err(error) = self.environment.request_load(path.clone(), None)
         {
-            warn!(path = %env_path.display(), %error, "failed to queue map environment load");
+            warn!(path = %path.display(), %error, "failed to queue the scene's HDR sky load");
         }
         self.navigation = initial_view(&self.loader.views(), &mut self.cvars);
         if let Err(error) = settings::apply_overrides(&mut self.cvars, &self.overrides) {
             warn!(error = %format!("{error:#}"), "the + cvar entries weren't re-applied");
         }
         self.last_step = None;
-        Some(open)
+        Ok(open)
+    }
+
+    fn reset_environment(&mut self) {
+        if let Err(error) = scene_environment::open(&mut self.cvars, None) {
+            warn!(%error, "the default environment wasn't applied");
+        }
     }
 
     fn send(&self, message: ToRender<EguiOverlay>) -> Result<(), String> {
@@ -1315,7 +1325,7 @@ struct McpHandler<'v> {
     world: &'v World,
     loader: &'v mut Loader,
     environment: &'v mut EnvironmentLoader,
-    map_requests: &'v mut MapRequests,
+    scene_requests: &'v mut SceneRequests,
     profiler: &'v mut Profiler,
     logs: &'v LogBuffer,
     resources: Option<&'v ResourcesSnapshot>,
@@ -1347,7 +1357,7 @@ struct McpHandler<'v> {
 
 impl McpHandler<'_> {
     fn resume_captures(&mut self) {
-        for pending in self.map_requests.take_ready_captures(self.loader.is_loading()) {
+        for pending in self.scene_requests.take_ready_captures(self.loader.is_loading()) {
             self.handle(pending);
         }
     }
@@ -1374,28 +1384,28 @@ impl McpHandler<'_> {
             Request::Read(Read::CVars) => {
                 pending.reply(Ok(Reply::CVars(mcp_bridge::cvar_states(self.cvars))));
             }
-            &Request::ListMaps(page) => {
-                if !self.map_requests.can_list() {
+            &Request::ListScenes(page) => {
+                if !self.scene_requests.can_list() {
                     pending.reply(Err(ToolError::Busy));
                 } else {
                     match self.loader.request_list() {
-                        Ok(ticket) => self.map_requests.push_list(ticket, pending, page),
+                        Ok(ticket) => self.scene_requests.push_list(ticket, pending, page),
                         Err(RequestError::Busy) => pending.reply(Err(ToolError::Busy)),
                         Err(RequestError::Closed) => pending.reply(Err(ToolError::Closed)),
                     }
                 }
             }
-            Request::OpenMap { .. } if self.benchmark.is_running() => {
+            Request::OpenScene { .. } if self.benchmark.is_running() => {
                 pending.reply(Err(ToolError::BenchmarkRunning));
             }
-            Request::OpenMap { target, wait } => {
-                if !self.map_requests.can_open() {
+            Request::OpenScene { target, wait } => {
+                if !self.scene_requests.can_open() {
                     pending.reply(Err(ToolError::Busy));
                 } else {
-                    let target = mcp_bridge::map_target(target);
+                    let target = mcp_bridge::scene_target(target);
                     let wait = *wait;
                     match self.loader.request_open(target) {
-                        Ok(ticket) => self.map_requests.push_open(ticket, pending, wait),
+                        Ok(ticket) => self.scene_requests.push_open(ticket, pending, wait),
                         Err(RequestError::Busy) => pending.reply(Err(ToolError::Busy)),
                         Err(RequestError::Closed) => pending.reply(Err(ToolError::Closed)),
                     }
@@ -1430,7 +1440,7 @@ impl McpHandler<'_> {
             Request::Capture(args)
                 if self.loader.is_loading() && args.wait_for_loading != Some(false) =>
             {
-                self.map_requests.push_capture(pending);
+                self.scene_requests.push_capture(pending);
             }
             Request::Capture(_) | Request::ReadPixels(_) | Request::CompareCaptures(_) => {
                 #[cfg(debug_assertions)]
@@ -1503,7 +1513,7 @@ impl McpHandler<'_> {
 
     fn start_benchmark(&mut self, pending: Pending) {
         if self.loader.is_loading() {
-            pending.reply(Err(ToolError::MapLoading));
+            pending.reply(Err(ToolError::SceneLoading));
             return;
         }
         let device_ready = self.device_generation.is_some() && !self.device_recovering;
@@ -1544,7 +1554,7 @@ impl McpHandler<'_> {
                 pending.reply(Err(ToolError::DeviceLost("no GPU device is ready".to_owned())))
             }
             Err(StartError::NotEnoughViews) => pending.reply(Err(ToolError::InvalidArguments(
-                "the open map needs at least two saved views for a benchmark".to_owned(),
+                "the open scene needs at least two saved views for a benchmark".to_owned(),
             ))),
             Err(StartError::SettingsRejected) => {
                 pending.reply(Ok(Reply::Benchmark(Box::new(self.benchmark.status()))));
@@ -1612,7 +1622,7 @@ impl McpHandler<'_> {
 
     fn state(&self) -> State {
         build_state(StateInputs {
-            map: self.loader.status().as_ref().map(mcp_bridge::map_status),
+            scene: self.loader.status().as_ref().map(mcp_bridge::scene_status),
             environment: self.environment.mcp_state(),
             saved_views: mcp_bridge::saved_views(&self.loader.views()),
             benchmark: self.benchmark,
@@ -1630,7 +1640,7 @@ impl McpHandler<'_> {
 }
 
 struct StateInputs<'a> {
-    map: Option<MapState>,
+    scene: Option<SceneState>,
     environment: EnvironmentState,
     saved_views: Vec<SavedViewState>,
     benchmark: &'a Benchmark,
@@ -1655,7 +1665,7 @@ fn build_state(inputs: StateInputs<'_>) -> State {
     State {
         frame: inputs.last_frame,
         build: if cfg!(debug_assertions) { "dev" } else { "release" },
-        map: inputs.map,
+        scene: inputs.scene,
         environment: inputs.environment,
         camera: CameraState {
             position: camera.position.to_array(),
@@ -1777,43 +1787,6 @@ fn open_test_scene(loader: &mut Loader, world: &mut World) -> anyhow::Result<Ope
     Ok(loader.open_test(scene_changes, default::views()))
 }
 
-fn open_map_environment(cvars: &mut Registry<Settings>, map: Option<&MapFile>) {
-    if let Err(error) = cvars.open_map(map_environment_values(map)) {
-        let name = map.map_or("test", |file| file.name.as_str());
-        warn!(map = %name, %error, "the map's environment wasn't applied");
-        if let Err(error) = cvars.open_map::<&str>([]) {
-            warn!(map = %name, %error, "the default environment wasn't applied");
-        }
-    }
-}
-
-fn map_environment_values(map: Option<&MapFile>) -> Vec<(&'static str, Value)> {
-    let Some(file) = map else {
-        return Vec::new();
-    };
-    let mut values = Vec::new();
-    if let Some(environment) = &file.environment {
-        values.push(("env.sky.intensity", Value::Float(f64::from(environment.intensity))));
-        values.push(("env.sky.rotation", Value::Float(f64::from(environment.rotation_degrees))));
-    }
-    if let Some(light) = file.light {
-        let direction = Vec3::from_array(light.direction);
-        if !direction.is_finite() {
-            warn!(map = %file.name, "skipped map light with non-finite direction");
-        } else if let Some(to_light) = (-direction).try_normalize() {
-            let elevation = to_light.y.clamp(-1.0, 1.0).asin().to_degrees();
-            let azimuth = to_light.x.atan2(to_light.z).to_degrees().rem_euclid(360.0);
-            values.push(("env.sun.elevation", Value::Float(f64::from(elevation))));
-            values.push(("env.sun.azimuth", Value::Float(f64::from(azimuth))));
-            values.push(("env.sun.color", Value::Vec3(light.color.map(f64::from))));
-            values.push(("env.sun.illuminance", Value::Float(f64::from(light.illuminance))));
-        } else {
-            warn!(map = %file.name, "skipped map light with zero direction");
-        }
-    }
-    values
-}
-
 fn open_in_file_manager(path: &Path) {
     #[cfg(target_os = "windows")]
     let mut command = process::Command::new("explorer");
@@ -1824,76 +1797,5 @@ fn open_in_file_manager(path: &Path) {
     command.arg(path);
     if let Err(error) = command.spawn() {
         warn!(path = %path.display(), %error, "couldn't open project folder");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use assets::MapLight;
-    use cvars::Source;
-
-    use super::*;
-
-    fn map_with_light(direction: [f32; 3]) -> MapFile {
-        MapFile {
-            name: "lit".to_owned(),
-            path: PathBuf::from("lit.map"),
-            root: PathBuf::from("test-project"),
-            models: Vec::new(),
-            unresolved: Vec::new(),
-            light: Some(MapLight { illuminance: 50_000.0, direction, color: [1.0, 0.9, 0.8] }),
-            start: None,
-            environment: None,
-        }
-    }
-
-    fn float(values: &[(&str, Value)], name: &str) -> Option<f64> {
-        values.iter().find_map(|(found, value)| match value {
-            Value::Float(number) if *found == name => Some(*number),
-            _ => None,
-        })
-    }
-
-    #[test]
-    fn map_environment_values_convert_the_light_to_sun_angles() {
-        let overhead = map_environment_values(Some(&map_with_light([0.0, -1.0, 0.0])));
-        let elevation = float(&overhead, "env.sun.elevation");
-        assert!(elevation.is_some_and(|degrees| (degrees - 90.0).abs() < 1e-4), "{elevation:?}");
-
-        let east = map_environment_values(Some(&map_with_light([-1.0, 0.0, 0.0])));
-        let elevation = float(&east, "env.sun.elevation");
-        let azimuth = float(&east, "env.sun.azimuth");
-        assert!(elevation.is_some_and(|degrees| degrees.abs() < 1e-4), "{elevation:?}");
-        assert!(azimuth.is_some_and(|degrees| (degrees - 90.0).abs() < 1e-4), "{azimuth:?}");
-    }
-
-    #[test]
-    fn opening_a_map_keeps_an_exposure_tweak() {
-        let mut cvars = match settings::registry() {
-            Ok(cvars) => cvars,
-            Err(error) => panic!("the settings registry is invalid: {error}"),
-        };
-        let tweaks = [
-            ("r.exposure.ev100", Value::Float(12.0)),
-            ("env.sun.illuminance", Value::Float(1_000.0)),
-        ];
-        assert_eq!(cvars.set(Layer::User, tweaks), Ok(()));
-        let map = map_with_light([0.0, -1.0, 0.0]);
-        open_map_environment(&mut cvars, Some(&map));
-        let entries = cvars.entries();
-        let entry = |name: &str| entries.iter().find(|entry| entry.name == name);
-        let exposure = entry("r.exposure.ev100");
-        assert_eq!(
-            exposure.map(|entry| (&entry.value, entry.source)),
-            Some((&Value::Float(12.0), Source::User))
-        );
-        let elevation = entry("env.sun.elevation");
-        assert!(
-            elevation.is_some_and(|entry| entry.source == Source::Map
-                && matches!(entry.value, Value::Float(degrees) if (degrees - 90.0).abs() < 1e-4)),
-            "{elevation:?}"
-        );
-        let illuminance = entry("env.sun.illuminance");
-        assert!(illuminance.is_some_and(|entry| entry.source != Source::User), "{illuminance:?}");
     }
 }

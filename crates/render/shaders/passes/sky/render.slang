@@ -22,9 +22,9 @@ float4 fragmentMain(FullscreenOutput input) : SV_Target
     let direction = atmosphereUniforms.reconstructViewRay(input.uv);
     if (atmosphereUniforms.skyMode == 1u)
     {
-        let equirectUv = equirectangularUv(direction, atmosphereUniforms.skyRotationRadians);
+        let equirectUv = equirectangularUv(direction, atmosphereUniforms.hdriRotationRadians);
         let radiance = environmentEquirect.SampleLevel(equirectSampler, equirectUv, 0.0).rgb
-            * atmosphereUniforms.skyIntensity;
+            * atmosphereUniforms.hdriIntensity;
         return float4(clamp(radiance * frame.exposure, 0.0, maxRadiance), 1.0);
     }
 

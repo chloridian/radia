@@ -147,7 +147,7 @@ impl SceneAssembly {
             let Some(primitives) = mesh_primitives.get(instance.mesh) else {
                 continue;
             };
-            let transform = match instance_transform(instance.world) {
+            let transform = match instance_transform(parts.root * instance.world) {
                 Ok(transform) => transform,
                 Err(error) => {
                     skipped.push(SkippedObject::Transform { instance: instance_index, error });
@@ -389,15 +389,17 @@ impl SceneAssembly {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ModelParts<'a> {
+    pub root: Mat4,
     pub model: &'a CompiledModel,
     pub materials: &'a [AssetMaterial],
     pub textures: &'a [TextureJob],
     pub material_textures: &'a [MaterialTextures],
 }
 
-impl<'a> From<&'a ModelImport> for ModelParts<'a> {
-    fn from(import: &'a ModelImport) -> Self {
+impl<'a> ModelParts<'a> {
+    pub fn placed(import: &'a ModelImport, root: Mat4) -> Self {
         Self {
+            root,
             model: &import.model,
             materials: &import.materials,
             textures: &import.textures,

@@ -1,11 +1,11 @@
 mod budget;
 mod cache;
 mod cancel;
+mod compiled_world;
 mod gltf;
 mod hdr;
 mod import;
 mod le_bytes;
-mod map;
 mod material;
 mod model;
 mod paths;
@@ -25,6 +25,10 @@ pub use cache::{
     Cache, CacheError, ContentHash, EvictReport, ProductKey, ProductKind, default_root,
 };
 pub use cancel::CancelToken;
+pub use compiled_world::{
+    CompiledWorld, CompiledWorldError, CompiledWorldNode, NodeMaterial, NodeObject, NodeTexture,
+    WORLD_COMPILER_VERSION, WorldNodeRef,
+};
 pub use gltf::{
     AccessorProblem, Attribute, BufferProblem, CameraProblem, GltfError, Limit, MaterialProblem,
     NodeProblem, PrimitiveProblem, SceneProblem, read_gltf,
@@ -33,13 +37,8 @@ pub use hdr::{
     DecodedHdr, HdrError, MAX_HDR_BYTES, MAX_HDR_HEIGHT, MAX_HDR_WIDTH, decode_environment_map,
 };
 pub use import::{
-    ImportError, ImportNote, Importer, LoadedCompiledMap, ModelImport, TextureImport,
-};
-pub use map::{
-    CompiledMap, CompiledMapError, CompiledView, CompiledWorld, CompiledWorldNode,
-    MAP_COMPILER_VERSION, MAX_RECENT_MAPS, MapEnvironment, MapError, MapFile, MapLight, MapStart,
-    NodeMaterial, NodeObject, NodeTexture, ProjectMap, ProjectMapError, RecentMap, RecentMaps,
-    WorldNodeRef, find_map, list_maps, read_map,
+    ImportError, ImportNote, Importer, LoadedCompiledWorld, ModelImport, TextureImport,
+    WorldPlacement,
 };
 pub use material::{
     AlphaMode, Image, ImageProblem, MIN_ROUGHNESS, Material, MaterialTextures, TextureJob,

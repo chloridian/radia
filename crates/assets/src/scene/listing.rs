@@ -120,7 +120,7 @@ mod tests {
         let a = touch(&dir, "a.scn");
         let c = touch(&dir, "deep/er/c.scn");
         touch(&dir, "notes.txt");
-        touch(&dir, "old.map");
+        touch(&dir, "old.txt");
         fs::create_dir(dir.0.join("folder.scn")).expect("creating a folder failed");
         let project = dir.open_project();
         assert_eq!(

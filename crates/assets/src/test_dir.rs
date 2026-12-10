@@ -20,7 +20,7 @@ impl TempDir {
     }
 
     pub(crate) fn open_project(&self) -> Project {
-        fs::write(self.0.join("test.proj"), "Title: Test\nStartupScene: start.map\n")
+        fs::write(self.0.join("test.proj"), "Title: Test\nStartupScene: start.scn\n")
             .expect("writing the manifest failed");
         Project::open(&self.0).expect("opening the project failed")
     }

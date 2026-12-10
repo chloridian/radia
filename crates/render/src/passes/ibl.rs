@@ -26,8 +26,8 @@ pub(crate) const IRRADIANCE_SH_BYTES: u64 = (IRRADIANCE_SH_COEFFS * size_of::<[f
 const IBL_NAME: &str = "sky IBL resources";
 const EQUIRECT_NAME: &str = "environment map texture";
 const RGBA16F_BYTES_PER_PIXEL: usize = 8;
-const SKY_INTENSITY_EPSILON: f32 = 1e-6;
-const SKY_ROTATION_EPSILON: f32 = 1e-5;
+const HDRI_INTENSITY_EPSILON: f32 = 1e-6;
+const HDRI_ROTATION_EPSILON: f32 = 1e-5;
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum EnvironmentMapError {
@@ -167,8 +167,8 @@ pub(crate) struct SkyIblResources {
     environment_uploaded: bool,
     brdf_dirty: bool,
     env_dirty: bool,
-    last_sky_intensity: Option<f32>,
-    last_sky_rotation_degrees: Option<f32>,
+    last_hdri_intensity: Option<f32>,
+    last_hdri_rotation_degrees: Option<f32>,
 }
 
 impl SkyIblResources {
@@ -502,8 +502,8 @@ impl SkyIblResources {
             }
             self.environment_uploaded = true;
             self.env_dirty = true;
-            self.last_sky_intensity = None;
-            self.last_sky_rotation_degrees = None;
+            self.last_hdri_intensity = None;
+            self.last_hdri_rotation_degrees = None;
             equirect_changed = true;
         }
 
@@ -513,24 +513,24 @@ impl SkyIblResources {
     pub(crate) fn prepare(
         &mut self,
         sky_view_dirty: bool,
-        sky_intensity: f32,
-        sky_rotation_degrees: f32,
+        hdri_intensity: f32,
+        hdri_rotation_degrees: f32,
     ) -> IblDirty {
         let brdf_lut = self.brdf_dirty;
         let equirect = self.is_equirectangular();
         let env = if equirect {
             let intensity_changed = self
-                .last_sky_intensity
-                .is_none_or(|prev| (sky_intensity - prev).abs() > SKY_INTENSITY_EPSILON);
+                .last_hdri_intensity
+                .is_none_or(|prev| (hdri_intensity - prev).abs() > HDRI_INTENSITY_EPSILON);
             let rotation_changed = self
-                .last_sky_rotation_degrees
-                .is_none_or(|prev| (sky_rotation_degrees - prev).abs() > SKY_ROTATION_EPSILON);
-            self.last_sky_intensity = Some(sky_intensity);
-            self.last_sky_rotation_degrees = Some(sky_rotation_degrees);
+                .last_hdri_rotation_degrees
+                .is_none_or(|prev| (hdri_rotation_degrees - prev).abs() > HDRI_ROTATION_EPSILON);
+            self.last_hdri_intensity = Some(hdri_intensity);
+            self.last_hdri_rotation_degrees = Some(hdri_rotation_degrees);
             self.env_dirty || intensity_changed || rotation_changed
         } else {
-            self.last_sky_intensity = None;
-            self.last_sky_rotation_degrees = None;
+            self.last_hdri_intensity = None;
+            self.last_hdri_rotation_degrees = None;
             self.env_dirty || sky_view_dirty
         };
         self.brdf_dirty = false;
@@ -570,8 +570,8 @@ impl SkyIblResources {
             memory.release_after(old.reservation, after);
         }
         self.environment_uploaded = false;
-        self.last_sky_intensity = None;
-        self.last_sky_rotation_degrees = None;
+        self.last_hdri_intensity = None;
+        self.last_hdri_rotation_degrees = None;
         self.invalidate_all();
     }
 
@@ -600,8 +600,8 @@ impl Default for SkyIblResources {
             environment_uploaded: true,
             brdf_dirty: true,
             env_dirty: true,
-            last_sky_intensity: None,
-            last_sky_rotation_degrees: None,
+            last_hdri_intensity: None,
+            last_hdri_rotation_degrees: None,
         }
     }
 }

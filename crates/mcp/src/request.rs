@@ -45,8 +45,8 @@ pub enum Request {
     Read(Read),
     GetChange(ChangeId),
     Change(ChangeId, Change),
-    ListMaps(Page),
-    OpenMap { target: MapTarget, wait: bool },
+    ListScenes(Page),
+    OpenScene { target: SceneTarget, wait: bool },
     SetEnvironment { path: Option<String> },
     Capture(CaptureArgs),
     ReadPixels(ReadPixelsArgs),
@@ -60,7 +60,7 @@ pub enum Request {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MapTarget {
+pub enum SceneTarget {
     Name(String),
     Path(String),
 }
@@ -190,7 +190,7 @@ pub struct CaptureArgs {
     )]
     pub check_shaders: Option<bool>,
     #[schemars(
-        description = "Wait until the open map has finished loading before capturing, within the call's 60 s limit. Defaults to true. Set to false to capture straight away; the result then has map_loading set."
+        description = "Wait until the open scene has finished loading before capturing, within the call's 60 s limit. Defaults to true. Set to false to capture straight away; the result then has scene_loading set."
     )]
     pub wait_for_loading: Option<bool>,
 }
@@ -222,8 +222,8 @@ pub enum Reply {
     State(Box<State>),
     Change(ChangeId, ChangeStatus),
     Objects(Objects),
-    Maps(MapList),
-    Map(Box<MapState>),
+    Scenes(SceneList),
+    Scene(Box<SceneState>),
     Environment(EnvironmentState),
     Resources(Box<Resources>),
     Logs(Logs),
@@ -252,7 +252,7 @@ pub enum ChangeStatus {
 pub struct State {
     pub frame: Option<u64>,
     pub build: &'static str,
-    pub map: Option<MapState>,
+    pub scene: Option<SceneState>,
     pub environment: EnvironmentState,
     pub camera: CameraState,
     pub saved_views: Vec<SavedViewState>,
@@ -275,32 +275,31 @@ pub struct SavedViewState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct MapList {
+pub struct SceneList {
     pub total: usize,
-    pub maps: Vec<MapEntry>,
-    pub recent: Vec<MapEntry>,
+    pub scenes: Vec<SceneEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct MapEntry {
+pub struct SceneEntry {
     pub name: String,
     pub path: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum MapLoadStatus {
+pub enum SceneLoadStatus {
     Loading,
     Loaded,
     Failed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct MapState {
+pub struct SceneState {
     pub name: String,
     pub path: Option<String>,
-    pub scene: Option<u64>,
-    pub status: MapLoadStatus,
+    pub load_id: Option<u64>,
+    pub status: SceneLoadStatus,
     pub jobs_submitted: usize,
     pub jobs_waiting: usize,
     pub jobs_loaded: usize,
@@ -540,7 +539,7 @@ pub struct CaptureInfo {
     pub png_bytes: usize,
     pub stale_shaders: bool,
     pub shader_error: Option<String>,
-    pub map_loading: bool,
+    pub scene_loading: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -619,11 +618,11 @@ pub enum ToolError {
     OutOfMemory(String),
     #[error("capture_failed: {0}")]
     CaptureFailed(String),
-    #[error("invalid_map: {0}")]
-    InvalidMap(String),
-    #[error("map_loading: a map is still loading")]
-    MapLoading,
-    #[error("superseded: a newer open_map replaced this one")]
+    #[error("invalid_scene: {0}")]
+    InvalidScene(String),
+    #[error("scene_loading: a scene is still loading")]
+    SceneLoading,
+    #[error("superseded: a newer open_scene replaced this one")]
     Superseded,
 }
 
@@ -683,11 +682,11 @@ mod tests {
     }
 
     #[test]
-    fn map_tool_errors_display_expected_codes() {
+    fn scene_tool_errors_display_expected_codes() {
         let cases = [
-            (ToolError::InvalidMap("bad json".to_owned()), "invalid_map: bad json"),
-            (ToolError::MapLoading, "map_loading: a map is still loading"),
-            (ToolError::Superseded, "superseded: a newer open_map replaced this one"),
+            (ToolError::InvalidScene("bad json".to_owned()), "invalid_scene: bad json"),
+            (ToolError::SceneLoading, "scene_loading: a scene is still loading"),
+            (ToolError::Superseded, "superseded: a newer open_scene replaced this one"),
         ];
         for (error, expected) in cases {
             assert_eq!(error.to_string(), expected);
@@ -695,12 +694,12 @@ mod tests {
     }
 
     #[test]
-    fn map_state_serializes_status_in_snake_case() {
-        let state = MapState {
+    fn scene_state_serializes_status_in_snake_case() {
+        let state = SceneState {
             name: "sponza".to_owned(),
-            path: Some("lib/sponza.map".to_owned()),
-            scene: Some(1),
-            status: MapLoadStatus::Loading,
+            path: Some("scenes/sponza.scn".to_owned()),
+            load_id: Some(1),
+            status: SceneLoadStatus::Loading,
             jobs_submitted: 2,
             jobs_waiting: 1,
             jobs_loaded: 1,
@@ -710,26 +709,24 @@ mod tests {
             cpu_budget_in_use_bytes: 1024,
             cpu_budget_bytes: 2048,
         };
-        let json = serde_json::to_string(&state).expect("serialize map state failed");
+        let json = serde_json::to_string(&state).expect("serialize scene state failed");
         assert!(json.contains(r#""status":"loading""#), "{json}");
         assert!(json.contains(r#""name":"sponza""#), "{json}");
     }
 
     #[test]
-    fn map_list_serializes_maps_and_recent() {
-        let list = MapList {
-            total: 2,
-            maps: vec![MapEntry { name: "sponza".to_owned(), path: "maps/sponza.map".to_owned() }],
-            recent: vec![MapEntry {
-                name: "bistro".to_owned(),
-                path: "other/bistro.map".to_owned(),
+    fn scene_list_serializes_scenes() {
+        let list = SceneList {
+            total: 1,
+            scenes: vec![SceneEntry {
+                name: "sponza".to_owned(),
+                path: "scenes/sponza.scn".to_owned(),
             }],
         };
-        let json = serde_json::to_string(&list).expect("serialize map list failed");
-        assert!(json.contains(r#""total":2"#), "{json}");
-        assert!(json.contains(r#""maps":[{"name":"sponza","path":"maps/sponza.map"}]"#), "{json}");
+        let json = serde_json::to_string(&list).expect("serialize scene list failed");
+        assert!(json.contains(r#""total":1"#), "{json}");
         assert!(
-            json.contains(r#""recent":[{"name":"bistro","path":"other/bistro.map"}]"#),
+            json.contains(r#""scenes":[{"name":"sponza","path":"scenes/sponza.scn"}]"#),
             "{json}"
         );
     }

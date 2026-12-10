@@ -5,36 +5,74 @@ use std::{
 };
 
 use assets::{
-    AlphaMode, Asset, AssetId, BlockFormat, BudgetError, Camera, CancelToken, CompiledLevel,
-    CompiledMap, CompiledMesh, CompiledModel, CompiledPrimitive, CompiledTexture, CompiledView,
-    CompiledWorld, CompiledWorldNode, CpuBudget, ImportError, ImportSettings, Instance, Job,
-    Loaded, LoadedCompiledMap, MapFile, MapStart, Material as AssetMaterial, MaterialTextures,
-    ModelImport, NodeMaterial, NodeObject, NodeTexture, ProductKey, ProductKind, SceneId,
-    SubmitError, TangentFrame, TextureImport, TextureJob, TextureKind,
-    VertexAttributes as AssetVertexAttributes, WorldNodeRef,
+    AlphaMode, Asset, AssetId, BlockFormat, BudgetError, CancelToken, CompiledLevel, CompiledMesh,
+    CompiledModel, CompiledPrimitive, CompiledTexture, CompiledWorld, CompiledWorldNode, CpuBudget,
+    ImportError, ImportSettings, Instance, Job, Loaded, LoadedCompiledWorld,
+    Material as AssetMaterial, MaterialTextures, ModelImport, NodeMaterial, NodeObject,
+    NodeTexture, ProductKey, ProductKind, Scene, SceneFile, SceneId, SceneModel, SubmitError,
+    TangentFrame, TextureImport, TextureJob, TextureKind,
+    VertexAttributes as AssetVertexAttributes, WorldNodeRef, WorldPlacement,
+    scene::{Entity, Id, Mesh, Transform as SceneTransform},
 };
 use glam::{Mat4, Vec3};
 use render::{FrameId, SceneError, SceneUpdate, UploadProgress};
-use world::World;
+use world::{PreparedScene, World};
 
 use super::load::SceneLoad;
-use crate::views::MAX_VIEWS;
 
 fn test_asset(path: PathBuf) -> Asset {
     Asset { id: AssetId::generate(), path, import: ImportSettings::default() }
 }
 
-fn test_map(models: Vec<PathBuf>) -> MapFile {
-    MapFile {
-        name: "test-map".to_owned(),
-        path: PathBuf::from("test-map.map"),
-        root: PathBuf::from("test-project"),
-        models: models.into_iter().map(test_asset).collect(),
-        unresolved: Vec::new(),
-        light: None,
-        start: None,
-        environment: None,
+struct TestScene {
+    scene: Scene,
+    entities: PreparedScene,
+}
+
+fn test_scene(models: &[(&str, f32)]) -> TestScene {
+    let mut entities = Vec::new();
+    let mut placed = Vec::new();
+    for &(path, x) in models {
+        let asset = test_asset(PathBuf::from(path));
+        let entity = Entity {
+            transform: Some(SceneTransform {
+                translation: [x, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0; 3],
+            }),
+            mesh: Some(Mesh { mesh_id: asset.id }),
+            ..Entity::new(Id::generate())
+        };
+        placed.push(SceneModel { entity: entity.id, asset });
+        entities.push(entity);
     }
+    let file = SceneFile { scene_id: AssetId::generate(), scene_name: "Test".to_owned(), entities };
+    let prepared = PreparedScene::new(&file).expect("preparing the scene failed");
+    let scene = Scene {
+        name: "test-scene".to_owned(),
+        path: PathBuf::from("test-scene.scn"),
+        root: PathBuf::from("test-project"),
+        file,
+        models: placed,
+        sky: None,
+    };
+    TestScene { scene, entities: prepared }
+}
+
+fn models(paths: &[&str]) -> TestScene {
+    let placed: Vec<_> =
+        paths.iter().enumerate().map(|(index, path)| (*path, index as f32)).collect();
+    test_scene(&placed)
+}
+
+fn start_load(
+    id: SceneId,
+    scene: &TestScene,
+    budget: CpuBudget,
+    world: &mut World,
+    submit: impl FnMut(SceneId, &CancelToken, Job) -> Result<(), SubmitError>,
+) -> SceneLoad {
+    SceneLoad::start(id, &scene.scene, scene.entities.clone(), budget, world, submit)
 }
 
 fn triangle_primitive(material: Option<usize>) -> CompiledPrimitive {
@@ -140,9 +178,9 @@ fn record_submit(
     }
 }
 
-fn start_after_miss(id: SceneId, file: MapFile, world: &mut World) -> SceneLoad {
-    let mut load = SceneLoad::start(id, file, CpuBudget::new(u64::MAX), world, accept_submit);
-    load.handle(Loaded::CompiledMap { scene: id, result: Ok(None) }, world, accept_submit);
+fn start_after_miss(id: SceneId, scene: &TestScene, world: &mut World) -> SceneLoad {
+    let mut load = start_load(id, scene, CpuBudget::new(u64::MAX), world, accept_submit);
+    load.handle(Loaded::CompiledWorld { scene: id, result: Ok(None) }, world, accept_submit);
     load
 }
 
@@ -156,15 +194,15 @@ fn import_albedo_model_after_miss(
     world: &mut World,
     submitted: &mut Vec<Job>,
 ) -> SceneLoad {
-    let mut load = SceneLoad::start(
+    let mut load = start_load(
         SceneId(1),
-        test_map(vec![PathBuf::from("a.gltf")]),
+        &models(&["a.gltf"]),
         compile_budget,
         world,
         record_submit(submitted),
     );
     load.handle(
-        Loaded::CompiledMap { scene: SceneId(1), result: Ok(None) },
+        Loaded::CompiledWorld { scene: SceneId(1), result: Ok(None) },
         world,
         record_submit(submitted),
     );
@@ -191,7 +229,7 @@ fn import_albedo_model_after_miss(
 }
 
 fn is_compiled_save(job: &Job) -> bool {
-    matches!(job, Job::SaveCompiledMap { .. })
+    matches!(job, Job::SaveCompiledWorld { .. })
 }
 
 fn wait_for(budget: &CpuBudget, cancel: &CancelToken, waiting: bool) {
@@ -209,8 +247,7 @@ fn wait_for(budget: &CpuBudget, cancel: &CancelToken, waiting: bool) {
 fn stale_scene_results_are_dropped() {
     let budget = CpuBudget::new(1 << 20);
     let mut world = World::default();
-    let mut load =
-        start_after_miss(SceneId(1), test_map(vec![PathBuf::from("a.gltf")]), &mut world);
+    let mut load = start_after_miss(SceneId(1), &models(&["a.gltf"]), &mut world);
 
     let stale = Loaded::Model {
         scene: SceneId(99),
@@ -228,11 +265,7 @@ fn stale_scene_results_are_dropped() {
 fn only_one_add_is_in_flight() {
     let budget = CpuBudget::new(1 << 20);
     let mut world = World::default();
-    let mut load = start_after_miss(
-        SceneId(1),
-        test_map(vec![PathBuf::from("a.gltf"), PathBuf::from("b.gltf")]),
-        &mut world,
-    );
+    let mut load = start_after_miss(SceneId(1), &models(&["a.gltf", "b.gltf"]), &mut world);
 
     let first_model = Loaded::Model {
         scene: SceneId(1),
@@ -265,8 +298,7 @@ fn only_one_add_is_in_flight() {
 fn merged_batch_keeps_last_material_version() {
     let budget = CpuBudget::new(1 << 20);
     let mut world = World::default();
-    let mut load =
-        start_after_miss(SceneId(1), test_map(vec![PathBuf::from("a.gltf")]), &mut world);
+    let mut load = start_after_miss(SceneId(1), &models(&["a.gltf"]), &mut world);
 
     let albedo = TextureJob::BaseColor { image: PathBuf::from("albedo.png") };
     let normal = TextureJob::Normal { image: PathBuf::from("normal.png") };
@@ -319,8 +351,7 @@ fn merged_batch_keeps_last_material_version() {
 fn merge_stops_at_pending_limit() {
     let budget = CpuBudget::new(1 << 20);
     let mut world = World::default();
-    let mut load =
-        start_after_miss(SceneId(1), test_map(vec![PathBuf::from("a.gltf")]), &mut world);
+    let mut load = start_after_miss(SceneId(1), &models(&["a.gltf"]), &mut world);
 
     let tex_a = TextureJob::BaseColor { image: PathBuf::from("a.png") };
     let tex_b = TextureJob::Normal { image: PathBuf::from("b.png") };
@@ -393,8 +424,7 @@ fn merge_stops_at_pending_limit() {
 fn rejected_add_fails_its_textures() {
     let budget = CpuBudget::new(1 << 20);
     let mut world = World::default();
-    let mut load =
-        start_after_miss(SceneId(1), test_map(vec![PathBuf::from("a.gltf")]), &mut world);
+    let mut load = start_after_miss(SceneId(1), &models(&["a.gltf"]), &mut world);
 
     let albedo = TextureJob::BaseColor { image: PathBuf::from("albedo.png") };
     load.handle(
@@ -454,8 +484,7 @@ fn rejected_add_fails_its_textures() {
 fn load_is_done_after_last_upload() {
     let budget = CpuBudget::new(1 << 20);
     let mut world = World::default();
-    let mut load =
-        start_after_miss(SceneId(1), test_map(vec![PathBuf::from("a.gltf")]), &mut world);
+    let mut load = start_after_miss(SceneId(1), &models(&["a.gltf"]), &mut world);
 
     load.handle(
         Loaded::Model {
@@ -482,8 +511,7 @@ fn load_is_done_after_last_upload() {
 fn reservations_are_released_after_send() {
     let budget = CpuBudget::new(1 << 20);
     let mut world = World::default();
-    let mut load =
-        start_after_miss(SceneId(1), test_map(vec![PathBuf::from("a.gltf")]), &mut world);
+    let mut load = start_after_miss(SceneId(1), &models(&["a.gltf"]), &mut world);
 
     load.handle(
         Loaded::Model {
@@ -500,178 +528,26 @@ fn reservations_are_released_after_send() {
     assert_eq!(budget.in_use(), 0);
 }
 
-fn camera(node: usize, name: &str, position: Vec3) -> Camera {
-    Camera {
-        node,
-        name: name.to_owned(),
-        world: Mat4::from_translation(position),
-        yfov: 60f32.to_radians(),
-    }
-}
-
-fn model_import_with_cameras(budget: &CpuBudget, cameras: Vec<Camera>) -> ModelImport {
-    let mut import = model_import(budget, 64, Vec::new(), Vec::new());
-    import.model.cameras = cameras;
-    import
-}
-
 #[test]
-fn camera_views_follow_model_order() {
-    let budget = CpuBudget::new(1 << 20);
-    let mut world = World::default();
-    let mut load = start_after_miss(
-        SceneId(1),
-        test_map(vec![PathBuf::from("first.gltf"), PathBuf::from("second.gltf")]),
-        &mut world,
-    );
-
-    load.handle(
-        Loaded::Model {
-            scene: SceneId(1),
-            path: PathBuf::from("second.gltf"),
-            result: Ok(model_import_with_cameras(
-                &budget,
-                vec![camera(0, "Second A", Vec3::new(2.0, 0.0, 0.0))],
-            )),
-        },
-        &mut world,
-        accept_submit,
-    );
-    load.handle(
-        Loaded::Model {
-            scene: SceneId(1),
-            path: PathBuf::from("first.gltf"),
-            result: Ok(model_import_with_cameras(
-                &budget,
-                vec![
-                    camera(0, "First A", Vec3::new(1.0, 0.0, 0.0)),
-                    camera(1, "First B", Vec3::new(1.0, 1.0, 0.0)),
-                ],
-            )),
-        },
-        &mut world,
-        accept_submit,
-    );
-
-    let names: Vec<String> = load.views().into_iter().map(|view| view.name).collect();
-    assert_eq!(names, ["First A", "First B", "Second A"]);
-}
-
-#[test]
-fn start_view_comes_first() {
-    let budget = CpuBudget::new(1 << 20);
-    let mut world = World::default();
-    let mut map = test_map(vec![PathBuf::from("a.gltf")]);
-    map.start = Some(MapStart { position: [1.0, 2.0, 3.0], look_at: [1.0, 2.0, 0.0] });
-    let mut load = start_after_miss(SceneId(1), map, &mut world);
-
-    load.handle(
-        Loaded::Model {
-            scene: SceneId(1),
-            path: PathBuf::from("a.gltf"),
-            result: Ok(model_import_with_cameras(
-                &budget,
-                vec![camera(0, "Atrium", Vec3::new(0.0, 1.0, 0.0))],
-            )),
-        },
-        &mut world,
-        accept_submit,
-    );
-
-    let views = load.views();
-    assert_eq!(views.len(), 2);
-    assert_eq!(views[0].name, "Start");
-    assert_eq!(views[0].position, Vec3::new(1.0, 2.0, 3.0));
-    assert_eq!(views[0].fov_degrees, None);
-    assert_eq!(views[1].name, "Atrium");
-}
-
-#[test]
-fn duplicate_camera_names_get_suffixes() {
-    let budget = CpuBudget::new(1 << 20);
-    let mut world = World::default();
-    let mut load = start_after_miss(
-        SceneId(1),
-        test_map(vec![PathBuf::from("a.gltf"), PathBuf::from("b.gltf")]),
-        &mut world,
-    );
-
-    load.handle(
-        Loaded::Model {
-            scene: SceneId(1),
-            path: PathBuf::from("a.gltf"),
-            result: Ok(model_import_with_cameras(
-                &budget,
-                vec![
-                    camera(0, "Hall", Vec3::new(1.0, 0.0, 0.0)),
-                    camera(1, "Hall", Vec3::new(2.0, 0.0, 0.0)),
-                ],
-            )),
-        },
-        &mut world,
-        accept_submit,
-    );
-    load.handle(
-        Loaded::Model {
-            scene: SceneId(1),
-            path: PathBuf::from("b.gltf"),
-            result: Ok(model_import_with_cameras(
-                &budget,
-                vec![camera(0, "Hall", Vec3::new(3.0, 0.0, 0.0))],
-            )),
-        },
-        &mut world,
-        accept_submit,
-    );
-
-    let names: Vec<String> = load.views().into_iter().map(|view| view.name).collect();
-    assert_eq!(names, ["Hall", "Hall 2", "Hall 3"]);
-}
-
-#[test]
-fn views_are_capped() {
-    let budget = CpuBudget::new(1 << 20);
-    let mut world = World::default();
-    let mut load =
-        start_after_miss(SceneId(1), test_map(vec![PathBuf::from("a.gltf")]), &mut world);
-
-    let cameras = (0..MAX_VIEWS + 10)
-        .map(|index| camera(index, &format!("Cam {index}"), Vec3::new(index as f32, 0.0, 0.0)))
-        .collect();
-    load.handle(
-        Loaded::Model {
-            scene: SceneId(1),
-            path: PathBuf::from("a.gltf"),
-            result: Ok(model_import_with_cameras(&budget, cameras)),
-        },
-        &mut world,
-        accept_submit,
-    );
-
-    assert_eq!(load.views().len(), MAX_VIEWS);
-}
-
-#[test]
-fn compiled_map_hit_restores_views_and_submits_cached_textures() {
+fn compiled_world_hit_places_nodes_and_submits_cached_textures() {
     let budget = CpuBudget::new(1 << 20);
     let cancel = CancelToken::new();
     let reservation = budget.reserve(128, &cancel).expect("budget reservation");
     let mut world = World::default();
     let mut submitted = Vec::new();
-    let mut load = SceneLoad::start(
+    let mut load = start_load(
         SceneId(1),
-        test_map(vec![PathBuf::from("a.gltf")]),
+        &models(&["a.gltf"]),
         CpuBudget::new(u64::MAX),
         &mut world,
         record_submit(&mut submitted),
     );
-    assert!(matches!(submitted.as_slice(), [Job::CompiledMap { .. }]));
+    assert!(matches!(submitted.as_slice(), [Job::CompiledWorld { .. }]));
     submitted.clear();
 
     let tex_key = ProductKey::from_bytes([7; 32]);
     let node_key = ProductKey::from_bytes([8; 32]);
-    let world_key = ProductKey::from_bytes([9; 32]);
-    let map_key = ProductKey::from_bytes([10; 32]);
+    let compiled_key = ProductKey::from_bytes([10; 32]);
     let node = CompiledWorldNode {
         meshes: vec![CompiledMesh {
             name: None,
@@ -699,19 +575,8 @@ fn compiled_map_hit_restores_views_and_submits_cached_textures() {
             mirrored: false,
         }],
     };
-    let compiled = LoadedCompiledMap {
-        key: map_key,
-        map: CompiledMap {
-            world: world_key,
-            light: None,
-            start: None,
-            views: vec![CompiledView {
-                name: "Courtyard".to_owned(),
-                position: [1.0, 2.0, 3.0],
-                forward: [0.0, 0.0, -1.0],
-                fov_degrees: Some(60.0),
-            }],
-        },
+    let compiled = LoadedCompiledWorld {
+        key: compiled_key,
         world: CompiledWorld {
             nodes: vec![WorldNodeRef {
                 key: node_key,
@@ -724,7 +589,7 @@ fn compiled_map_hit_restores_views_and_submits_cached_textures() {
     };
 
     load.handle(
-        Loaded::CompiledMap { scene: SceneId(1), result: Ok(Some(compiled)) },
+        Loaded::CompiledWorld { scene: SceneId(1), result: Ok(Some(compiled)) },
         &mut world,
         |_, _, job| {
             submitted.push(job);
@@ -733,15 +598,12 @@ fn compiled_map_hit_restores_views_and_submits_cached_textures() {
     );
 
     assert_eq!(submitted, vec![Job::CachedTexture { key: tex_key }]);
-    assert_eq!(load.views().len(), 1);
-    assert_eq!(load.views()[0].name, "Courtyard");
-    assert_eq!(load.views()[0].position, Vec3::new(1.0, 2.0, 3.0));
     assert_eq!(load.error_count(), 0);
     assert_eq!(world.snapshot().len(), 1);
 }
 
 #[test]
-fn cache_miss_submits_save_compiled_map_when_jobs_finish() {
+fn cache_miss_submits_save_compiled_world_when_jobs_finish() {
     let import_budget = CpuBudget::new(1 << 20);
     let mut world = World::default();
     let mut submitted = Vec::new();
@@ -753,7 +615,7 @@ fn cache_miss_submits_save_compiled_map_when_jobs_finish() {
     );
     assert!(matches!(
         submitted.as_slice(),
-        [Job::CompiledMap { .. }, Job::Model { .. }, Job::Texture(job)] if *job == albedo_job()
+        [Job::CompiledWorld { .. }, Job::Model { .. }, Job::Texture(job)] if *job == albedo_job()
     ));
     submitted.clear();
 
@@ -767,7 +629,7 @@ fn cache_miss_submits_save_compiled_map_when_jobs_finish() {
     );
 
     match submitted.as_slice() {
-        [Job::SaveCompiledMap { node, bounds_min, bounds_max, .. }] => {
+        [Job::SaveCompiledWorld { node, bounds_min, bounds_max, .. }] => {
             assert_eq!(node.meshes.len(), 1);
             assert_eq!(node.meshes[0].primitives, vec![triangle_primitive(Some(0))]);
             assert_eq!(
@@ -780,7 +642,7 @@ fn cache_miss_submits_save_compiled_map_when_jobs_finish() {
             assert_eq!(*bounds_min, [0.0, 0.0, 0.0]);
             assert_eq!(*bounds_max, [1.0, 1.0, 0.0]);
         }
-        other => panic!("expected one SaveCompiledMap, got {other:?}"),
+        other => panic!("expected one SaveCompiledWorld, got {other:?}"),
     }
 }
 
@@ -886,17 +748,16 @@ fn waiting_import_drops_the_compile_copy() {
 #[test]
 fn saved_products_are_kept() {
     let mut world = World::default();
-    let mut load =
-        start_after_miss(SceneId(1), test_map(vec![PathBuf::from("a.gltf")]), &mut world);
+    let mut load = start_after_miss(SceneId(1), &models(&["a.gltf"]), &mut world);
     let waiting = load.waiting();
     let products = vec![
         (ProductKind::WorldNode, ProductKey::from_bytes([1; 32])),
         (ProductKind::World, ProductKey::from_bytes([2; 32])),
-        (ProductKind::Map, ProductKey::from_bytes([3; 32])),
+        (ProductKind::Texture, ProductKey::from_bytes([3; 32])),
     ];
 
     load.handle(
-        Loaded::CompiledMapSaved { scene: SceneId(1), products: products.clone() },
+        Loaded::CompiledWorldSaved { scene: SceneId(1), products: products.clone() },
         &mut world,
         accept_submit,
     );
@@ -905,4 +766,93 @@ fn saved_products_are_kept() {
         assert!(load.kept_products().contains(product));
     }
     assert_eq!(load.waiting(), waiting);
+}
+
+#[test]
+fn model_used_by_two_entities_is_imported_once_and_placed_twice() {
+    let budget = CpuBudget::new(1 << 20);
+    let mut world = World::default();
+    let scene = models(&["a.gltf", "a.gltf"]);
+    let mut submitted = Vec::new();
+    let mut load = start_load(
+        SceneId(1),
+        &scene,
+        CpuBudget::new(u64::MAX),
+        &mut world,
+        record_submit(&mut submitted),
+    );
+    load.handle(
+        Loaded::CompiledWorld { scene: SceneId(1), result: Ok(None) },
+        &mut world,
+        record_submit(&mut submitted),
+    );
+    let imports = submitted.iter().filter(|job| matches!(job, Job::Model { .. })).count();
+    assert_eq!(imports, 1);
+
+    load.handle(
+        Loaded::Model {
+            scene: SceneId(1),
+            path: PathBuf::from("a.gltf"),
+            result: Ok(model_import(&budget, 64, Vec::new(), Vec::new())),
+        },
+        &mut world,
+        record_submit(&mut submitted),
+    );
+
+    assert_eq!(world.snapshot().len(), 2);
+}
+
+#[test]
+fn saved_world_job_carries_each_entity_placement() {
+    let import_budget = CpuBudget::new(1 << 20);
+    let mut world = World::default();
+    let scene = test_scene(&[("a.gltf", 0.0), ("a.gltf", 5.0)]);
+    let mut submitted = Vec::new();
+    let mut load = start_load(
+        SceneId(1),
+        &scene,
+        CpuBudget::new(u64::MAX),
+        &mut world,
+        record_submit(&mut submitted),
+    );
+    load.handle(
+        Loaded::CompiledWorld { scene: SceneId(1), result: Ok(None) },
+        &mut world,
+        record_submit(&mut submitted),
+    );
+    submitted.clear();
+
+    load.handle(
+        Loaded::Model {
+            scene: SceneId(1),
+            path: PathBuf::from("a.gltf"),
+            result: Ok(model_import(&import_budget, 64, Vec::new(), Vec::new())),
+        },
+        &mut world,
+        record_submit(&mut submitted),
+    );
+
+    let [Job::SaveCompiledWorld { placements, node, .. }] = submitted.as_slice() else {
+        panic!("expected one SaveCompiledWorld, got {submitted:?}");
+    };
+    let moved: Vec<Mat4> =
+        placements.iter().map(|placement: &WorldPlacement| placement.matrix).collect();
+    assert_eq!(moved, [Mat4::IDENTITY, Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0))]);
+    assert_eq!(node.objects.len(), 2);
+}
+
+#[test]
+fn scene_without_models_submits_nothing_and_is_done() {
+    let mut world = World::default();
+    let mut submitted = Vec::new();
+    let load = start_load(
+        SceneId(1),
+        &models(&[]),
+        CpuBudget::new(u64::MAX),
+        &mut world,
+        record_submit(&mut submitted),
+    );
+
+    assert!(submitted.is_empty());
+    assert!(load.is_done(UploadProgress::default()));
 }

@@ -11,8 +11,8 @@ pub const EV100: RangeInclusive<f64> = -10.0..=24.0;
 pub const SUN_ELEVATION_DEGREES: RangeInclusive<f64> = -90.0..=90.0;
 pub const SUN_AZIMUTH_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
 pub const ILLUMINANCE: RangeInclusive<f64> = 0.0..=200_000.0;
-pub const SKY_INTENSITY: RangeInclusive<f64> = 0.0..=100_000.0;
-pub const SKY_ROTATION_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
+pub const HDRI_INTENSITY: RangeInclusive<f64> = 0.0..=100_000.0;
+pub const HDRI_ROTATION_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
 const SATURATION_EXPOSURE_SCALE: f32 = 1.2;
 
 pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
@@ -286,17 +286,17 @@ pub fn environment_cvars() -> Vec<CVar<Environment>> {
         )
         .scene(),
         CVar::float(
-            "env.sky.intensity",
+            "env.hdri.intensity",
             "Environment map intensity multiplier.",
-            SKY_INTENSITY,
-            |s: &mut Environment| &mut s.sky_intensity,
+            HDRI_INTENSITY,
+            |s: &mut Environment| &mut s.hdri_intensity,
         )
         .scene(),
         CVar::float(
-            "env.sky.rotation",
+            "env.hdri.rotation",
             "Environment map rotation in degrees.",
-            SKY_ROTATION_DEGREES,
-            |s: &mut Environment| &mut s.sky_rotation_degrees,
+            HDRI_ROTATION_DEGREES,
+            |s: &mut Environment| &mut s.hdri_rotation_degrees,
         )
         .scene(),
     ]
@@ -411,8 +411,8 @@ impl Sun {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Environment {
     pub sun: Sun,
-    pub sky_intensity: f32,
-    pub sky_rotation_degrees: f32,
+    pub hdri_intensity: f32,
+    pub hdri_rotation_degrees: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

@@ -171,7 +171,7 @@ impl Benchmark {
         }
         if views.len() < 2 {
             self.state = State::Failed(
-                "the open map needs at least two saved views for a benchmark".to_owned(),
+                "the open scene needs at least two saved views for a benchmark".to_owned(),
             );
             return Err(StartError::NotEnoughViews);
         }

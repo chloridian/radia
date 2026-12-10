@@ -1,4 +1,6 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, path::Path};
+
+use glam::Mat4;
 
 use super::{
     ImportError, Importer, TAG_BASE_COLOR, TAG_NORMAL, TAG_OCCLUSION, TAG_ROUGHNESS_METALLIC,
@@ -8,13 +10,14 @@ use crate::{
     budget::Reservation,
     cache::{Cache, ProductKey, ProductKind},
     cancel::CancelToken,
-    gltf::GltfFile,
-    map::{
-        CompiledMap, CompiledView, CompiledWorld, CompiledWorldNode, MAP_COMPILER_VERSION, MapFile,
-        MapLight, MapStart, NodeMaterial, NodeObject, NodeTexture, WorldNodeRef,
+    compiled_world::{
+        CompiledWorld, CompiledWorldNode, NodeMaterial, NodeObject, NodeTexture,
+        WORLD_COMPILER_VERSION, WorldNodeRef,
     },
+    gltf::GltfFile,
     material::{TextureJob, plan_textures},
     model::MODEL_IMPORTER_VERSION,
+    registry::Asset,
     texture::TEXTURE_IMPORTER_VERSION,
 };
 
@@ -25,33 +28,36 @@ const TAG_MODEL_ERR_MISSING: u8 = 4;
 const TAG_TEXTURE_OK: u8 = 5;
 const TAG_TEXTURE_MISSING: u8 = 6;
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorldPlacement {
+    pub asset: Asset,
+    pub matrix: Mat4,
+}
+
 #[derive(Debug)]
-pub struct LoadedCompiledMap {
+pub struct LoadedCompiledWorld {
     pub key: ProductKey,
-    pub map: CompiledMap,
     pub world: CompiledWorld,
     pub nodes: Vec<(ProductKey, CompiledWorldNode)>,
     pub reservation: Reservation,
 }
 
 impl Importer {
-    pub fn map_product_key(&self, file: &MapFile) -> Option<ProductKey> {
+    pub fn world_product_key(
+        &self,
+        root: &Path,
+        placements: &[WorldPlacement],
+    ) -> Option<ProductKey> {
         let cache = self.cache.as_ref()?;
-        if !file.unresolved.is_empty() {
-            return None;
-        }
-        let map_hash = match cache.source_hash(&file.path) {
-            Ok(hash) => hash,
-            Err(error) => {
-                self.cache_failed(&error);
-                return None;
-            }
-        };
         let mut hasher = blake3::Hasher::new();
-        hasher.update(&(file.models.len() as u64).to_le_bytes());
-        for model in &file.models {
+        hasher.update(&(placements.len() as u64).to_le_bytes());
+        for placement in placements {
+            let model = &placement.asset;
+            for value in placement.matrix.to_cols_array() {
+                hasher.update(&value.to_le_bytes());
+            }
             let settings = model.import.key_bytes();
-            match GltfFile::open(&model.path, &file.root) {
+            match GltfFile::open(&model.path, root) {
                 Ok(gltf) => {
                     let mut sources = Vec::with_capacity(1 + gltf.buffer_paths().len());
                     sources.push(gltf.path());
@@ -87,45 +93,28 @@ impl Importer {
                 }
             }
         }
-        Some(ProductKey::derive(&[map_hash], MAP_COMPILER_VERSION, hasher.finalize().as_bytes()))
+        Some(ProductKey::derive(&[], WORLD_COMPILER_VERSION, hasher.finalize().as_bytes()))
     }
 
-    pub fn load_compiled_map(
+    pub fn load_compiled_world(
         &self,
-        file: &MapFile,
+        root: &Path,
+        placements: &[WorldPlacement],
         cancel: &CancelToken,
-    ) -> Result<Option<LoadedCompiledMap>, ImportError> {
+    ) -> Result<Option<LoadedCompiledWorld>, ImportError> {
         if cancel.is_canceled() {
             return Err(ImportError::Canceled);
         }
         let Some(cache) = self.cache.as_ref() else {
             return Ok(None);
         };
-        let Some(key) = self.map_product_key(file) else {
+        let Some(key) = self.world_product_key(root, placements) else {
             return Ok(None);
         };
         if cancel.is_canceled() {
             return Err(ImportError::Canceled);
         }
-        let map_bytes = match cache.read(ProductKind::Map, key) {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => return Ok(None),
-            Err(error) => {
-                self.cache_failed(&error);
-                return Ok(None);
-            }
-        };
-        let map = match CompiledMap::from_bytes(&map_bytes) {
-            Ok(map) => map,
-            Err(error) => {
-                self.cache_failed(&error);
-                return Ok(None);
-            }
-        };
-        if cancel.is_canceled() {
-            return Err(ImportError::Canceled);
-        }
-        let world_bytes = match cache.read(ProductKind::World, map.world) {
+        let world_bytes = match cache.read(ProductKind::World, key) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Ok(None),
             Err(error) => {
@@ -140,6 +129,7 @@ impl Importer {
                 return Ok(None);
             }
         };
+
         let mut nodes = Vec::with_capacity(world.nodes.len());
         let mut total_bytes = 0u64;
         for node_ref in &world.nodes {
@@ -172,23 +162,21 @@ impl Importer {
             nodes.push((node_ref.key, node));
         }
         let reservation = self.budget.reserve(total_bytes, cancel).map_err(budget_error)?;
-        Ok(Some(LoadedCompiledMap { key, map, world, nodes, reservation }))
+        Ok(Some(LoadedCompiledWorld { key, world, nodes, reservation }))
     }
 
-    pub fn save_compiled_map(
+    pub fn save_compiled_world(
         &self,
-        file: &MapFile,
+        root: &Path,
+        placements: &[WorldPlacement],
         node: &CompiledWorldNode,
         bounds_min: [f32; 3],
         bounds_max: [f32; 3],
-        light: Option<MapLight>,
-        start: Option<MapStart>,
-        views: Vec<CompiledView>,
     ) -> Vec<(ProductKind, ProductKey)> {
         let Some(cache) = self.cache.as_ref() else {
             return Vec::new();
         };
-        let Some(map_key) = self.map_product_key(file) else {
+        let Some(world_key) = self.world_product_key(root, placements) else {
             return Vec::new();
         };
         let node_bytes = match node.to_bytes() {
@@ -198,7 +186,7 @@ impl Importer {
                 return Vec::new();
             }
         };
-        let node_key = ProductKey::derive(&[], MAP_COMPILER_VERSION, &node_bytes);
+        let node_key = ProductKey::derive(&[], WORLD_COMPILER_VERSION, &node_bytes);
         if let Err(error) = cache.write(ProductKind::WorldNode, node_key, &node_bytes) {
             self.cache_failed(&error);
             return Vec::new();
@@ -213,28 +201,11 @@ impl Importer {
                 return Vec::new();
             }
         };
-        let world_key = ProductKey::derive(&[], MAP_COMPILER_VERSION, &world_bytes);
         if let Err(error) = cache.write(ProductKind::World, world_key, &world_bytes) {
             self.cache_failed(&error);
             return Vec::new();
         }
-        let map = CompiledMap { world: world_key, light, start, views };
-        let map_bytes = match map.to_bytes() {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.cache_failed(&error);
-                return Vec::new();
-            }
-        };
-        if let Err(error) = cache.write(ProductKind::Map, map_key, &map_bytes) {
-            self.cache_failed(&error);
-            return Vec::new();
-        }
-        vec![
-            (ProductKind::WorldNode, node_key),
-            (ProductKind::World, world_key),
-            (ProductKind::Map, map_key),
-        ]
+        vec![(ProductKind::WorldNode, node_key), (ProductKind::World, world_key)]
     }
 
     pub fn evict_cache(&self, budget_bytes: u64, keep: &HashSet<(ProductKind, ProductKey)>) {
@@ -300,14 +271,13 @@ fn compiled_world_node_bytes(node: &CompiledWorldNode) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, path::PathBuf};
 
     use glam::Mat4;
 
     use super::*;
     use crate::{
         budget::CpuBudget,
-        map::read_map,
         material::AlphaMode,
         model::{CompiledMesh, CompiledPrimitive, TangentFrame, VertexAttributes},
         registry::{AssetRegistry, MetaPolicy},
@@ -318,22 +288,26 @@ mod tests {
     const SAMPLE_BOUNDS_MIN: [f32; 3] = [0.0, 0.0, 0.0];
     const SAMPLE_BOUNDS_MAX: [f32; 3] = [1.0, 1.0, 0.0];
 
-    fn sample_map(dir: &TempDir) -> MapFile {
-        let map_folder = dir.0.join("sample");
-        fs::create_dir_all(&map_folder).expect("creating map folder failed");
-        write_model(&map_folder, &base_document(), &base_bin());
-        let map_path = dir.0.join("sample.map");
-        fs::write(&map_path, r#"{"version": 1, "models": ["model.gltf"]}"#)
-            .expect("writing map file failed");
-        let project = dir.open_project();
-        let registry = AssetRegistry::scan(&project, MetaPolicy::Create);
-        read_map(&map_path, &project, &registry).expect("reading map file failed")
+    struct Sample {
+        root: PathBuf,
+        placements: Vec<WorldPlacement>,
     }
 
-    fn sample_compiled() -> (CompiledWorldNode, Vec<CompiledView>) {
+    fn sample(dir: &TempDir) -> Sample {
+        let model_path = write_model(&dir.0, &base_document(), &base_bin());
+        let project = dir.open_project();
+        let registry = AssetRegistry::scan(&project, MetaPolicy::Create);
+        let asset = registry.asset_at(&model_path).expect("model asset").clone();
+        Sample {
+            root: project.root().to_path_buf(),
+            placements: vec![WorldPlacement { asset, matrix: Mat4::IDENTITY }],
+        }
+    }
+
+    fn sample_node() -> CompiledWorldNode {
         let frame =
             TangentFrame::encode([0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0]).expect("unit frame");
-        let node = CompiledWorldNode {
+        CompiledWorldNode {
             meshes: vec![CompiledMesh {
                 name: Some("tri".to_owned()),
                 primitives: vec![CompiledPrimitive {
@@ -368,63 +342,50 @@ mod tests {
                 transform: Mat4::IDENTITY,
                 mirrored: false,
             }],
-        };
-        let views = vec![CompiledView {
-            name: "Start".to_owned(),
-            position: [0.0, 1.7, 5.0],
-            forward: [0.0, 0.0, -1.0],
-            fov_degrees: None,
-        }];
-        (node, views)
+        }
+    }
+
+    fn importer(dir: &TempDir) -> Importer {
+        let cache = Cache::open(dir.0.join("cache")).expect("opening cache failed");
+        Importer::new(Some(cache), CpuBudget::new(1 << 30))
     }
 
     fn save_sample(
         importer: &Importer,
-        file: &MapFile,
+        sample: &Sample,
         node: &CompiledWorldNode,
-        views: &[CompiledView],
     ) -> Vec<(ProductKind, ProductKey)> {
-        importer.save_compiled_map(
-            file,
+        importer.save_compiled_world(
+            &sample.root,
+            &sample.placements,
             node,
             SAMPLE_BOUNDS_MIN,
             SAMPLE_BOUNDS_MAX,
-            None,
-            None,
-            views.to_vec(),
         )
     }
 
     #[test]
-    fn compiled_map_saves_and_reloads_from_cache() {
+    fn compiled_world_saves_and_reloads_from_cache() {
         let dir = TempDir::new();
-        let file = sample_map(&dir);
-        let cache = Cache::open(dir.0.join("cache")).expect("opening cache failed");
-        let importer = Importer::new(Some(cache), CpuBudget::new(1 << 30));
+        let sample = sample(&dir);
+        let importer = importer(&dir);
         let cancel = CancelToken::new();
-        let (node, views) = sample_compiled();
+        let node = sample_node();
 
-        let key_before = importer.map_product_key(&file).expect("map product key");
-        let products = save_sample(&importer, &file, &node, &views);
+        let key_before =
+            importer.world_product_key(&sample.root, &sample.placements).expect("world key");
+        let products = save_sample(&importer, &sample, &node);
 
         let loaded = importer
-            .load_compiled_map(&file, &cancel)
-            .expect("load compiled map failed")
-            .expect("compiled map cache hit expected");
+            .load_compiled_world(&sample.root, &sample.placements, &cancel)
+            .expect("load compiled world failed")
+            .expect("compiled world cache hit expected");
         let node_key = loaded.world.nodes[0].key;
         assert_eq!(
             products,
-            vec![
-                (ProductKind::WorldNode, node_key),
-                (ProductKind::World, loaded.map.world),
-                (ProductKind::Map, key_before),
-            ]
+            vec![(ProductKind::WorldNode, node_key), (ProductKind::World, key_before)]
         );
         assert_eq!(loaded.key, key_before);
-        assert_eq!(
-            loaded.map,
-            CompiledMap { world: loaded.map.world, light: None, start: None, views }
-        );
         assert_eq!(
             loaded.world,
             CompiledWorld {
@@ -436,41 +397,69 @@ mod tests {
             }
         );
         assert_eq!(loaded.nodes, vec![(node_key, node)]);
-        drop(loaded);
+    }
+
+    #[test]
+    fn world_key_changes_when_a_model_source_changes() {
+        let dir = TempDir::new();
+        let sample = sample(&dir);
+        let importer = importer(&dir);
+        let cancel = CancelToken::new();
+        save_sample(&importer, &sample, &sample_node());
+        let key_before =
+            importer.world_product_key(&sample.root, &sample.placements).expect("world key");
 
         let mut bin = base_bin();
         bin[0..4].copy_from_slice(&3.5f32.to_le_bytes());
-        fs::write(file.models[0].path.with_file_name("model.bin"), &bin)
+        fs::write(sample.placements[0].asset.path.with_file_name("model.bin"), &bin)
             .expect("modifying buffer failed");
 
-        let key_after = importer.map_product_key(&file).expect("updated map product key");
+        let key_after = importer
+            .world_product_key(&sample.root, &sample.placements)
+            .expect("updated world key");
         assert_ne!(key_before, key_after);
         assert!(
-            importer.load_compiled_map(&file, &cancel).expect("load after change failed").is_none()
+            importer
+                .load_compiled_world(&sample.root, &sample.placements, &cancel)
+                .expect("load after change failed")
+                .is_none()
         );
+    }
+
+    #[test]
+    fn world_key_changes_when_a_placement_moves() {
+        let dir = TempDir::new();
+        let mut sample = sample(&dir);
+        let importer = importer(&dir);
+        let key_before =
+            importer.world_product_key(&sample.root, &sample.placements).expect("world key");
+
+        sample.placements[0].matrix = Mat4::from_translation([1.0, 0.0, 0.0].into());
+
+        let key_after =
+            importer.world_product_key(&sample.root, &sample.placements).expect("moved world key");
+        assert_ne!(key_before, key_after);
     }
 
     #[test]
     fn corrupt_world_node_causes_cache_miss() {
         let dir = TempDir::new();
-        let file = sample_map(&dir);
-        let cache_root = dir.0.join("cache");
-        let cache = Cache::open(cache_root.clone()).expect("opening cache failed");
-        let importer = Importer::new(Some(cache), CpuBudget::new(1 << 30));
+        let sample = sample(&dir);
+        let importer = importer(&dir);
         let cancel = CancelToken::new();
-        let (node, views) = sample_compiled();
 
-        let products = save_sample(&importer, &file, &node, &views);
+        let products = save_sample(&importer, &sample, &sample_node());
         let [(ProductKind::WorldNode, node_key), ..] = products.as_slice() else {
             panic!("expected the world node first, got {products:?}");
         };
 
-        let node_path = cache_root.join("assets").join(format!("{node_key}.wnod_c"));
+        let node_path = dir.0.join("cache").join("assets").join(format!("{node_key}.wnod_c"));
         assert!(node_path.exists());
         fs::write(&node_path, b"corrupted node payload").expect("corrupting node file failed");
 
-        let loaded =
-            importer.load_compiled_map(&file, &cancel).expect("load compiled map should not error");
+        let loaded = importer
+            .load_compiled_world(&sample.root, &sample.placements, &cancel)
+            .expect("load compiled world should not error");
         assert!(loaded.is_none());
         assert!(!node_path.exists());
     }

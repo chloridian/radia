@@ -1,17 +1,17 @@
 mod convert;
-mod maps;
+mod scenes;
 
 use std::{collections::VecDeque, net::SocketAddr, time::Duration};
 
 pub use convert::{
-    capture_target, cvar_states, cvar_value, cvar_values, map_list, map_status, map_target,
-    objects, pass_ms, profile, resources, saved_views, stats_ms, vram_state,
+    capture_target, cvar_states, cvar_value, cvar_values, objects, pass_ms, profile, resources,
+    saved_views, scene_list, scene_status, scene_target, stats_ms, vram_state,
 };
-pub use maps::MapRequests;
 use mcp::{
     Change, ChangeId, ChangeStatus, McpServer, Pending, QUEUE_LIMIT, Reply, Request, ToolError,
 };
 use render::WakeMain;
+pub use scenes::SceneRequests;
 use tracing::{error, warn};
 
 const CLOSE_LIMIT: Duration = Duration::from_secs(1);
@@ -114,8 +114,8 @@ impl McpBridge {
                     pending.reply(Ok(Reply::Quitting));
                 }
                 Request::Read(_)
-                | Request::ListMaps(_)
-                | Request::OpenMap { .. }
+                | Request::ListScenes(_)
+                | Request::OpenScene { .. }
                 | Request::SetEnvironment { .. }
                 | Request::Capture(_)
                 | Request::ReadPixels(_)
