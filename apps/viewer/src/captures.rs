@@ -41,6 +41,12 @@ const WORKER_QUEUE_CAPACITY: usize = 16;
 const DEFAULT_COMPARE_GAIN: f32 = 1.0;
 const NON_FINITE_RGBA: [u8; 4] = [255, 0, 255, 255];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotRequirement {
+    Required,
+    NotRequired,
+}
+
 struct SavedCapture {
     id: McpCaptureId,
     width: u32,
@@ -116,8 +122,8 @@ impl CaptureStore {
         id
     }
 
-    fn reserve(&mut self, bytes: usize, need_slot: bool) -> Result<usize, ToolError> {
-        let evict_indices = self.plan_eviction(bytes, need_slot).ok_or_else(|| {
+    fn reserve(&mut self, bytes: usize, slot: SlotRequirement) -> Result<usize, ToolError> {
+        let evict_indices = self.plan_eviction(bytes, slot).ok_or_else(|| {
             ToolError::OutOfMemory(format!(
                 "reserving {bytes} bytes exceeds the {} byte capture RAM limit (currently {} bytes in use)",
                 self.max_ram,
@@ -138,12 +144,13 @@ impl CaptureStore {
     fn insert(&mut self, capture: SavedCapture, reserved: usize) -> Result<(), ToolError> {
         self.release(reserved);
         let entry_bytes = capture.ram_bytes();
-        let evict_indices = self.plan_eviction(entry_bytes, true).ok_or_else(|| {
-            ToolError::OutOfMemory(format!(
-                "saving {entry_bytes} byte capture exceeds the {} byte capture RAM limit",
-                self.max_ram
-            ))
-        })?;
+        let evict_indices =
+            self.plan_eviction(entry_bytes, SlotRequirement::Required).ok_or_else(|| {
+                ToolError::OutOfMemory(format!(
+                    "saving {entry_bytes} byte capture exceeds the {} byte capture RAM limit",
+                    self.max_ram
+                ))
+            })?;
         for &index in evict_indices.iter().rev() {
             self.saved.remove(index);
         }
@@ -151,12 +158,12 @@ impl CaptureStore {
         Ok(())
     }
 
-    fn plan_eviction(&self, needed_bytes: usize, need_slot: bool) -> Option<Vec<usize>> {
+    fn plan_eviction(&self, needed_bytes: usize, slot: SlotRequirement) -> Option<Vec<usize>> {
         let mut current_bytes = self.used_bytes();
         let mut current_count = self.saved.len();
         let fits = |bytes: usize, count: usize| {
             bytes.checked_add(needed_bytes).is_some_and(|total| total <= self.max_ram)
-                && (!need_slot || count < self.max_captures)
+                && (slot == SlotRequirement::NotRequired || count < self.max_captures)
         };
         if fits(current_bytes, current_count) {
             return Some(Vec::new());
@@ -247,7 +254,7 @@ impl CaptureStore {
         let needed = diff_rgba_bytes.saturating_add(MAX_PNG_BYTES);
         self.saved[a_index].in_use += 1;
         self.saved[b_index].in_use += 1;
-        let reserved = match self.reserve(needed, false) {
+        let reserved = match self.reserve(needed, SlotRequirement::NotRequired) {
             Ok(reserved) => reserved,
             Err(error) => {
                 self.decrement_in_use(args.a);
@@ -798,13 +805,14 @@ impl Captures {
             pending.reply(Err(ToolError::DeviceLost("no GPU device is ready".to_owned())));
             return false;
         }
-        let reserved_bytes = match self.store.reserve(CAPTURE_RESERVATION, true) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                pending.reply(Err(error));
-                return false;
-            }
-        };
+        let reserved_bytes =
+            match self.store.reserve(CAPTURE_RESERVATION, SlotRequirement::Required) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    pending.reply(Err(error));
+                    return false;
+                }
+            };
         let mcp_target = args.target.unwrap_or_default();
         let target = mcp_bridge::capture_target(&mcp_target);
         let id = self.store.next_id();
@@ -1607,7 +1615,8 @@ mod tests {
         assert!(store.get(ids[1]).is_none());
         assert!(store.get(ninth).is_some());
 
-        let reserved = store.reserve(500, false).expect("ram eviction failed");
+        let reserved =
+            store.reserve(500, SlotRequirement::NotRequired).expect("ram eviction failed");
         assert_eq!(reserved, 500);
         assert!(store.used_bytes() <= 1000);
         assert!(store.get(ids[0]).is_some());
@@ -1617,7 +1626,7 @@ mod tests {
             capture.in_use = 1;
         }
         let saved_before = store.saved.len();
-        let oom = store.reserve(900, false);
+        let oom = store.reserve(900, SlotRequirement::NotRequired);
         assert_matches!(oom, Err(ToolError::OutOfMemory(_)));
         assert_eq!(store.saved.len(), saved_before);
     }
