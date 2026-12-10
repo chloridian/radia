@@ -27,6 +27,7 @@ const COMMAND_CAPACITY: usize = 4;
 
 type CheckResult = Arc<Mutex<Option<(u64, Result<(), ShaderCheckError>)>>>;
 
+#[derive(Debug)]
 pub(crate) enum Reload<P = Pipelines> {
     Built(P, Sources),
     Failed(ShaderError),

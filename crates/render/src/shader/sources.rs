@@ -18,13 +18,13 @@ use super::{
 use super::{Program, ShaderError};
 
 #[cfg(debug_assertions)]
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct Compiled {
     wgsl: Arc<str>,
     dependencies: Arc<[PathBuf]>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct Sources {
     #[cfg(debug_assertions)]
     tree: Arc<Tree>,
