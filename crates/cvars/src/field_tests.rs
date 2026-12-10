@@ -28,7 +28,7 @@ fn parse_value_reads_each_kind() {
 }
 
 #[test]
-fn level_names_round_trip() {
+fn level_name_parses_back_to_the_same_level() {
     for level in Level::ALL {
         let mut parsed = Level::default();
         assert_eq!(parsed.set(&Value::Text(level.name().to_owned()), &Range::Any), Ok(()));

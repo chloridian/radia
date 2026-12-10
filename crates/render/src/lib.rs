@@ -24,8 +24,8 @@ mod timing;
 
 pub use camera::Camera;
 pub use capture::{
-    CaptureData, CaptureError, CaptureFormat, CaptureId, CaptureRequest, CaptureResult,
-    CaptureTarget, MAX_READBACK_BYTES, padded_bytes_per_row, readback_size, strip_row_padding,
+    CaptureError, CaptureFormat, CaptureId, CaptureRequest, CaptureResult, CaptureTarget,
+    CapturedImage, MAX_READBACK_BYTES, padded_bytes_per_row, readback_size, strip_row_padding,
 };
 pub use device::{AdapterSummary, Capabilities, DeviceGeneration, create_instance};
 pub use frame::{
@@ -50,7 +50,7 @@ pub use profiler_window::{
     ProfilerWindowError, ProfilerWindowFrame, ProfilerWindowOutcome, ProfilerWindowUpdate,
 };
 pub use resources::{
-    CategoryUsage, GraphPassInfo, GraphSnapshot, GraphTextureInfo, MemorySnapshot,
+    CategoryUsage, GraphSnapshot, GraphSnapshotPass, GraphSnapshotTexture, MemorySnapshot,
     ResourcesSnapshot,
 };
 pub use scene::{

@@ -390,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn payload_round_trips() {
+    fn model_payload_reads_back_what_was_written() {
         let bare = CompiledModel {
             meshes: vec![CompiledMesh {
                 name: None,

@@ -766,7 +766,7 @@ mod tests {
     }
 
     #[test]
-    fn sh_uniform_sky_energy_conservation() {
+    fn uniform_sky_irradiance_is_pi_times_sky_in_every_direction() {
         let sky = Vec3::new(1.5, 2.25, 4.0);
         let coeffs = project_irradiance_sh(|_| sky);
         for (index, coeff) in coeffs.iter().enumerate().skip(1) {

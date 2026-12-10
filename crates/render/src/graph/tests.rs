@@ -375,7 +375,7 @@ fn compute_pass_rejects_invalid_uses() {
 }
 
 #[test]
-fn array_texture_and_mip_chain_validation() {
+fn array_layers_and_mip_chains_are_accepted_in_range_and_rejected_out_of_range() {
     let mut valid = Graph::new(LIMITS);
     let shadows = valid.texture("shadows", depth_desc(4));
     let hiz = valid.texture(

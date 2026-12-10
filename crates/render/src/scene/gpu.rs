@@ -329,7 +329,7 @@ impl StagedObjectGrowth {
     }
 }
 
-struct StagedObjectData {
+struct StagedObjectContents {
     materials: Vec<Material>,
     instances: Vec<GpuInstance>,
     cull_objects: Vec<GpuCullObject>,
@@ -559,7 +559,7 @@ impl GpuScene {
         let new_mesh_bounds: Vec<([f32; 3], f32)> =
             changes.meshes.iter().map(|(_, mesh)| compute_bounds(&mesh.positions)).collect();
         let total_meshes = self.meshes.len().saturating_add(changes.meshes.len());
-        let object_data = if changes.meshes.is_empty()
+        let object_contents = if changes.meshes.is_empty()
             && changes.materials.is_empty()
             && changes.objects.is_empty()
         {
@@ -677,10 +677,17 @@ impl GpuScene {
             } else {
                 None
             };
-            Some(StagedObjectData { materials, instances, cull_objects, normal, mirrored, growth })
+            Some(StagedObjectContents {
+                materials,
+                instances,
+                cull_objects,
+                normal,
+                mirrored,
+                growth,
+            })
         };
 
-        let growth = object_data.as_ref().and_then(|data| data.growth.as_ref());
+        let growth = object_contents.as_ref().and_then(|data| data.growth.as_ref());
         let reservations = reserve_changes(
             memory,
             &geometry_plan,
@@ -737,7 +744,7 @@ impl GpuScene {
         if has_static_changes {
             self.static_shadow_dirty = true;
         }
-        if let Some(data) = object_data {
+        if let Some(data) = object_contents {
             self.materials = data.materials;
             self.instances = data.instances;
             self.cull_objects = data.cull_objects;

@@ -151,7 +151,7 @@ mod tests {
     }
 
     #[test]
-    fn texture_payload_round_trips() {
+    fn texture_payload_reads_back_what_was_written() {
         let cancel = CancelToken::new();
         let bc7 = compress(&constant_chain(12, 12, TexelFormat::Rgba8Srgb), &cancel)
             .expect("12x12 BC7 compresses");

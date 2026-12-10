@@ -5,7 +5,7 @@ use profiler::{GpuCategory, Vram};
 use crate::memory::MemoryCategory;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GraphTextureInfo {
+pub struct GraphSnapshotTexture {
     pub name: &'static str,
     pub width: u32,
     pub height: u32,
@@ -17,7 +17,7 @@ pub struct GraphTextureInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GraphPassInfo {
+pub struct GraphSnapshotPass {
     pub name: &'static str,
     pub category: GpuCategory,
     pub reads: Vec<&'static str>,
@@ -26,8 +26,8 @@ pub struct GraphPassInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GraphSnapshot {
-    pub textures: Vec<GraphTextureInfo>,
-    pub passes: Vec<GraphPassInfo>,
+    pub textures: Vec<GraphSnapshotTexture>,
+    pub passes: Vec<GraphSnapshotPass>,
     pub pipelines: Vec<&'static str>,
 }
 

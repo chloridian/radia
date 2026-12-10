@@ -8,7 +8,7 @@ use thiserror::Error;
 use crate::{
     device::{ErrorScope, Gpu},
     frame::{FrameId, NotReady},
-    graph::{CaptureCopy, CaptureTargetInfo},
+    graph::{CaptureCopy, ResolvedCaptureTarget},
     memory::{GpuMemory, GpuSerial, MemoryCategory, MemoryError, Reservation},
     settings::ViewMode,
 };
@@ -98,7 +98,7 @@ pub struct CaptureRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CaptureData {
+pub struct CapturedImage {
     pub id: CaptureId,
     pub frame: FrameId,
     pub width: u32,
@@ -140,7 +140,7 @@ pub enum CaptureError {
 #[derive(Debug)]
 pub struct CaptureResult {
     pub id: CaptureId,
-    pub result: Result<CaptureData, CaptureError>,
+    pub result: Result<CapturedImage, CaptureError>,
 }
 
 struct PendingCapture {
@@ -186,7 +186,7 @@ impl CaptureSlot {
         memory: &mut GpuMemory,
         id: CaptureId,
         frame: FrameId,
-        target: CaptureTargetInfo,
+        target: ResolvedCaptureTarget,
         stale_shaders: bool,
         shader_error: Option<String>,
     ) -> Result<CaptureCopy<'_>, CaptureError> {
@@ -310,7 +310,7 @@ impl CaptureSlot {
                     );
                     drop(view);
                     buffer.unmap();
-                    Ok(CaptureData {
+                    Ok(CapturedImage {
                         id,
                         frame,
                         width,

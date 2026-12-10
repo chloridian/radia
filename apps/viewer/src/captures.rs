@@ -14,15 +14,15 @@ use std::{
 
 use cvars::Enumeration;
 use mcp::{
-    CaptureArgs, CaptureChannel, CaptureId as McpCaptureId, CaptureInfo, CaptureTarget,
-    CompareCapturesArgs, CompareInfo, Pending, PixelRead, PixelSample, PixelValue, ReadPixelsArgs,
-    Reply, Request, ToolError,
+    CaptureArgs, CaptureChannel, CaptureId as McpCaptureId, CaptureMetadata, CaptureTarget,
+    CompareCapturesArgs, CompareReport, Pending, PixelRead, PixelSample, PixelValue,
+    ReadPixelsArgs, Reply, Request, ToolError,
 };
 use png::{BitDepth, ColorType, Encoder};
 #[cfg(debug_assertions)]
 use render::ShaderCheckError;
 use render::{
-    CaptureData, CaptureError, CaptureFormat, CaptureId, CaptureRequest, CaptureResult,
+    CaptureError, CaptureFormat, CaptureId, CaptureRequest, CaptureResult, CapturedImage,
     CloseOutcome, FrameId, MAX_READBACK_BYTES, ViewMode, WakeMain,
 };
 use tracing::{debug, error, warn};
@@ -291,7 +291,7 @@ impl CaptureStore {
 
 enum WorkerJob {
     Encode {
-        data: CaptureData,
+        image: CapturedImage,
         channel: CaptureChannel,
         range: Option<[f32; 2]>,
     },
@@ -307,7 +307,7 @@ enum WorkerJob {
 }
 
 enum WorkerDone {
-    Encoded { id: CaptureId, data: CaptureData, png: Result<Vec<u8>, ToolError> },
+    Encoded { id: CaptureId, image: CapturedImage, png: Result<Vec<u8>, ToolError> },
     Compared { job_id: u64, result: Result<CompareOutput, ToolError> },
 }
 
@@ -664,8 +664,8 @@ impl Captures {
             self.store.release(active.reserved_bytes);
             return;
         }
-        let data = match result.result {
-            Ok(data) => data,
+        let image = match result.result {
+            Ok(image) => image,
             Err(error) => {
                 self.store.release(active.reserved_bytes);
                 active.pending.reply(Err(map_capture_error(error)));
@@ -674,7 +674,7 @@ impl Captures {
         };
         let submit = match &self.worker {
             WorkerState::Running(worker) => worker.submit(WorkerJob::Encode {
-                data,
+                image,
                 channel: active.channel,
                 range: active.range,
             }),
@@ -704,7 +704,7 @@ impl Captures {
         }
         for done in finished {
             match done {
-                WorkerDone::Encoded { id, data, png } => self.finish_encode(id, data, png),
+                WorkerDone::Encoded { id, image, png } => self.finish_encode(id, image, png),
                 WorkerDone::Compared { job_id, result } => self.finish_compare(job_id, result),
             }
         }
@@ -902,7 +902,12 @@ impl Captures {
         }
     }
 
-    fn finish_encode(&mut self, id: CaptureId, data: CaptureData, png: Result<Vec<u8>, ToolError>) {
+    fn finish_encode(
+        &mut self,
+        id: CaptureId,
+        image: CapturedImage,
+        png: Result<Vec<u8>, ToolError>,
+    ) {
         let matches_active = self.active.as_ref().is_some_and(|active| active.id == id);
         if !matches_active {
             return;
@@ -924,31 +929,33 @@ impl Captures {
         };
         let png: Arc<[u8]> = Arc::from(png);
         let mcp_id = McpCaptureId::new(id.get());
-        let info = CaptureInfo {
+        let metadata = CaptureMetadata {
             capture: mcp_id,
-            frame: data.frame.get(),
-            width: data.width,
-            height: data.height,
-            format: data.format.name(),
+            frame: image.frame.get(),
+            width: image.width,
+            height: image.height,
+            format: image.format.name(),
             target: active.mcp_target,
             channel: active.channel,
             range: active.range,
             png_bytes: png.len(),
-            stale_shaders: data.stale_shaders,
-            shader_error: data.shader_error,
+            stale_shaders: image.stale_shaders,
+            shader_error: image.shader_error,
             scene_loading: active.scene_loading,
         };
         let saved = SavedCapture {
             id: mcp_id,
-            width: data.width,
-            height: data.height,
-            format: data.format,
-            raw: Arc::from(data.bytes),
+            width: image.width,
+            height: image.height,
+            format: image.format,
+            raw: Arc::from(image.bytes),
             png: Arc::clone(&png),
             in_use: 0,
         };
         match self.store.insert(saved, active.reserved_bytes) {
-            Ok(()) => active.pending.reply(Ok(Reply::Capture { info: Box::new(info), png })),
+            Ok(()) => {
+                active.pending.reply(Ok(Reply::Capture { metadata: Box::new(metadata), png }))
+            }
             Err(error) => active.pending.reply(Err(error)),
         }
     }
@@ -963,7 +970,7 @@ impl Captures {
         }
         match result {
             Ok(output) => {
-                let info = CompareInfo {
+                let report = CompareReport {
                     a: active.a,
                     b: active.b,
                     width: active.width,
@@ -977,7 +984,9 @@ impl Captures {
                     total_pixels: output.total_pixels,
                     png_bytes: output.png.len(),
                 };
-                active.pending.reply(Ok(Reply::Compare { info: Box::new(info), png: output.png }));
+                active
+                    .pending
+                    .reply(Ok(Reply::Compare { report: Box::new(report), png: output.png }));
             }
             Err(error) => active.pending.reply(Err(error)),
         }
@@ -1071,10 +1080,10 @@ pub fn f16_to_f32(bits: u16) -> f32 {
 fn run_worker(receiver: &Receiver<WorkerJob>, sender: &SyncSender<WorkerDone>, wake: &WakeMain) {
     while let Ok(job) = receiver.recv() {
         let done = match job {
-            WorkerJob::Encode { data, channel, range } => {
-                let id = data.id;
-                let png = encode_capture_png(&data, channel, range);
-                WorkerDone::Encoded { id, data, png }
+            WorkerJob::Encode { image, channel, range } => {
+                let id = image.id;
+                let png = encode_capture_png(&image, channel, range);
+                WorkerDone::Encoded { id, image, png }
             }
             WorkerJob::Compare { job_id, a, b, width, height, format, gain } => {
                 let result = compute_compare(&a, &b, width, height, format, gain);
@@ -1089,34 +1098,34 @@ fn run_worker(receiver: &Receiver<WorkerJob>, sender: &SyncSender<WorkerDone>, w
 }
 
 fn encode_capture_png(
-    data: &CaptureData,
+    image: &CapturedImage,
     channel: CaptureChannel,
     range: Option<[f32; 2]>,
 ) -> Result<Vec<u8>, ToolError> {
-    let rgba = visualize_rgba(data, channel, range)?;
-    encode_rgba_png(data.width, data.height, &rgba)
+    let rgba = visualize_rgba(image, channel, range)?;
+    encode_rgba_png(image.width, image.height, &rgba)
 }
 
 fn visualize_rgba(
-    data: &CaptureData,
+    image: &CapturedImage,
     channel: CaptureChannel,
     range: Option<[f32; 2]>,
 ) -> Result<Cow<'_, [u8]>, ToolError> {
-    let pixel_count = (data.width as usize)
-        .checked_mul(data.height as usize)
+    let pixel_count = (image.width as usize)
+        .checked_mul(image.height as usize)
         .ok_or_else(|| ToolError::TooLarge("capture dimensions overflowed".to_owned()))?;
     let expected_bytes = pixel_count
-        .checked_mul(data.format.bytes_per_pixel() as usize)
+        .checked_mul(image.format.bytes_per_pixel() as usize)
         .ok_or_else(|| ToolError::TooLarge("capture byte count overflowed".to_owned()))?;
-    if data.bytes.len() < expected_bytes {
-        return Err(ToolError::CaptureFailed("capture data was truncated".to_owned()));
+    if image.bytes.len() < expected_bytes {
+        return Err(ToolError::CaptureFailed("capture image was truncated".to_owned()));
     }
     if channel == CaptureChannel::Rgb && range.is_none() {
-        match data.format {
-            CaptureFormat::Rgba8Unorm => return Ok(Cow::Borrowed(&data.bytes[..expected_bytes])),
+        match image.format {
+            CaptureFormat::Rgba8Unorm => return Ok(Cow::Borrowed(&image.bytes[..expected_bytes])),
             CaptureFormat::Bgra8Unorm => {
                 let mut out = vec![0u8; pixel_count * 4];
-                for (src, dst) in data.bytes[..expected_bytes]
+                for (src, dst) in image.bytes[..expected_bytes]
                     .as_chunks::<4>()
                     .0
                     .iter()
@@ -1132,13 +1141,13 @@ fn visualize_rgba(
     let [min, max] = range.unwrap_or([0.0, 1.0]);
     let inv_span = 1.0 / (max - min);
     let mut out = vec![0u8; pixel_count * 4];
-    let bpp = data.format.bytes_per_pixel() as usize;
+    let bpp = image.format.bytes_per_pixel() as usize;
     for (index, dst) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let offset = index * bpp;
-        let pixel = &data.bytes[offset..offset + bpp];
-        *dst = match data.format {
+        let pixel = &image.bytes[offset..offset + bpp];
+        *dst = match image.format {
             CaptureFormat::Rgba8Unorm | CaptureFormat::Bgra8Unorm | CaptureFormat::Rgba16Float => {
-                let [r, g, b, a] = read_rgba_f32(data.format, pixel);
+                let [r, g, b, a] = read_rgba_f32(image.format, pixel);
                 match channel {
                     CaptureChannel::Rgb => {
                         if !r.is_finite() || !g.is_finite() || !b.is_finite() {

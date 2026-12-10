@@ -229,9 +229,9 @@ pub enum Reply {
     Logs(Logs),
     Profile(Box<Profile>),
     CVars(Vec<CVarState>),
-    Capture { info: Box<CaptureInfo>, png: Arc<[u8]> },
+    Capture { metadata: Box<CaptureMetadata>, png: Arc<[u8]> },
     Pixels(PixelRead),
-    Compare { info: Box<CompareInfo>, png: Vec<u8> },
+    Compare { report: Box<CompareReport>, png: Vec<u8> },
     Recording(bool),
     Benchmark(Box<BenchmarkStatus>),
     DeviceLossSimulated(u64),
@@ -527,7 +527,7 @@ pub struct PixelRead {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct CaptureInfo {
+pub struct CaptureMetadata {
     pub capture: CaptureId,
     pub frame: u64,
     pub width: u32,
@@ -543,7 +543,7 @@ pub struct CaptureInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct CompareInfo {
+pub struct CompareReport {
     pub a: CaptureId,
     pub b: CaptureId,
     pub width: u32,

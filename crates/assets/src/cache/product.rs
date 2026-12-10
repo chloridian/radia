@@ -315,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn product_round_trips() {
+    fn every_product_kind_reads_back_what_was_written() {
         let dir = TempDir::new();
         let cache = dir.cache();
         for (index, kind) in ProductKind::ALL.into_iter().enumerate() {

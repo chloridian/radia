@@ -9,7 +9,7 @@ use thiserror::Error;
 use crate::{
     capture::{CaptureError, CaptureFormat},
     pass::PassEncoder,
-    resources::{GraphPassInfo, GraphTextureInfo},
+    resources::{GraphSnapshotPass, GraphSnapshotTexture},
     timing::FrameQueries,
 };
 
@@ -165,7 +165,7 @@ impl Plan {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CaptureTargetInfo {
+pub(crate) struct ResolvedCaptureTarget {
     pub(crate) texture_index: usize,
     pub(crate) last_write_pass: usize,
     pub(crate) width: u32,
@@ -332,7 +332,7 @@ impl<'a> Graph<'a> {
         &self,
         plan: &Plan,
         name: &str,
-    ) -> Result<CaptureTargetInfo, CaptureError> {
+    ) -> Result<ResolvedCaptureTarget, CaptureError> {
         let Some((texture_index, node)) =
             self.textures.iter().enumerate().find(|(_, node)| node.name == name)
         else {
@@ -357,7 +357,7 @@ impl<'a> Graph<'a> {
                 format: node.desc.format,
             });
         };
-        Ok(CaptureTargetInfo {
+        Ok(ResolvedCaptureTarget {
             texture_index,
             last_write_pass,
             width: node.desc.width,
@@ -366,12 +366,15 @@ impl<'a> Graph<'a> {
         })
     }
 
-    pub(crate) fn describe(&self, plan: &Plan) -> (Vec<GraphTextureInfo>, Vec<GraphPassInfo>) {
+    pub(crate) fn describe(
+        &self,
+        plan: &Plan,
+    ) -> (Vec<GraphSnapshotTexture>, Vec<GraphSnapshotPass>) {
         let textures = self
             .textures
             .iter()
             .enumerate()
-            .map(|(index, node)| GraphTextureInfo {
+            .map(|(index, node)| GraphSnapshotTexture {
                 name: node.name,
                 width: node.desc.width,
                 height: node.desc.height,
@@ -406,7 +409,7 @@ impl<'a> Graph<'a> {
                     }
                 };
                 let reads = pass.reads.iter().map(|&id| name_of(id)).collect();
-                GraphPassInfo {
+                GraphSnapshotPass {
                     name: pass.marker.name,
                     category: pass.marker.category,
                     reads,
