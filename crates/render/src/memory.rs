@@ -39,6 +39,7 @@ impl MemoryCategory {
         Self::Overlay,
     ];
 
+    #[must_use]
     pub fn limit(self) -> u64 {
         match self {
             Self::RenderTargets => RENDER_TARGETS_LIMIT,

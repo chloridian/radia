@@ -20,10 +20,12 @@ const DISPLAY_TEXTURE: &str = "display";
 pub struct CaptureId(u64);
 
 impl CaptureId {
+    #[must_use]
     pub const fn new(id: u64) -> Self {
         Self(id)
     }
 
+    #[must_use]
     pub const fn get(self) -> u64 {
         self.0
     }
@@ -45,6 +47,7 @@ pub enum CaptureFormat {
 }
 
 impl CaptureFormat {
+    #[must_use]
     pub const fn from_wgpu(format: wgpu::TextureFormat) -> Option<Self> {
         match format {
             wgpu::TextureFormat::Rgba8Unorm => Some(Self::Rgba8Unorm),
@@ -56,6 +59,7 @@ impl CaptureFormat {
         }
     }
 
+    #[must_use]
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
             Self::Rgba8Unorm | Self::Bgra8Unorm | Self::R32Float | Self::Depth32Float => 4,
@@ -63,6 +67,7 @@ impl CaptureFormat {
         }
     }
 
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Rgba8Unorm => "Rgba8Unorm",
@@ -347,15 +352,18 @@ impl CaptureSlot {
     }
 }
 
+#[must_use]
 pub fn padded_bytes_per_row(width: u32, bpp: u32) -> Option<u32> {
     width.checked_mul(bpp)?.checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
 }
 
+#[must_use]
 pub fn readback_size(width: u32, height: u32, bpp: u32) -> Option<u64> {
     let padded_row = padded_bytes_per_row(width, bpp)?;
     u64::from(padded_row).checked_mul(u64::from(height))
 }
 
+#[must_use]
 pub fn strip_row_padding(
     mapped: &[u8],
     width: u32,

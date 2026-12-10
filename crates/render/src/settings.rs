@@ -93,6 +93,7 @@ pub enum RenderSize {
 }
 
 impl RenderSize {
+    #[must_use]
     pub fn resolve(self, scale: f32, window: SurfaceSize) -> SurfaceSize {
         let base = match self {
             Self::Window => window,
@@ -114,6 +115,7 @@ pub struct Sun {
 }
 
 impl Sun {
+    #[must_use]
     pub fn to_light(&self) -> Vec3 {
         let (elevation, azimuth) =
             (self.elevation_degrees.to_radians(), self.azimuth_degrees.to_radians());
@@ -217,11 +219,13 @@ pub struct RenderSettings {
 }
 
 impl RenderSettings {
+    #[must_use]
     pub fn exposure(&self) -> f32 {
         1.0 / (SATURATION_EXPOSURE_SCALE * 2f32.powf(self.ev100))
     }
 }
 
+#[must_use]
 pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
     vec![
         CVar::enumeration("r.post_process.tone_mapper", "Tone mapping curve.", |s| {
@@ -465,6 +469,7 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
     ]
 }
 
+#[must_use]
 pub fn environment_cvars() -> Vec<CVar<Environment>> {
     vec![
         CVar::float(

@@ -29,6 +29,7 @@ impl DeviceGeneration {
         Self(self.0 + 1)
     }
 
+    #[must_use]
     pub const fn get(self) -> u64 {
         self.0
     }
@@ -234,6 +235,7 @@ impl Gpu {
     }
 }
 
+#[must_use]
 pub fn create_instance(display: Box<dyn WgpuHasDisplayHandle>) -> wgpu::Instance {
     let mut descriptor = wgpu::InstanceDescriptor::new_with_display_handle_from_env(display);
     descriptor.backends &= BACKENDS;

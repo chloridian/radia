@@ -117,6 +117,7 @@ pub struct PassResources<'r> {
 }
 
 impl PassResources<'_> {
+    #[must_use]
     pub fn view(&self, texture: TextureId) -> Option<&wgpu::TextureView> {
         if texture.graph != self.graph {
             return None;
@@ -124,6 +125,7 @@ impl PassResources<'_> {
         self.views.get(texture.index as usize)?.as_ref()
     }
 
+    #[must_use]
     pub fn texture(&self, texture: TextureId) -> Option<&wgpu::Texture> {
         if texture.graph != self.graph {
             return None;
@@ -147,18 +149,22 @@ pub struct Plan {
 }
 
 impl Plan {
+    #[must_use]
     pub fn slots(&self) -> &[SlotDesc] {
         &self.slots
     }
 
+    #[must_use]
     pub fn slot(&self, texture: TextureId) -> Option<usize> {
         self.texture_slots.get(texture.index as usize).copied().flatten()
     }
 
+    #[must_use]
     pub fn lifetime(&self, texture: TextureId) -> Option<(usize, usize)> {
         self.lifetimes.get(texture.index as usize).copied().flatten()
     }
 
+    #[must_use]
     pub fn last_write(&self, texture: TextureId) -> Option<usize> {
         self.last_writes.get(texture.index as usize).copied().flatten()
     }

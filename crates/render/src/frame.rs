@@ -23,10 +23,12 @@ pub struct FrameId(u64);
 impl FrameId {
     pub const FIRST: Self = Self(1);
 
+    #[must_use]
     pub const fn next(self) -> Self {
         Self(self.0 + 1)
     }
 
+    #[must_use]
     pub const fn get(self) -> u64 {
         self.0
     }
@@ -51,6 +53,7 @@ pub struct SurfaceSize {
 }
 
 impl SurfaceSize {
+    #[must_use]
     pub fn new(width: u32, height: u32) -> Option<Self> {
         Some(Self { width: NonZeroU32::new(width)?, height: NonZeroU32::new(height)? })
     }
