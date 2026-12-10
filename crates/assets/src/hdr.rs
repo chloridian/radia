@@ -422,11 +422,9 @@ mod tests {
 
     #[test]
     fn decode_uncompressed_and_rle_hdr_matches_expected_radiance() {
-        // [128, 64, 32, 129] -> 128*2^-7 = 1.0, 64*2^-7 = 0.5, 32*2^-7 = 0.25
-        // [128, 128, 128, 132] -> 128*2^-4 = 8.0
-        let rgbe_a = [128, 64, 32, 129];
-        let rgbe_b = [128, 128, 128, 132];
-        let raw_pixels = [rgbe_a, rgbe_b, [0, 0, 0, 0], rgbe_a];
+        let rgbe_one_half_quarter = [128, 64, 32, 129];
+        let rgbe_eight = [128, 128, 128, 132];
+        let raw_pixels = [rgbe_one_half_quarter, rgbe_eight, [0, 0, 0, 0], rgbe_one_half_quarter];
         let raw = build_uncompressed_hdr(2, 2, &raw_pixels);
         let decoded_raw = decode_environment_map(&raw).expect("uncompressed hdr decode failed");
         assert_eq!(decoded_raw.width, 2);
@@ -436,8 +434,9 @@ mod tests {
         assert_eq!(decode_f16_pixel(&decoded_raw.rgba16f, 1), [8.0, 8.0, 8.0, 1.0]);
         assert_eq!(decode_f16_pixel(&decoded_raw.rgba16f, 2), [0.0, 0.0, 0.0, 1.0]);
 
-        let rle_pixels: Vec<[u8; 4]> =
-            (0..16).map(|index| if index < 8 { rgbe_a } else { rgbe_b }).collect();
+        let rle_pixels: Vec<[u8; 4]> = (0..16)
+            .map(|index| if index < 8 { rgbe_one_half_quarter } else { rgbe_eight })
+            .collect();
         let rle = build_adaptive_rle_hdr(8, 2, &rle_pixels);
         let decoded_rle = decode_environment_map(&rle).expect("adaptive rle hdr decode failed");
         assert_eq!(decoded_rle.width, 8);
@@ -506,13 +505,21 @@ mod tests {
         assert_eq!(p1[2], 2.0);
         assert_eq!(p1[3], 1.0);
 
-        // Radiance HDR with extreme exponent (e = 255 -> ~1.7e38) clamps cleanly to MAX_HDR_RADIANCE.
-        let hdr = build_uncompressed_hdr(1, 1, &[[255, 128, 0, 255]]);
-        let decoded_hdr = decode_environment_map(&hdr).expect("HDR clamp decode failed");
-        let ph = decode_f16_pixel(&decoded_hdr.rgba16f, 0);
-        assert!(ph[0].is_finite() && ph[0] <= MAX_HDR_RADIANCE && ph[0] >= 64_900.0);
-        assert!(ph[1].is_finite() && ph[1] <= MAX_HDR_RADIANCE && ph[1] >= 64_900.0);
-        assert_eq!(ph[2], 0.0);
-        assert_eq!(ph[3], 1.0);
+        let hdr_with_maximum_exponent = build_uncompressed_hdr(1, 1, &[[255, 128, 0, 255]]);
+        let decoded_maximum_exponent =
+            decode_environment_map(&hdr_with_maximum_exponent).expect("HDR clamp decode failed");
+        let clamped_pixel = decode_f16_pixel(&decoded_maximum_exponent.rgba16f, 0);
+        assert!(
+            clamped_pixel[0].is_finite()
+                && clamped_pixel[0] <= MAX_HDR_RADIANCE
+                && clamped_pixel[0] >= 64_900.0
+        );
+        assert!(
+            clamped_pixel[1].is_finite()
+                && clamped_pixel[1] <= MAX_HDR_RADIANCE
+                && clamped_pixel[1] >= 64_900.0
+        );
+        assert_eq!(clamped_pixel[2], 0.0);
+        assert_eq!(clamped_pixel[3], 1.0);
     }
 }

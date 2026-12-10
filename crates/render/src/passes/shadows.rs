@@ -744,20 +744,19 @@ mod tests {
             assert_eq!(base.uniforms.depth_ranges[c], rotated.uniforms.depth_ranges[c]);
         }
 
-        // Translating the camera shifts a fixed world point by exact integer texels.
-        let shifted_camera = Camera {
+        let translated_camera = Camera {
             position: Vec3::new(3.17, 1.42, -2.89),
             rotation: Quat::IDENTITY,
             fov_y: FRAC_PI_3,
         };
-        let shifted = compute_cascades(&shifted_camera, aspect, sun, true, true, 0);
-        let world_point = Vec4::new(1.5, 0.25, -4.0, 1.0);
+        let translated = compute_cascades(&translated_camera, aspect, sun, true, true, 0);
+        let fixed_world_point = Vec4::new(1.5, 0.25, -4.0, 1.0);
         let res = RESOLUTION as f32;
         for c in 0..MAX_SHADOW_CASCADES {
             let vp_a = Mat4::from_cols_array_2d(&base.uniforms.view_projections[c]);
-            let vp_b = Mat4::from_cols_array_2d(&shifted.uniforms.view_projections[c]);
-            let uv_a = (vp_a * world_point).truncate() * 0.5;
-            let uv_b = (vp_b * world_point).truncate() * 0.5;
+            let vp_b = Mat4::from_cols_array_2d(&translated.uniforms.view_projections[c]);
+            let uv_a = (vp_a * fixed_world_point).truncate() * 0.5;
+            let uv_b = (vp_b * fixed_world_point).truncate() * 0.5;
             let delta_texels_x = (uv_b.x - uv_a.x) * res;
             let delta_texels_y = (uv_b.y - uv_a.y) * res;
             assert!(
@@ -1094,9 +1093,9 @@ mod tests {
         let mut cache = ShadowCache::default();
         let first = cache.compute(&cache_input(&base_camera));
 
-        // Move past C2's 20% margin while staying inside C3's 20% margin.
-        let exited_c2 = Camera { position: Vec3::new(20.0, 0.0, 0.0), ..base_camera };
-        let frame = cache.compute(&cache_input(&exited_c2));
+        let exited_c2_inside_c3_margin =
+            Camera { position: Vec3::new(20.0, 0.0, 0.0), ..base_camera };
+        let frame = cache.compute(&cache_input(&exited_c2_inside_c3_margin));
 
         assert_eq!(frame.static_rebuild, [true, false]);
         assert_eq!(frame.copy_static, [true, false]);
@@ -1169,18 +1168,22 @@ mod tests {
         );
         assert!(with_dynamic.has_dynamic_overlay());
 
-        // Removing the last dynamic object triggers one final static copy with no dynamic draw.
-        let cleared = cache.compute(&static_input);
-        assert_eq!(cleared.static_rebuild, [false, false]);
-        assert_eq!(cleared.copy_static, [true, true]);
-        assert_eq!(cleared.dynamic_modes, [CascadeCullMode::Skip; MAX_SHADOW_CASCADES]);
-        assert!(!cleared.has_dynamic_overlay());
+        let final_static_copy_frame = cache.compute(&static_input);
+        assert_eq!(final_static_copy_frame.static_rebuild, [false, false]);
+        assert_eq!(final_static_copy_frame.copy_static, [true, true]);
+        assert_eq!(
+            final_static_copy_frame.dynamic_modes,
+            [CascadeCullMode::Skip; MAX_SHADOW_CASCADES]
+        );
+        assert!(!final_static_copy_frame.has_dynamic_overlay());
 
-        // Subsequent static frames skip both copy and dynamic draw.
-        let steady = cache.compute(&static_input);
-        assert_eq!(steady.static_rebuild, [false, false]);
-        assert_eq!(steady.copy_static, [false, false]);
-        assert_eq!(steady.dynamic_modes, [CascadeCullMode::Skip; MAX_SHADOW_CASCADES]);
+        let frame_without_copy_or_dynamic_draw = cache.compute(&static_input);
+        assert_eq!(frame_without_copy_or_dynamic_draw.static_rebuild, [false, false]);
+        assert_eq!(frame_without_copy_or_dynamic_draw.copy_static, [false, false]);
+        assert_eq!(
+            frame_without_copy_or_dynamic_draw.dynamic_modes,
+            [CascadeCullMode::Skip; MAX_SHADOW_CASCADES]
+        );
     }
 
     #[test]
