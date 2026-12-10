@@ -709,8 +709,13 @@ impl SceneLoad {
         self.collector = Some(CompileCollector::default());
         let models = self.file.models.clone();
         let root = self.file.root.clone();
-        for path in models {
-            let job = Job::Model { path: path.clone(), root: root.clone() };
+        for message in self.file.unresolved.clone() {
+            error!(map = %self.file.name, %message, "a map asset has no ID");
+            self.record_error(message);
+        }
+        for asset in models {
+            let path = asset.path.clone();
+            let job = Job::Model { asset, root: root.clone() };
             match submit(self.id, &self.cancel, job) {
                 Ok(()) => {
                     self.submitted = self.submitted.saturating_add(1);
@@ -806,7 +811,7 @@ impl SceneLoad {
     }
 
     fn record_model_views(&mut self, path: &Path, cameras: &[Camera]) {
-        let Some(index) = self.file.models.iter().position(|model| model == path) else {
+        let Some(index) = self.file.models.iter().position(|model| model.path == path) else {
             return;
         };
         let mut views = Vec::new();

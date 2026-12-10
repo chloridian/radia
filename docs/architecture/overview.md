@@ -65,6 +65,21 @@ The project folder is the boundary for maps: `open_map` and the map list only re
 
 With no project, Radia shows the built-in test scene and "No project open" in the side panel.
 
+## Asset IDs
+
+Each glTF (`.gltf`, `.glb`) and HDR sky (`.hdr`, `.exr`) in a project has a sidecar `<file>.<ext>.meta`: YAML with `Id`, a UUID v4, and `Import`, the import settings, which are empty for now. The file is at most 16 KiB, aliases, anchors, merge keys and unknown fields are errors, and the `.meta` is committed and moves with its file. `assets::AssetRegistry::scan` builds the ID-to-path and path-to-ID maps on the map files thread when a project opens. It reaches at most 65,536 assets and 16 folder levels, and it doesn't follow symlinks.
+
+| Case | Result |
+| --- | --- |
+| No `.meta` | The scan creates one and logs it. Headless runs never write `.meta` files, so those assets have no ID until a normal run creates one |
+| `.meta` can't be created | That asset has no ID and one error is logged. The project still opens |
+| Damaged `.meta` | That asset has no ID and the error names the file. The file is never overwritten, because that would destroy an ID that scenes use |
+| Same `Id` in two files | Any reference to that ID fails and names both paths. Delete the `.meta` of the copy and reopen the project |
+
+A new `.meta` is written to a temporary file and hard-linked into place, so two Radia instances can't overwrite each other, and the one that loses rereads the winner's file. A folder that doesn't support hard links can't get new `.meta` files. Cache keys stay content-addressed: an ID only resolves to a path, and `Import` settings feed the product key's settings bytes.
+
+Until scenes replace maps, a `.map` model or environment path resolves to a file and then through the registry. A path with no ID fails that model or sky with an error in the map's error list, and the other models load.
+
 ## Other docs
 
 - [data-flow.md](data-flow.md): threads, the frame handoff between main and render, off-screen mode, device-loss recovery and shutdown.

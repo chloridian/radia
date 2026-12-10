@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::Context;
-use assets::MapFile;
+use assets::{MapFile, MetaPolicy};
 use cvars::{Layer, Registry, Value};
 use glam::{Vec2, Vec3};
 use mcp::{
@@ -142,7 +142,8 @@ impl Viewer {
         let instance = render::create_instance(Box::new(event_loop.owned_display_handle()));
         let surface =
             instance.create_surface(Arc::clone(&window)).context("creating the window surface")?;
-        let mut loader = Loader::start(Arc::clone(&wake), launch.project.as_deref())?;
+        let meta_policy = if launch.headless { MetaPolicy::ReadOnly } else { MetaPolicy::Create };
+        let mut loader = Loader::start(Arc::clone(&wake), launch.project.as_deref(), meta_policy)?;
         let mut cvars = settings::registry().context("building the console variables")?;
         let saver = if launch.headless { None } else { settings::open_user_file(&mut cvars) };
         let mut world = World::default();
@@ -1767,6 +1768,7 @@ mod tests {
             path: PathBuf::from("lit.map"),
             root: PathBuf::from("test-project"),
             models: Vec::new(),
+            unresolved: Vec::new(),
             light: Some(MapLight { illuminance: 50_000.0, direction, color: [1.0, 0.9, 0.8] }),
             start: None,
             environment: None,

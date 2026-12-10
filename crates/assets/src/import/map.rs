@@ -37,6 +37,9 @@ pub struct LoadedCompiledMap {
 impl Importer {
     pub fn map_product_key(&self, file: &MapFile) -> Option<ProductKey> {
         let cache = self.cache.as_ref()?;
+        if !file.unresolved.is_empty() {
+            return None;
+        }
         let map_hash = match cache.source_hash(&file.path) {
             Ok(hash) => hash,
             Err(error) => {
@@ -46,15 +49,17 @@ impl Importer {
         };
         let mut hasher = blake3::Hasher::new();
         hasher.update(&(file.models.len() as u64).to_le_bytes());
-        for model_path in &file.models {
-            match GltfFile::open(model_path, &file.root) {
+        for model in &file.models {
+            let settings = model.import.key_bytes();
+            match GltfFile::open(&model.path, &file.root) {
                 Ok(gltf) => {
                     let mut sources = Vec::with_capacity(1 + gltf.buffer_paths().len());
                     sources.push(gltf.path());
                     for buffer_path in gltf.buffer_paths() {
                         sources.push(buffer_path.as_path());
                     }
-                    let model_key = self.product_key(&sources, MODEL_IMPORTER_VERSION, &[])?;
+                    let model_key =
+                        self.product_key(&sources, MODEL_IMPORTER_VERSION, &settings)?;
                     hasher.update(&[TAG_MODEL_OK]);
                     hasher.update(model_key.as_bytes());
                     let plan = plan_textures(gltf.materials(), gltf.images());
@@ -65,13 +70,14 @@ impl Importer {
                 }
                 Err(_) => {
                     hasher.update(&[TAG_MODEL_ERR]);
-                    let path_bytes = model_path.as_os_str().as_encoded_bytes();
+                    let path_bytes = model.path.as_os_str().as_encoded_bytes();
                     hasher.update(&(path_bytes.len() as u64).to_le_bytes());
                     hasher.update(path_bytes);
-                    match cache.source_hash(model_path) {
+                    match cache.source_hash(&model.path) {
                         Ok(hash) => {
                             hasher.update(&[TAG_MODEL_ERR_PRESENT]);
-                            let key = ProductKey::derive(&[hash], MODEL_IMPORTER_VERSION, &[]);
+                            let key =
+                                ProductKey::derive(&[hash], MODEL_IMPORTER_VERSION, &settings);
                             hasher.update(key.as_bytes());
                         }
                         Err(_) => {
@@ -304,6 +310,7 @@ mod tests {
         map::read_map,
         material::AlphaMode,
         model::{CompiledMesh, CompiledPrimitive, TangentFrame, VertexAttributes},
+        registry::{AssetRegistry, MetaPolicy},
         test_dir::TempDir,
         test_gltf::{base_bin, base_document, write_model},
     };
@@ -318,7 +325,9 @@ mod tests {
         let map_path = dir.0.join("sample.map");
         fs::write(&map_path, r#"{"version": 1, "models": ["model.gltf"]}"#)
             .expect("writing map file failed");
-        read_map(&map_path, &dir.open_project()).expect("reading map file failed")
+        let project = dir.open_project();
+        let registry = AssetRegistry::scan(&project, MetaPolicy::Create);
+        read_map(&map_path, &project, &registry).expect("reading map file failed")
     }
 
     fn sample_compiled() -> (CompiledWorldNode, Vec<CompiledView>) {
@@ -431,7 +440,7 @@ mod tests {
 
         let mut bin = base_bin();
         bin[0..4].copy_from_slice(&3.5f32.to_le_bytes());
-        fs::write(file.models[0].with_file_name("model.bin"), &bin)
+        fs::write(file.models[0].path.with_file_name("model.bin"), &bin)
             .expect("modifying buffer failed");
 
         let key_after = importer.map_product_key(&file).expect("updated map product key");

@@ -7,8 +7,8 @@ use std::{
 };
 
 use assets::{
-    MapError, MapFile, Project, ProjectMap, ProjectMapError, RecentMap, RecentMaps, Wake, find_map,
-    list_maps,
+    AssetRegistry, MapError, MapFile, MetaPolicy, Project, ProjectMap, ProjectMapError, RecentMap,
+    RecentMaps, Wake, find_map, list_maps,
 };
 use thiserror::Error;
 use tracing::{trace, warn};
@@ -89,6 +89,11 @@ pub(super) enum FileResult {
     Listed { ticket: Ticket, result: Result<Vec<ProjectMap>, OpenError>, recent: Vec<RecentMap> },
 }
 
+struct OpenProject {
+    project: Project,
+    registry: AssetRegistry,
+}
+
 pub(super) struct MapFiles {
     requests: SyncSender<FileRequest>,
     results: Receiver<FileResult>,
@@ -99,6 +104,7 @@ pub(super) struct MapFiles {
 impl MapFiles {
     pub(super) fn start(
         project: Option<Project>,
+        meta_policy: MetaPolicy,
         recent_path: Option<PathBuf>,
         wake: Wake,
     ) -> io::Result<Self> {
@@ -107,7 +113,8 @@ impl MapFiles {
         let (done_tx, done_rx) = mpsc::sync_channel(1);
         let thread = thread::Builder::new().name("map-files".to_owned()).spawn(move || {
             run_worker(
-                project.as_ref(),
+                project,
+                meta_policy,
                 recent_path.as_deref(),
                 &request_rx,
                 &result_tx,
@@ -175,18 +182,23 @@ impl MapFiles {
 }
 
 fn run_worker(
-    project: Option<&Project>,
+    project: Option<Project>,
+    meta_policy: MetaPolicy,
     recent_path: Option<&Path>,
     requests: &Receiver<FileRequest>,
     results: &SyncSender<FileResult>,
     wake: &Wake,
     done: &SyncSender<()>,
 ) {
+    let open = project.map(|project| {
+        let registry = AssetRegistry::scan(&project, meta_policy);
+        OpenProject { project, registry }
+    });
     let mut recent = recent_path.map(RecentMaps::load).unwrap_or_default();
     while let Ok(request) = requests.recv() {
         let result = match request {
             FileRequest::Open { ticket, target } => {
-                let result = open_target(project, &target);
+                let result = open_target(open.as_ref(), &target);
                 if let Ok(OpenedMap::File(ref file)) = result {
                     recent.record(file.name.clone(), file.path.clone());
                     if let Some(path) = recent_path
@@ -199,7 +211,7 @@ fn run_worker(
             }
             FileRequest::List { ticket } => FileResult::Listed {
                 ticket,
-                result: list_project_maps(project),
+                result: list_project_maps(open.as_ref()),
                 recent: recent.entries().to_vec(),
             },
         };
@@ -213,27 +225,27 @@ fn run_worker(
     }
 }
 
-fn open_target(project: Option<&Project>, target: &MapTarget) -> Result<OpenedMap, OpenError> {
+fn open_target(open: Option<&OpenProject>, target: &MapTarget) -> Result<OpenedMap, OpenError> {
     match target {
         MapTarget::Name(name) if name == TEST_MAP_NAME => Ok(OpenedMap::Test),
         MapTarget::Name(name) if name == SHADOW_TEST_MAP_NAME => Ok(OpenedMap::ShadowTest),
         MapTarget::Name(name) if name == CULLING_STRESS_MAP_NAME => Ok(OpenedMap::CullingStress),
         MapTarget::Name(name) => {
-            let Some(project) = project else {
+            let Some(open) = open else {
                 return Err(OpenError::NotFound(format!(
                     "map \"{name}\" wasn't found because no project is open"
                 )));
             };
-            match find_map(project, name) {
-                Ok(path) => read_file(project, &path),
+            match find_map(&open.project, name) {
+                Ok(path) => read_file(open, &path),
                 Err(ProjectMapError::NotFound { .. }) => {
                     Err(OpenError::NotFound(format!("map \"{name}\" isn't in the project")))
                 }
                 Err(error) => Err(OpenError::Invalid(error.to_string())),
             }
         }
-        MapTarget::Path(path) => match project {
-            Some(project) => read_file(project, path),
+        MapTarget::Path(path) => match open {
+            Some(open) => read_file(open, path),
             None => Err(OpenError::Invalid(format!(
                 "map {} can't be opened because no project is open",
                 path.display()
@@ -242,8 +254,8 @@ fn open_target(project: Option<&Project>, target: &MapTarget) -> Result<OpenedMa
     }
 }
 
-fn read_file(project: &Project, path: &Path) -> Result<OpenedMap, OpenError> {
-    match assets::read_map(path, project) {
+fn read_file(open: &OpenProject, path: &Path) -> Result<OpenedMap, OpenError> {
+    match assets::read_map(path, &open.project, &open.registry) {
         Ok(file) => Ok(OpenedMap::File(Box::new(file))),
         Err(MapError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
             Err(OpenError::NotFound(format!("map {} wasn't found", path.display())))
@@ -252,9 +264,11 @@ fn read_file(project: &Project, path: &Path) -> Result<OpenedMap, OpenError> {
     }
 }
 
-fn list_project_maps(project: Option<&Project>) -> Result<Vec<ProjectMap>, OpenError> {
-    match project {
-        Some(project) => list_maps(project).map_err(|error| OpenError::Invalid(error.to_string())),
+fn list_project_maps(open: Option<&OpenProject>) -> Result<Vec<ProjectMap>, OpenError> {
+    match open {
+        Some(open) => {
+            list_maps(&open.project).map_err(|error| OpenError::Invalid(error.to_string()))
+        }
         None => Ok(Vec::new()),
     }
 }

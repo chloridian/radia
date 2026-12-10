@@ -5,12 +5,13 @@ use std::{
 };
 
 use assets::{
-    AlphaMode, BlockFormat, BudgetError, Camera, CancelToken, CompiledLevel, CompiledMap,
-    CompiledMesh, CompiledModel, CompiledPrimitive, CompiledTexture, CompiledView, CompiledWorld,
-    CompiledWorldNode, CpuBudget, ImportError, Instance, Job, Loaded, LoadedCompiledMap, MapFile,
-    MapStart, Material as AssetMaterial, MaterialTextures, ModelImport, NodeMaterial, NodeObject,
-    NodeTexture, ProductKey, ProductKind, SceneId, SubmitError, TangentFrame, TextureImport,
-    TextureJob, TextureKind, VertexAttributes as AssetVertexAttributes, WorldNodeRef,
+    AlphaMode, Asset, AssetId, BlockFormat, BudgetError, Camera, CancelToken, CompiledLevel,
+    CompiledMap, CompiledMesh, CompiledModel, CompiledPrimitive, CompiledTexture, CompiledView,
+    CompiledWorld, CompiledWorldNode, CpuBudget, ImportError, ImportSettings, Instance, Job,
+    Loaded, LoadedCompiledMap, MapFile, MapStart, Material as AssetMaterial, MaterialTextures,
+    ModelImport, NodeMaterial, NodeObject, NodeTexture, ProductKey, ProductKind, SceneId,
+    SubmitError, TangentFrame, TextureImport, TextureJob, TextureKind,
+    VertexAttributes as AssetVertexAttributes, WorldNodeRef,
 };
 use glam::{Mat4, Vec3};
 use render::{FrameId, SceneError, SceneUpdate, UploadProgress};
@@ -19,12 +20,17 @@ use world::World;
 use super::load::SceneLoad;
 use crate::views::MAX_VIEWS;
 
+fn test_asset(path: PathBuf) -> Asset {
+    Asset { id: AssetId::generate(), path, import: ImportSettings::default() }
+}
+
 fn test_map(models: Vec<PathBuf>) -> MapFile {
     MapFile {
         name: "test-map".to_owned(),
         path: PathBuf::from("test-map.map"),
         root: PathBuf::from("test-project"),
-        models,
+        models: models.into_iter().map(test_asset).collect(),
+        unresolved: Vec::new(),
         light: None,
         start: None,
         environment: None,

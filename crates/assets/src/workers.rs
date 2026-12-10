@@ -21,6 +21,7 @@ use crate::{
     import::{ImportError, Importer, LoadedCompiledMap, ModelImport, TextureImport},
     map::{CompiledView, CompiledWorldNode, MapFile, MapLight, MapStart},
     material::TextureJob,
+    registry::Asset,
 };
 
 pub const HANDOFF_CAPACITY: usize = 64;
@@ -34,7 +35,7 @@ pub struct SceneId(pub u64);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Job {
     Model {
-        path: PathBuf,
+        asset: Asset,
         root: PathBuf,
     },
     Texture(TextureJob),
@@ -292,9 +293,9 @@ fn run_worker(shared: &Shared, handoff: &SyncSender<Loaded>, exit: SyncSender<()
 
 fn run_job(importer: &Importer, scene: SceneId, cancel: &CancelToken, job: Job) -> Option<Loaded> {
     let loaded = match job {
-        Job::Model { path, root } => {
-            let result = importer.import_model(&path, &root, cancel);
-            Loaded::Model { scene, path, result }
+        Job::Model { asset, root } => {
+            let result = importer.import_model(&asset, &root, cancel);
+            Loaded::Model { scene, path: asset.path, result }
         }
         Job::Texture(job) => {
             let result = importer.import_texture(&job, cancel);
@@ -329,7 +330,7 @@ fn run_job(importer: &Importer, scene: SceneId, cancel: &CancelToken, job: Job) 
 
 fn job_label(job: &Job) -> String {
     match job {
-        Job::Model { path, .. } => path.display().to_string(),
+        Job::Model { asset, .. } => asset.path.display().to_string(),
         Job::Texture(
             TextureJob::BaseColor { image }
             | TextureJob::Normal { image }

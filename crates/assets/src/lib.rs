@@ -10,12 +10,14 @@ mod material;
 mod model;
 mod paths;
 mod project;
+mod registry;
 #[cfg(test)]
 mod test_dir;
 #[cfg(test)]
 mod test_gltf;
 mod texture;
 mod workers;
+mod yaml;
 
 pub use budget::{BudgetError, CpuBudget, Reservation};
 pub use cache::{
@@ -49,6 +51,7 @@ pub use model::{
 };
 pub use paths::PathRule;
 pub use project::{Project, ProjectError, RecentProjects};
+pub use registry::{Asset, AssetId, AssetRegistry, ImportSettings, MetaPolicy, RegistryError};
 pub use texture::{
     Bake, BlockFormat, Channel, ChannelSource, CompiledLevel, CompiledTexture, DecodedImage,
     ImageHeader, MipChain, MipLevel, NormalLengths, ProcessedNormal, SampleDepth,

@@ -28,7 +28,7 @@ use std::{
 use anyhow::Context;
 use assets::{
     AssetWorkers, Cache, CancelToken, CloseOutcome, CpuBudget, Importer, Job, Loaded, MapFile,
-    Project, ProjectMap, RecentMap, SceneId, Wake,
+    MetaPolicy, Project, ProjectMap, RecentMap, SceneId, Wake,
 };
 #[cfg(test)]
 use files::FileRequest;
@@ -144,7 +144,11 @@ pub struct Loader {
 }
 
 impl Loader {
-    pub fn start(wake: Wake, requested_project: Option<&Path>) -> anyhow::Result<Self> {
+    pub fn start(
+        wake: Wake,
+        requested_project: Option<&Path>,
+        meta_policy: MetaPolicy,
+    ) -> anyhow::Result<Self> {
         let worker_count =
             thread::available_parallelism().map_or(1, NonZero::get).saturating_sub(2).max(1);
         let budget_bytes = cpu_budget_bytes(profiler::physical_memory());
@@ -157,7 +161,7 @@ impl Loader {
             project::open_launch_project(requested_project, recent_projects_path.as_deref())
                 .context("opening the project")?;
         let recent_path = cache_root.as_ref().map(|root| root.join("recent_maps.json"));
-        let files = MapFiles::start(project.clone(), recent_path, Arc::clone(&wake))
+        let files = MapFiles::start(project.clone(), meta_policy, recent_path, Arc::clone(&wake))
             .context("starting the map file thread")?;
         let (workers, loaded) = match AssetWorkers::start(importer, worker_count, Arc::clone(&wake))
         {

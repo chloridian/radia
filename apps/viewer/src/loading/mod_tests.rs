@@ -19,6 +19,7 @@ fn empty_map(name: &str) -> MapFile {
         path: PathBuf::from(format!("{name}.map")),
         root: PathBuf::from("test-project"),
         models: Vec::new(),
+        unresolved: Vec::new(),
         light: None,
         start: None,
         environment: None,

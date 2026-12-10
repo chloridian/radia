@@ -5,6 +5,8 @@ use std::{
     time::Duration,
 };
 
+use assets::MetaPolicy;
+
 use super::{
     files::{
         FileResult, MAX_FILE_REQUESTS, MapFiles, MapTarget, OpenError, OpenedMap, RequestError,
@@ -32,8 +34,8 @@ fn open_cases_return_expected_results() {
     let missing_path = root.join("missing.map");
     let outside = write_map(&dir.0, "outside", r#"{"version": 1, "models": []}"#);
 
-    let files =
-        MapFiles::start(Some(project), None, Arc::new(|| {})).expect("starting map-files failed");
+    let files = MapFiles::start(Some(project), MetaPolicy::Create, None, Arc::new(|| {}))
+        .expect("starting map-files failed");
 
     type Check = fn(&Result<OpenedMap, OpenError>) -> bool;
     let cases: [(MapTarget, Check); 8] = [
@@ -74,7 +76,8 @@ fn open_cases_return_expected_results() {
 fn without_a_project_maps_are_unavailable() {
     let dir = TempDir::new();
     let map = write_map(&dir.0, "sponza", r#"{"version": 1, "models": []}"#);
-    let files = MapFiles::start(None, None, Arc::new(|| {})).expect("starting map-files failed");
+    let files = MapFiles::start(None, MetaPolicy::Create, None, Arc::new(|| {}))
+        .expect("starting map-files failed");
 
     files.list(Ticket::new(1)).expect("sending list request failed");
     let received = files.recv_timeout(TEST_TIMEOUT).expect("receiving list result failed");
@@ -105,8 +108,13 @@ fn opening_file_map_records_recent_and_test_scene_does_not() {
     write_map(&root, "sponza", r#"{"version": 1, "models": []}"#);
     let recent_path = dir.0.join("cache").join("recent_maps.json");
 
-    let files = MapFiles::start(Some(project.clone()), Some(recent_path.clone()), Arc::new(|| {}))
-        .expect("starting map-files failed");
+    let files = MapFiles::start(
+        Some(project.clone()),
+        MetaPolicy::Create,
+        Some(recent_path.clone()),
+        Arc::new(|| {}),
+    )
+    .expect("starting map-files failed");
 
     files.open(Ticket::new(1), MapTarget::Name("test".to_owned())).expect("sending open failed");
     let FileResult::Opened { result, recent, .. } =
@@ -139,8 +147,9 @@ fn opening_file_map_records_recent_and_test_scene_does_not() {
     assert_eq!(listed_recent, recent);
     files.close(TEST_TIMEOUT);
 
-    let reloaded = MapFiles::start(Some(project), Some(recent_path), Arc::new(|| {}))
-        .expect("restarting map-files failed");
+    let reloaded =
+        MapFiles::start(Some(project), MetaPolicy::Create, Some(recent_path), Arc::new(|| {}))
+            .expect("restarting map-files failed");
     reloaded.list(Ticket::new(1)).expect("sending list failed");
     let FileResult::Listed { recent: persisted, .. } =
         reloaded.recv_timeout(TEST_TIMEOUT).expect("receiving list failed")
@@ -179,5 +188,30 @@ fn map_target_from_arg_classifies_names_and_paths() {
     ];
     for (value, expected) in cases {
         assert_eq!(MapTarget::from_arg(value), expected, "value={value:?}");
+    }
+}
+
+#[test]
+fn headless_policy_writes_no_meta_files_and_the_default_policy_creates_them() {
+    let dir = TempDir::new();
+    let root = dir.0.join("project");
+    let project = open_project(&root);
+    let map = write_map(&root, "place", r#"{"version": 1, "models": ["a.gltf"]}"#);
+    let model = root.join("place").join("a.gltf");
+    fs::write(&model, b"data").expect("writing model failed");
+    let meta = root.join("place").join("a.gltf.meta");
+
+    for (policy, models, unresolved) in [(MetaPolicy::ReadOnly, 0, 1), (MetaPolicy::Create, 1, 0)] {
+        let files = MapFiles::start(Some(project.clone()), policy, None, Arc::new(|| {}))
+            .expect("starting map-files failed");
+        files.open(Ticket::new(1), MapTarget::Path(map.clone())).expect("sending open failed");
+        let received = files.recv_timeout(TEST_TIMEOUT).expect("receiving open result failed");
+        let FileResult::Opened { result: Ok(OpenedMap::File(file)), .. } = received else {
+            panic!("{policy:?}: expected an opened map");
+        };
+        assert_eq!(file.models.len(), models, "{policy:?}");
+        assert_eq!(file.unresolved.len(), unresolved, "{policy:?}");
+        assert_eq!(meta.exists(), policy == MetaPolicy::Create, "{policy:?}");
+        files.close(TEST_TIMEOUT);
     }
 }

@@ -21,6 +21,7 @@ use thiserror::Error;
 use crate::{
     paths::{self, PathRule, check_relative},
     project::Project,
+    registry::{Asset, AssetRegistry},
 };
 
 const MAP_EXTENSION: &str = "map";
@@ -65,7 +66,8 @@ pub struct MapFile {
     pub name: String,
     pub path: PathBuf,
     pub root: PathBuf,
-    pub models: Vec<PathBuf>,
+    pub models: Vec<Asset>,
+    pub unresolved: Vec<String>,
     pub light: Option<MapLight>,
     pub start: Option<MapStart>,
     pub environment: Option<MapEnvironment>,
@@ -117,7 +119,11 @@ fn default_environment_intensity() -> f32 {
     DEFAULT_ENVIRONMENT_INTENSITY
 }
 
-pub fn read_map(path: &Path, project: &Project) -> Result<MapFile, MapError> {
+pub fn read_map(
+    path: &Path,
+    project: &Project,
+    registry: &AssetRegistry,
+) -> Result<MapFile, MapError> {
     let io_error = |source| MapError::Io { path: path.to_owned(), source };
     let shown = path::absolute(path).map_err(io_error)?;
     let path = paths::canonical(path).map_err(io_error)?;
@@ -146,9 +152,13 @@ pub fn read_map(path: &Path, project: &Project) -> Result<MapFile, MapError> {
     }
     let folder = map_folder(&path, &name, project.root())?;
     let mut models = Vec::with_capacity(raw.models.len());
+    let mut unresolved = Vec::new();
     for model in raw.models {
         match check_relative(&model) {
-            Ok(relative) => models.push(folder.join(relative)),
+            Ok(relative) => match resolve_asset(registry, &folder.join(relative)) {
+                Ok(asset) => models.push(asset),
+                Err(message) => unresolved.push(message),
+            },
             Err(rule) => return Err(MapError::ModelPath { path, model, rule }),
         }
     }
@@ -167,11 +177,17 @@ pub fn read_map(path: &Path, project: &Project) -> Result<MapFile, MapError> {
                     });
                 }
             };
-            Some(MapEnvironment {
-                path: folder.join(relative),
-                intensity: raw_env.intensity,
-                rotation_degrees: raw_env.rotation_degrees,
-            })
+            match resolve_asset(registry, &folder.join(relative)) {
+                Ok(sky) => Some(MapEnvironment {
+                    path: sky.path,
+                    intensity: raw_env.intensity,
+                    rotation_degrees: raw_env.rotation_degrees,
+                }),
+                Err(message) => {
+                    unresolved.push(message);
+                    None
+                }
+            }
         }
         None => None,
     };
@@ -180,10 +196,17 @@ pub fn read_map(path: &Path, project: &Project) -> Result<MapFile, MapError> {
         path: shown,
         root: project.root().to_owned(),
         models,
+        unresolved,
         light: raw.light,
         start: raw.start,
         environment,
     })
+}
+
+fn resolve_asset(registry: &AssetRegistry, path: &Path) -> Result<Asset, String> {
+    let canonical = paths::canonical(path)
+        .map_err(|source| format!("couldn't read {}: {source}", path.display()))?;
+    registry.asset_at(&canonical).cloned().map_err(|error| error.to_string())
 }
 
 fn validate_environment(environment: &RawMapEnvironment) -> Result<(), &'static str> {
@@ -253,7 +276,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::test_dir::TempDir;
+    use crate::{registry::MetaPolicy, test_dir::TempDir};
 
     const FULL_MAP: &str = r#"{
         "version": 1,
@@ -272,16 +295,37 @@ mod tests {
         path
     }
 
+    fn touch(folder: &Path, relative: &str) {
+        let path = folder.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("creating the folder failed");
+        }
+        fs::write(path, b"data").expect("writing the file failed");
+    }
+
+    fn open(dir: &TempDir, policy: MetaPolicy) -> (Project, AssetRegistry) {
+        let project = dir.open_project();
+        let registry = AssetRegistry::scan(&project, policy);
+        (project, registry)
+    }
+
     #[test]
     fn read_map_reads_full_map() {
         let dir = TempDir::new();
         let path = write_map(&dir.0, "sponza", FULL_MAP.as_bytes());
-        let project = dir.open_project();
         let folder = paths::canonical(&dir.0.join("sponza")).expect("canonicalizing failed");
+        for name in ["sponza.gltf", "sponza_curtains.gltf", "sky.hdr"] {
+            touch(&folder, name);
+        }
+        let (project, registry) = open(&dir, MetaPolicy::Create);
+        let asset = |name: &str| {
+            registry.asset_at(&folder.join(name)).expect("the asset has no ID").clone()
+        };
         let expected = MapFile {
             name: "sponza".to_owned(),
             path: path::absolute(&path).expect("making the path absolute failed"),
-            models: vec![folder.join("sponza.gltf"), folder.join("sponza_curtains.gltf")],
+            models: vec![asset("sponza.gltf"), asset("sponza_curtains.gltf")],
+            unresolved: Vec::new(),
             environment: Some(MapEnvironment {
                 path: folder.join("sky.hdr"),
                 intensity: 2.5,
@@ -295,15 +339,16 @@ mod tests {
             }),
             start: Some(MapStart { position: [0.0, 1.7, 5.0], look_at: [0.0, 1.7, 0.0] }),
         };
-        assert_eq!(read_map(&path, &project).expect("reading the map failed"), expected);
+        assert_eq!(read_map(&path, &project, &registry).expect("reading the map failed"), expected);
     }
 
     #[test]
     fn read_map_reads_minimal_map() {
         let dir = TempDir::new();
         let path = write_map(&dir.0, "empty", br#"{"version": 1, "models": []}"#);
-        let map = read_map(&path, &dir.open_project()).expect("reading the map failed");
-        assert_eq!(map.models, Vec::<PathBuf>::new());
+        let (project, registry) = open(&dir, MetaPolicy::Create);
+        let map = read_map(&path, &project, &registry).expect("reading the map failed");
+        assert_eq!(map.models, Vec::<Asset>::new());
         assert_eq!(map.light, None);
         assert_eq!(map.start, None);
         assert_eq!(map.environment, None);
@@ -317,8 +362,10 @@ mod tests {
             "studio",
             br#"{"version": 1, "models": [], "environment": {"path": "env/studio.exr"}}"#,
         );
-        let map = read_map(&path, &dir.open_project()).expect("reading the map failed");
         let folder = paths::canonical(&dir.0.join("studio")).expect("canonicalizing failed");
+        touch(&folder, "env/studio.exr");
+        let (project, registry) = open(&dir, MetaPolicy::Create);
+        let map = read_map(&path, &project, &registry).expect("reading the map failed");
         assert_eq!(
             map.environment,
             Some(MapEnvironment {
@@ -379,10 +426,10 @@ mod tests {
             ),
         ];
         let dir = TempDir::new();
-        let project = dir.open_project();
+        let (project, registry) = open(&dir, MetaPolicy::Create);
         for (index, (contents, expected)) in cases.into_iter().enumerate() {
             let path = write_map(&dir.0, &format!("case{index}"), contents.as_bytes());
-            let error = read_map(&path, &project).expect_err("a bad map was accepted");
+            let error = read_map(&path, &project, &registry).expect_err("a bad map was accepted");
             assert!(expected(&error), "case {index}: {error:?}");
         }
     }
@@ -392,7 +439,8 @@ mod tests {
         let dir = TempDir::new();
         let contents = vec![b' '; (MAX_MAP_BYTES + 1) as usize];
         let path = write_map(&dir.0, "large", &contents);
-        assert!(matches!(read_map(&path, &dir.open_project()), Err(MapError::TooLarge { .. })));
+        let (project, registry) = open(&dir, MetaPolicy::Create);
+        assert!(matches!(read_map(&path, &project, &registry), Err(MapError::TooLarge { .. })));
     }
 
     #[test]
@@ -400,8 +448,9 @@ mod tests {
         let dir = TempDir::new();
         let path = dir.0.join("lonely.map");
         fs::write(&path, FULL_MAP).expect("writing the map failed");
+        let (project, registry) = open(&dir, MetaPolicy::Create);
         assert!(matches!(
-            read_map(&path, &dir.open_project()),
+            read_map(&path, &project, &registry),
             Err(MapError::MissingFolder { .. })
         ));
     }
@@ -412,7 +461,8 @@ mod tests {
         let path = write_map(&dir.0, "a", FULL_MAP.as_bytes());
         let json = dir.0.join("a.json");
         fs::rename(&path, &json).expect("renaming the map failed");
-        assert!(matches!(read_map(&json, &dir.open_project()), Err(MapError::NotAMap { .. })));
+        let (project, registry) = open(&dir, MetaPolicy::Create);
+        assert!(matches!(read_map(&json, &project, &registry), Err(MapError::NotAMap { .. })));
     }
 
     #[test]
@@ -420,9 +470,48 @@ mod tests {
         let outside = TempDir::new();
         let path = write_map(&outside.0, "far", br#"{"version": 1, "models": []}"#);
         let inside = TempDir::new();
+        let (project, registry) = open(&inside, MetaPolicy::Create);
         assert!(matches!(
-            read_map(&path, &inside.open_project()),
+            read_map(&path, &project, &registry),
             Err(MapError::OutsideProject { .. })
         ));
+    }
+
+    #[test]
+    fn read_map_reports_models_without_asset_ids_and_keeps_the_rest() {
+        let dir = TempDir::new();
+        let path = write_map(
+            &dir.0,
+            "mixed",
+            br#"{"version": 1, "models": ["known.gltf", "missing.gltf", "unknown.gltf"]}"#,
+        );
+        let folder = paths::canonical(&dir.0.join("mixed")).expect("canonicalizing failed");
+        touch(&folder, "known.gltf");
+        touch(&folder, "unknown.gltf");
+        fs::write(folder.join("known.gltf.meta"), "Id: 2a7c9e41-8b3d-4f6a-a1c5-d4e7f9b0c2a8\n")
+            .expect("writing the .meta failed");
+        let (project, registry) = open(&dir, MetaPolicy::ReadOnly);
+        let map = read_map(&path, &project, &registry).expect("reading the map failed");
+        assert_eq!(map.models.len(), 1);
+        assert_eq!(map.models[0].path, folder.join("known.gltf"));
+        assert_eq!(map.unresolved.len(), 2, "{:?}", map.unresolved);
+        assert!(map.unresolved[0].contains("missing.gltf"), "{:?}", map.unresolved);
+        assert!(map.unresolved[1].contains("unknown.gltf"), "{:?}", map.unresolved);
+    }
+
+    #[test]
+    fn read_map_drops_environment_without_asset_id() {
+        let dir = TempDir::new();
+        let path = write_map(
+            &dir.0,
+            "sky",
+            br#"{"version": 1, "models": [], "environment": {"path": "sky.hdr"}}"#,
+        );
+        touch(&dir.0.join("sky"), "sky.hdr");
+        let (project, registry) = open(&dir, MetaPolicy::ReadOnly);
+        let map = read_map(&path, &project, &registry).expect("reading the map failed");
+        assert_eq!(map.environment, None);
+        assert_eq!(map.unresolved.len(), 1);
+        assert!(map.unresolved[0].contains("sky.hdr"), "{:?}", map.unresolved);
     }
 }

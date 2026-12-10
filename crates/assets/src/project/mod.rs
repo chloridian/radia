@@ -9,10 +9,12 @@ use std::{
 
 pub use recent::RecentProjects;
 use serde::Deserialize;
-use serde_saphyr::{Error as YamlError, MergeKeyPolicy};
 use thiserror::Error;
 
-use crate::paths::{self, PathRule, check_relative};
+use crate::{
+    paths::{self, PathRule, check_relative},
+    yaml::{self, YamlError, at},
+};
 
 const PROJECT_EXTENSION: &str = "proj";
 const MAX_MANIFEST_BYTES: u64 = 64 << 10;
@@ -80,14 +82,7 @@ impl Project {
             return Err(ProjectError::NotAProject { path: resolved });
         };
         let manifest_path = find_manifest(&root)?;
-        let bytes = read_bounded(&manifest_path, MAX_MANIFEST_BYTES).map_err(|source| {
-            if source.kind() == io::ErrorKind::FileTooLarge {
-                ProjectError::TooLarge { path: manifest_path.clone() }
-            } else {
-                ProjectError::Io { path: manifest_path.clone(), source }
-            }
-        })?;
-        let manifest = parse_manifest(&manifest_path, &bytes)?;
+        let manifest = read_manifest(&manifest_path)?;
         if manifest.title.len() > MAX_TITLE_BYTES {
             return Err(ProjectError::TitleTooLong {
                 path: manifest_path,
@@ -113,10 +108,6 @@ impl Project {
     }
 }
 
-fn at(line: u64, column: u64) -> String {
-    if line == 0 { String::new() } else { format!(" at line {line}, column {column}") }
-}
-
 fn is_manifest_name(path: &Path) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
@@ -138,28 +129,17 @@ fn find_manifest(folder: &Path) -> Result<PathBuf, ProjectError> {
     found.ok_or_else(|| ProjectError::NoManifest { folder: folder.to_owned() })
 }
 
-fn parse_manifest(path: &Path, bytes: &[u8]) -> Result<Manifest, ProjectError> {
-    let options = serde_saphyr::options! {
-        budget: serde_saphyr::budget! {
-            max_aliases: 0,
-            max_anchors: 0,
-            max_documents: 1,
-            max_merge_keys: 0,
-            max_depth: MAX_MANIFEST_DEPTH,
-        },
-        merge_keys: MergeKeyPolicy::Error,
-    };
-    serde_saphyr::from_slice_with_options(bytes, options).map_err(|error| {
-        let (line, column) = error.location().map_or((0, 0), |at| (at.line(), at.column()));
+fn read_manifest(path: &Path) -> Result<Manifest, ProjectError> {
+    yaml::read_yaml(path, MAX_MANIFEST_BYTES, MAX_MANIFEST_DEPTH).map_err(|error| {
         let path = path.to_owned();
-        match error.without_snippet() {
-            YamlError::SerdeUnknownField { .. } => {
+        match error {
+            YamlError::Io(source) => ProjectError::Io { path, source },
+            YamlError::TooLarge => ProjectError::TooLarge { path },
+            YamlError::UnknownField { line, column } => {
                 ProjectError::UnknownField { path, line, column }
             }
-            YamlError::SerdeMissingField { field, .. } => {
-                ProjectError::MissingField { path, field }
-            }
-            _ => ProjectError::Malformed { path, line, column },
+            YamlError::MissingField { field } => ProjectError::MissingField { path, field },
+            YamlError::Malformed { line, column } => ProjectError::Malformed { path, line, column },
         }
     })
 }
