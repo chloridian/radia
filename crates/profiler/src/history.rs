@@ -89,14 +89,17 @@ impl History {
         }
     }
 
+    #[must_use]
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
+    #[must_use]
     pub fn records(&self) -> &VecDeque<FrameRecord> {
         &self.records
     }
 
+    #[must_use]
     pub fn get(&self, frame: RecordedFrame) -> Option<&FrameRecord> {
         self.records.get(self.index(frame)?)
     }

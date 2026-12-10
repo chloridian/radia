@@ -35,6 +35,7 @@ impl Category {
     pub const ALL: [Self; 6] =
         [Self::Rendering, Self::Scripts, Self::Streaming, Self::Networking, Self::Ui, Self::Others];
 
+    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Rendering => "Rendering",
@@ -54,6 +55,7 @@ pub enum Marker {
 }
 
 impl Marker {
+    #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Work { name, .. } | Self::Wait { name } => name,
@@ -68,6 +70,7 @@ pub enum SpanKind {
 }
 
 impl SpanKind {
+    #[must_use]
     pub fn is_wait(self) -> bool {
         self == Self::Wait
     }
@@ -83,18 +86,22 @@ pub struct Span {
 }
 
 impl Span {
+    #[must_use]
     pub fn name(&self) -> &'static str {
         self.marker.name()
     }
 
+    #[must_use]
     pub fn end(&self) -> u64 {
         self.start.saturating_add(u64::from(self.duration))
     }
 
+    #[must_use]
     pub fn duration(&self) -> Duration {
         Duration::from_nanos(u64::from(self.duration))
     }
 
+    #[must_use]
     pub fn is_wait(&self) -> bool {
         self.kind.is_wait()
     }
@@ -120,14 +127,17 @@ impl CpuFrame {
             .sum()
     }
 
+    #[must_use]
     pub fn spans(&self) -> &[Span] {
         &self.spans
     }
 
+    #[must_use]
     pub fn dropped(&self) -> u32 {
         self.dropped
     }
 
+    #[must_use]
     pub fn start(&self) -> Option<u64> {
         self.spans.iter().map(|span| span.start).min()
     }
@@ -295,6 +305,7 @@ pub fn record_wait(marker: &'static Marker, start: Instant, end: Instant) {
     THREAD.with_borrow_mut(|thread| thread.wait(marker, start, end));
 }
 
+#[must_use]
 pub fn nanos(instant: Instant) -> u64 {
     let since = instant.saturating_duration_since(epoch());
     u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)

@@ -24,6 +24,7 @@ impl GpuCategory {
         Self::Other,
     ];
 
+    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Opaque => "Opaque",
@@ -84,6 +85,7 @@ pub struct GpuPass {
 }
 
 impl GpuPass {
+    #[must_use]
     pub fn category(&self) -> Option<GpuCategory> {
         match self.entry.kind {
             GpuEntryKind::Pass(category) => Some(category),
@@ -99,6 +101,7 @@ pub struct GpuTimes {
 }
 
 impl GpuTimes {
+    #[must_use]
     pub fn from_timestamps(
         entries: &[GpuEntry],
         timestamps: &[u64],

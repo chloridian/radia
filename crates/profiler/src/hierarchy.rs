@@ -17,6 +17,7 @@ struct Merged {
     children: Vec<usize>,
 }
 
+#[must_use]
 pub fn hierarchy(spans: &[Span]) -> Vec<Node> {
     let (mut merged, roots) = build_tree(spans);
     compute_own_times(&mut merged);
