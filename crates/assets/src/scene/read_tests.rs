@@ -222,6 +222,16 @@ fn read_rejects_bad_scenes() {
             |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
         ),
         (
+            "illuminance above the sun cvar range",
+            scene(&[entity(
+                1,
+                "DirectionalLight:
+  Color: [1, 1, 1]
+  Illuminance: 200001",
+            )]),
+            |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
+        ),
+        (
             "color above one",
             scene(&[entity(1, "DirectionalLight:\n  Color: [2, 1, 1]\n  Illuminance: 5")]),
             |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),

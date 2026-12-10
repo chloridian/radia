@@ -169,6 +169,22 @@ mod tests {
     }
 
     #[test]
+    fn scene_values_at_their_limits_apply_to_the_cvars() {
+        let mut sun = sun_looking_along(Vec3::NEG_Y);
+        sun.directional_light = Some(DirectionalLight { color: [1.0; 3], illuminance: 200_000.0 });
+        let mut sky = Entity::new(Id::generate());
+        sky.hdri_sky =
+            Some(HdriSky { sky_id: AssetId::generate(), intensity: 100_000.0, rotation: 360.0 });
+        let (scene, prepared) = scene(vec![sun, sky]);
+        assert_eq!(scene.file.check(), Ok(()));
+        let mut cvars = match settings::registry() {
+            Ok(cvars) => cvars,
+            Err(error) => panic!("the settings registry is invalid: {error}"),
+        };
+        assert_eq!(open(&mut cvars, Some((&scene, &prepared))), Ok(()));
+    }
+
+    #[test]
     fn opening_a_scene_keeps_an_exposure_tweak() {
         let mut cvars = match settings::registry() {
             Ok(cvars) => cvars,

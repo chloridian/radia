@@ -17,7 +17,7 @@ pub(crate) const MAX_ENTITIES: usize = 32_768;
 pub(crate) const MAX_PARENT_DEPTH: usize = 64;
 pub(crate) const MAX_NAME_BYTES: usize = 128;
 pub(crate) const MAX_FOV_DEGREES: f32 = 179.0;
-pub(crate) const MAX_ILLUMINANCE: f32 = 1_000_000.0;
+pub(crate) const MAX_ILLUMINANCE: f32 = 200_000.0;
 pub(crate) const MAX_HDRI_INTENSITY: f32 = 100_000.0;
 pub(crate) const MAX_HDRI_ROTATION_DEGREES: f32 = 360.0;
 

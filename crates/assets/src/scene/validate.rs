@@ -167,7 +167,7 @@ fn check_values(entity: &Entity) -> Result<(), SceneFileProblem> {
             return Err(bad("a DirectionalLight Color outside 0 to 1"));
         }
         if !(0.0..=MAX_ILLUMINANCE).contains(&light.illuminance) {
-            return Err(bad("a DirectionalLight Illuminance outside 0 to 1000000 lux"));
+            return Err(bad("a DirectionalLight Illuminance outside 0 to 200000 lux"));
         }
     }
     if let Some(sky) = entity.hdri_sky {

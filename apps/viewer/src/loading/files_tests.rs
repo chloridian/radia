@@ -18,6 +18,18 @@ use super::{
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 const EMPTY_SCENE: &str =
     "SceneId: 9f3c2b1e-4a7d-4c55-b0e2-6d1a8f2c7e90\nSceneName: Empty\nEntities: []\n";
+const TOO_BRIGHT_SCENE: &str = "SceneId: 9f3c2b1e-4a7d-4c55-b0e2-6d1a8f2c7e91
+SceneName: Bright
+Entities:
+  - Id: 9f3c2b1e-4a7d-4c55-b0e2-6d1a8f2c7e92
+    Transform:
+      Translation: [0.0, 0.0, 0.0]
+      Rotation: [0.0, 0.0, 0.0, 1.0]
+      Scale: [1.0, 1.0, 1.0]
+    DirectionalLight:
+      Color: [1.0, 1.0, 1.0]
+      Illuminance: 300000.0
+";
 
 fn start_files(
     project: Option<Project>,
@@ -230,12 +242,16 @@ fn failed_project_open_keeps_the_current_project_and_records_nothing() {
     let broken_startup = dir.0.join("broken_startup");
     open_project(&broken_startup);
     write_scene(&broken_startup.join("scenes"), "sponza", "not yaml: [");
+    let too_bright = dir.0.join("too_bright");
+    open_project(&too_bright);
+    write_scene(&too_bright.join("scenes"), "sponza", TOO_BRIGHT_SCENE);
     let recent_path = dir.0.join("recent_projects.json");
     let files =
         start_files(Some(current.clone()), RecentProjects::default(), Some(recent_path.clone()));
 
-    for (index, folder) in
-        [empty, no_startup, broken_startup, dir.0.join("missing")].into_iter().enumerate()
+    for (index, folder) in [empty, no_startup, broken_startup, too_bright, dir.0.join("missing")]
+        .into_iter()
+        .enumerate()
     {
         let result = open_project_at(&files, index as u64 + 1, &folder);
         assert!(matches!(result, Err(OpenError::Invalid(_))), "{folder:?}: {result:?}");
