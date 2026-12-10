@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
-use assets::{LibraryMap, RecentMap};
+use assets::{ProjectMap, RecentMap};
 use cvars::{Kind, Range, Registry, Source, Value};
 use mcp::{
     CVarState, CVarValue, CategoryMemory, FrameState, MapEntry, MapList, MapLoadStatus, MapState,
@@ -120,7 +120,7 @@ pub fn map_status(status: &MapStatus) -> MapState {
     }
 }
 
-pub fn map_list(maps: &[LibraryMap], recent: &[RecentMap], page: mcp::Page) -> MapList {
+pub fn map_list(maps: &[ProjectMap], recent: &[RecentMap], page: mcp::Page) -> MapList {
     let entries = maps
         .iter()
         .skip(page.offset)

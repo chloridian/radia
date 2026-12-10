@@ -17,7 +17,7 @@ fn empty_map(name: &str) -> MapFile {
     MapFile {
         name: name.to_owned(),
         path: PathBuf::from(format!("{name}.map")),
-        folder: PathBuf::from(name),
+        root: PathBuf::from("test-project"),
         models: Vec::new(),
         light: None,
         start: None,

@@ -17,7 +17,7 @@ The server only accepts requests that look like a local agent's.
 - It rejects absolute-form URIs, missing or duplicate `Host` headers, userinfo in `Host`, and any `Host` other than `127.0.0.1:47100` or `localhost:47100`.
 - It rejects every request with an `Origin` header, using `enforce_origin_validation()` with an empty allowlist. Browsers send `Origin` on cross-origin requests, so web pages can't call the server.
 - `SafeFields` in `apps/viewer/src/logs.rs` escapes control characters and caps each logged field at 512 bytes and each message at 2,048 bytes. Untrusted tool names and shader errors never reach the log raw.
-- `open_map` accepts any local `.map` path so agents can open maps outside the library. Untrusted-file limits still apply to the `.map`, glTF, buffer and PNG files it reads, and responses never include file contents — only map name, path and errors naming the file without quoting it.
+- `open_map` accepts a `.map` path only inside the open project. A path outside it, or any path with no project open, is refused. Untrusted-file limits still apply to the `.map`, glTF, buffer and PNG files it reads, and responses never include file contents — only map name, path and errors naming the file without quoting it.
 
 ## Limits
 
@@ -42,8 +42,8 @@ The server only accepts requests that look like a local agent's.
 | `get_cvars` | Lists console variables with value, kind (`bool`, `int`, `float`, `enumeration`, `vec2`, `vec3`, `vec4` or `color`), range or variant `names`, help and source layer (`default`, `scalability`, `map`, `user` or `session`), filtered by an optional name prefix |
 | `set_cvars`, `reset_cvars` | Sets console variables on the Session layer as one validated batch, or clears Session (and User with `user: true`). Returns a `ChangeId` |
 | `set_render_size` | Renders at a fixed `width` and `height` (both or neither, each 256 to 4096) or follows the window when both are omitted; `r.render_scale` still applies. Returns a `ChangeId` |
-| `list_maps` | Lists library map names and paths (1 to 100 per page) plus up to 10 recently opened maps |
-| `open_map` | Opens a map by library `name` (including `"test"`) or local `path`. Pass `wait: true` to wait for loading to finish within `WAIT_LIMIT` |
+| `list_maps` | Lists the open project's map names and paths (1 to 100 per page) plus up to 10 recently opened maps |
+| `open_map` | Opens a map by project `name` (including `"test"`) or `path` inside the project. Pass `wait: true` to wait for loading to finish within `WAIT_LIMIT` |
 | `list_objects` | Lists objects with their transforms, mesh keys and material keys, 1 to 100 per page |
 | `list_resources` | Current graph textures, passes, active pipelines, GPU memory per category (including geometry and textures) and VRAM |
 | `get_logs` | Entries after a cursor at or above a level, from the 2,000-entry, 1 MiB log ring buffer |
@@ -66,7 +66,7 @@ Every tool failure is a `ToolError`. Its message starts with a stable code.
 | `timed_out` | Radia didn't answer within the tool's limit |
 | `closed` | Radia is shutting down |
 | `invalid_arguments` | The arguments failed validation |
-| `invalid_map` | The `.map` file or library couldn't be read or failed validation |
+| `invalid_map` | The `.map` file or project couldn't be read or failed validation |
 | `map_loading` | The operation can't start while a map is still loading |
 | `superseded` | A newer `open_map` request replaced this one before it finished |
 | `window_hidden` | The capture's target frame can't be reached while the window is hidden |

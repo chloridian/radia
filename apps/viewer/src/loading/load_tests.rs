@@ -23,7 +23,7 @@ fn test_map(models: Vec<PathBuf>) -> MapFile {
     MapFile {
         name: "test-map".to_owned(),
         path: PathBuf::from("test-map.map"),
-        folder: PathBuf::from("test-map"),
+        root: PathBuf::from("test-project"),
         models,
         light: None,
         start: None,

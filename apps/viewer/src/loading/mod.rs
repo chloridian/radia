@@ -6,7 +6,11 @@ mod load;
 mod load_tests;
 #[cfg(test)]
 mod mod_tests;
-mod source;
+mod project;
+#[cfg(test)]
+mod project_tests;
+#[cfg(test)]
+mod test_dir;
 
 #[cfg(test)]
 use std::sync::mpsc::SyncSender;
@@ -23,8 +27,8 @@ use std::{
 
 use anyhow::Context;
 use assets::{
-    AssetWorkers, Cache, CancelToken, CloseOutcome, CpuBudget, Importer, Job, LibraryMap, Loaded,
-    MapFile, RecentMap, SceneId, Wake,
+    AssetWorkers, Cache, CancelToken, CloseOutcome, CpuBudget, Importer, Job, Loaded, MapFile,
+    Project, ProjectMap, RecentMap, SceneId, Wake,
 };
 #[cfg(test)]
 use files::FileRequest;
@@ -32,7 +36,6 @@ use files::{FileResult, MapFiles};
 pub use files::{MapTarget, OpenError, OpenedMap, RequestError, Ticket};
 use load::SceneLoad;
 use render::{FrameId, SceneChanges, SceneError, SceneUpdate, UploadProgress};
-pub use source::default_library;
 use tracing::{debug, error, info, warn};
 use world::World;
 
@@ -85,7 +88,7 @@ pub enum FileEvent {
     Opened { ticket: Ticket, map: OpenedMap, recent: Vec<RecentMap> },
     OpenFailed { ticket: Ticket, error: OpenError },
     Superseded { ticket: Ticket },
-    Listed { ticket: Ticket, result: Result<Vec<LibraryMap>, OpenError>, recent: Vec<RecentMap> },
+    Listed { ticket: Ticket, result: Result<Vec<ProjectMap>, OpenError>, recent: Vec<RecentMap> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -129,7 +132,7 @@ pub struct Loader {
     workers: AssetWorkers,
     loaded: Receiver<Loaded>,
     files: MapFiles,
-    library: PathBuf,
+    project: Option<Project>,
     budget: CpuBudget,
     wake: Wake,
     next_scene: u64,
@@ -141,15 +144,20 @@ pub struct Loader {
 }
 
 impl Loader {
-    pub fn start(wake: Wake, library: PathBuf) -> anyhow::Result<Self> {
+    pub fn start(wake: Wake, requested_project: Option<&Path>) -> anyhow::Result<Self> {
         let worker_count =
             thread::available_parallelism().map_or(1, NonZero::get).saturating_sub(2).max(1);
         let budget_bytes = cpu_budget_bytes(profiler::physical_memory());
         let budget = CpuBudget::new(budget_bytes);
         let (cache, cache_root) = open_cache();
         let importer = Importer::new(cache, budget.clone());
+        let recent_projects_path =
+            cache_root.as_ref().map(|root| root.join("recent_projects.json"));
+        let project =
+            project::open_launch_project(requested_project, recent_projects_path.as_deref())
+                .context("opening the project")?;
         let recent_path = cache_root.as_ref().map(|root| root.join("recent_maps.json"));
-        let files = MapFiles::start(library.clone(), recent_path, Arc::clone(&wake))
+        let files = MapFiles::start(project.clone(), recent_path, Arc::clone(&wake))
             .context("starting the map file thread")?;
         let (workers, loaded) = match AssetWorkers::start(importer, worker_count, Arc::clone(&wake))
         {
@@ -173,7 +181,7 @@ impl Loader {
             workers,
             loaded,
             files,
-            library,
+            project,
             budget,
             wake,
             next_scene: 1,
@@ -196,7 +204,7 @@ impl Loader {
             workers,
             loaded,
             files,
-            library: PathBuf::new(),
+            project: None,
             budget,
             wake,
             next_scene: 1,
@@ -209,8 +217,8 @@ impl Loader {
         (loader, request_rx, result_tx)
     }
 
-    pub fn library_root(&self) -> &Path {
-        &self.library
+    pub fn project(&self) -> Option<&Project> {
+        self.project.as_ref()
     }
 
     pub fn request_open(&mut self, target: MapTarget) -> Result<Ticket, RequestError> {

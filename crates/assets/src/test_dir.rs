@@ -5,6 +5,8 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use crate::project::Project;
+
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) struct TempDir(pub(crate) PathBuf);
@@ -15,6 +17,12 @@ impl TempDir {
         let path = env::temp_dir().join(format!("assets-test-{}-{id}", process::id()));
         fs::create_dir_all(&path).expect("creating temp dir failed");
         Self(path)
+    }
+
+    pub(crate) fn open_project(&self) -> Project {
+        fs::write(self.0.join("test.proj"), "Title: Test\nStartupScene: start.map\n")
+            .expect("writing the manifest failed");
+        Project::open(&self.0).expect("opening the project failed")
     }
 }
 

@@ -42,9 +42,7 @@ use crate::{
     environment::EnvironmentLoader,
     frames::FrameClock,
     input::{Command, Input},
-    loading::{
-        self, FileEvent, Loader, MapTarget, OpenError, OpenId, OpenedMap, RequestError, Ticket,
-    },
+    loading::{FileEvent, Loader, MapTarget, OpenError, OpenId, OpenedMap, RequestError, Ticket},
     logs::LogBuffer,
     mcp_bridge::{self, MapRequests, McpBridge},
     navigation::Navigation,
@@ -144,23 +142,32 @@ impl Viewer {
         let instance = render::create_instance(Box::new(event_loop.owned_display_handle()));
         let surface =
             instance.create_surface(Arc::clone(&window)).context("creating the window surface")?;
-        let library = launch.library.clone().unwrap_or_else(loading::default_library);
-        let mut loader = Loader::start(Arc::clone(&wake), library)?;
+        let mut loader = Loader::start(Arc::clone(&wake), launch.project.as_deref())?;
         let mut cvars = settings::registry().context("building the console variables")?;
         let saver = if launch.headless { None } else { settings::open_user_file(&mut cvars) };
         let mut world = World::default();
         let mut launch_open = None;
-        if let Some(value) = launch.map.as_deref() {
-            match loader.request_open(MapTarget::from_arg(value)) {
+        let launch_target = match (launch.map.as_deref(), loader.project()) {
+            (Some(value), _) => Some(MapTarget::from_arg(value)),
+            (None, Some(project)) => Some(MapTarget::Path(project.root().join(project.startup()))),
+            (None, None) => None,
+        };
+        match launch_target {
+            Some(target) => match loader.request_open(target.clone()) {
                 Ok(ticket) => launch_open = Some(ticket),
                 Err(error) => {
-                    error!(map = %value, %error, "failed to request launch map");
+                    error!(?target, %error, "failed to request launch map");
                     open_test_scene(&mut loader, &mut world)?;
                 }
+            },
+            None => {
+                open_test_scene(&mut loader, &mut world)?;
             }
-        } else {
-            open_test_scene(&mut loader, &mut world)?;
         }
+        let map_picker = MapPickerState {
+            project_title: loader.project().map(|project| project.title().to_owned()),
+            ..MapPickerState::default()
+        };
         let navigation = initial_view(&loader.views(), &mut cvars);
         settings::apply_overrides(&mut cvars, &launch.set)?;
         let pipeline_cache_dir = assets::default_root().map(|root| root.join("pipelines"));
@@ -199,7 +206,7 @@ impl Viewer {
             world,
             loader,
             environment,
-            map_picker: MapPickerState::default(),
+            map_picker,
             launch_open,
             ui_list_ticket: None,
             ui_open_ticket: None,
@@ -674,7 +681,11 @@ impl Viewer {
                     Err(error) => self.map_picker.open_error = Some(error.to_string()),
                 }
             }
-            PanelAction::OpenLibraryFolder => open_in_file_manager(self.loader.library_root()),
+            PanelAction::OpenProjectFolder => {
+                if let Some(project) = self.loader.project() {
+                    open_in_file_manager(project.root());
+                }
+            }
             PanelAction::JumpToView(name) => {
                 if self.benchmark.is_running() {
                     return;
@@ -1030,7 +1041,7 @@ impl Viewer {
                         self.ui_list_ticket = None;
                         match result {
                             Ok(maps) => {
-                                self.map_picker.library = maps;
+                                self.map_picker.maps = maps;
                                 self.map_picker.list_error = None;
                             }
                             Err(error) => {
@@ -1739,7 +1750,7 @@ fn open_in_file_manager(path: &Path) {
     let mut command = process::Command::new("xdg-open");
     command.arg(path);
     if let Err(error) = command.spawn() {
-        warn!(path = %path.display(), %error, "couldn't open library folder");
+        warn!(path = %path.display(), %error, "couldn't open project folder");
     }
 }
 
@@ -1754,7 +1765,7 @@ mod tests {
         MapFile {
             name: "lit".to_owned(),
             path: PathBuf::from("lit.map"),
-            folder: PathBuf::from("lit"),
+            root: PathBuf::from("test-project"),
             models: Vec::new(),
             light: Some(MapLight { illuminance: 50_000.0, direction, color: [1.0, 0.9, 0.8] }),
             start: None,

@@ -35,7 +35,7 @@ pub struct SceneId(pub u64);
 pub enum Job {
     Model {
         path: PathBuf,
-        folder: PathBuf,
+        root: PathBuf,
     },
     Texture(TextureJob),
     CompiledMap {
@@ -292,8 +292,8 @@ fn run_worker(shared: &Shared, handoff: &SyncSender<Loaded>, exit: SyncSender<()
 
 fn run_job(importer: &Importer, scene: SceneId, cancel: &CancelToken, job: Job) -> Option<Loaded> {
     let loaded = match job {
-        Job::Model { path, folder } => {
-            let result = importer.import_model(&path, &folder, cancel);
+        Job::Model { path, root } => {
+            let result = importer.import_model(&path, &root, cancel);
             Loaded::Model { scene, path, result }
         }
         Job::Texture(job) => {

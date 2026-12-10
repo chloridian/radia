@@ -698,7 +698,7 @@ mod tests {
     fn map_state_serializes_status_in_snake_case() {
         let state = MapState {
             name: "sponza".to_owned(),
-            path: Some("lib/maps/sponza.map".to_owned()),
+            path: Some("lib/sponza.map".to_owned()),
             scene: Some(1),
             status: MapLoadStatus::Loading,
             jobs_submitted: 2,

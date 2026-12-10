@@ -9,6 +9,7 @@ mod map;
 mod material;
 mod model;
 mod paths;
+mod project;
 #[cfg(test)]
 mod test_dir;
 #[cfg(test)]
@@ -32,10 +33,10 @@ pub use import::{
     ImportError, ImportNote, Importer, LoadedCompiledMap, ModelImport, TextureImport,
 };
 pub use map::{
-    CompiledMap, CompiledMapError, CompiledView, CompiledWorld, CompiledWorldNode, Library,
-    LibraryError, LibraryMap, MAP_COMPILER_VERSION, MAX_RECENT_MAPS, MapEnvironment, MapError,
-    MapFile, MapLight, MapStart, NodeMaterial, NodeObject, NodeTexture, RecentMap, RecentMaps,
-    WorldNodeRef, read_map,
+    CompiledMap, CompiledMapError, CompiledView, CompiledWorld, CompiledWorldNode,
+    MAP_COMPILER_VERSION, MAX_RECENT_MAPS, MapEnvironment, MapError, MapFile, MapLight, MapStart,
+    NodeMaterial, NodeObject, NodeTexture, ProjectMap, ProjectMapError, RecentMap, RecentMaps,
+    WorldNodeRef, find_map, list_maps, read_map,
 };
 pub use material::{
     AlphaMode, Image, ImageProblem, MIN_ROUGHNESS, Material, MaterialTextures, TextureJob,
@@ -47,6 +48,7 @@ pub use model::{
     compile_model,
 };
 pub use paths::PathRule;
+pub use project::{Project, ProjectError, RecentProjects};
 pub use texture::{
     Bake, BlockFormat, Channel, ChannelSource, CompiledLevel, CompiledTexture, DecodedImage,
     ImageHeader, MipChain, MipLevel, NormalLengths, ProcessedNormal, SampleDepth,

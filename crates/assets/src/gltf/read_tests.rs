@@ -424,11 +424,11 @@ fn read_gltf_rejects_nesting_past_limit() {
     json["scenes"] = json!([{ "nodes": [0] }]);
     json["nodes"] = chain(MAX_DEPTH);
     let path = write_model(&dir.0.join("deepest"), &json, &base_bin());
-    let folder = canonical(&dir.0);
-    read_gltf(&path, &folder).expect("a chain at the depth limit was rejected");
+    let root = canonical(&dir.0);
+    read_gltf(&path, &root).expect("a chain at the depth limit was rejected");
     json["nodes"] = chain(MAX_DEPTH + 1);
     let path = write_model(&dir.0.join("too_deep"), &json, &base_bin());
-    let error = read_gltf(&path, &folder).expect_err("a chain past the depth limit was accepted");
+    let error = read_gltf(&path, &root).expect_err("a chain past the depth limit was accepted");
     assert!(matches!(error, GltfError::Limit { limit: Limit::Depth, .. }), "{error:?}");
 }
 
@@ -462,23 +462,23 @@ fn read_gltf_rejects_counts_past_limits() {
 #[test]
 fn read_gltf_rejects_large_json() {
     let dir = TempDir::new();
-    let folder = canonical(&dir.0);
+    let root = canonical(&dir.0);
     let large = dir.0.join("large.gltf");
     fs::write(&large, vec![b' '; (MAX_JSON_BYTES + 1) as usize]).expect("writing failed");
-    assert!(matches!(read_gltf(&large, &folder), Err(GltfError::TooLarge { .. })));
+    assert!(matches!(read_gltf(&large, &root), Err(GltfError::TooLarge { .. })));
     let glb = dir.0.join("binary.gltf");
     fs::write(&glb, b"glTF\x02\0\0\0").expect("writing failed");
-    assert!(matches!(read_gltf(&glb, &folder), Err(GltfError::Glb { .. })));
+    assert!(matches!(read_gltf(&glb, &root), Err(GltfError::Glb { .. })));
 }
 
 #[test]
-fn read_gltf_rejects_file_outside_folder() {
+fn read_gltf_rejects_file_outside_project() {
     let dir = TempDir::new();
     let path = write_model(&dir.0.join("model"), &base_document(), &base_bin());
     let other = dir.0.join("other");
     fs::create_dir_all(&other).expect("creating the folder failed");
     let error = read_gltf(&path, &canonical(&other)).expect_err("a model outside was accepted");
-    assert!(matches!(error, GltfError::OutsideFolder { .. }), "{error:?}");
+    assert!(matches!(error, GltfError::OutsideProject { .. }), "{error:?}");
 }
 
 #[test]

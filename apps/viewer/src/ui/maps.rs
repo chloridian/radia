@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use assets::{LibraryMap, RecentMap};
+use assets::{ProjectMap, RecentMap};
 use egui::{Button, CollapsingHeader, ComboBox, Key, Label, ProgressBar, RichText, TextEdit};
 
 use crate::{
@@ -18,7 +18,8 @@ const MIB: f64 = (1024 * 1024) as f64;
 
 #[derive(Default)]
 pub struct MapPickerState {
-    pub library: Vec<LibraryMap>,
+    pub project_title: Option<String>,
+    pub maps: Vec<ProjectMap>,
     pub recent: Vec<RecentMap>,
     pub list_error: Option<String>,
     pub open_error: Option<String>,
@@ -30,7 +31,7 @@ pub struct MapPickerState {
 pub enum PanelAction {
     RefreshMaps,
     OpenMap(MapTarget),
-    OpenLibraryFolder,
+    OpenProjectFolder,
     JumpToView(String),
     ClearEnvironment,
     RestoreDefaults,
@@ -45,7 +46,13 @@ pub fn show_maps(
     actions: &mut Vec<PanelAction>,
 ) {
     CollapsingHeader::new("Maps").default_open(true).show(ui, |ui| {
-        show_current_map(ui, map_status, benchmark_running, actions);
+        show_current_map(
+            ui,
+            map_status,
+            benchmark_running,
+            picker.project_title.as_deref(),
+            actions,
+        );
         if let Some(status) = map_status {
             show_loading_status(ui, status);
         }
@@ -63,8 +70,17 @@ fn show_current_map(
     ui: &mut egui::Ui,
     map_status: Option<&MapStatus>,
     benchmark_running: bool,
+    project_title: Option<&str>,
     actions: &mut Vec<PanelAction>,
 ) {
+    match project_title {
+        Some(title) => {
+            ui.add(Label::new(format!("Project: {title}")).truncate());
+        }
+        None => {
+            ui.label("No project open").on_hover_text("Start with --proj <folder or .proj file>");
+        }
+    }
     match map_status {
         Some(status) => {
             let label = ui.add(Label::new(&status.name).truncate());
@@ -90,8 +106,13 @@ fn show_current_map(
             };
             actions.push(PanelAction::OpenMap(target));
         }
-        if ui.button("Open library folder").clicked() {
-            actions.push(PanelAction::OpenLibraryFolder);
+        let has_project = project_title.is_some();
+        if ui
+            .add_enabled(has_project, Button::new("Open project folder"))
+            .on_disabled_hover_text("No project is open")
+            .clicked()
+        {
+            actions.push(PanelAction::OpenProjectFolder);
         }
     });
 }
@@ -168,7 +189,7 @@ fn show_open_picker(
             }
             ui.separator();
         }
-        show_library_section(ui, benchmark_running, picker, actions);
+        show_project_section(ui, benchmark_running, picker, actions);
         ui.separator();
         show_path_section(ui, benchmark_running, picker, actions);
     });
@@ -179,13 +200,13 @@ fn show_open_picker(
     picker.picker_open = is_open;
 }
 
-fn show_library_section(
+fn show_project_section(
     ui: &mut egui::Ui,
     benchmark_running: bool,
     picker: &mut MapPickerState,
     actions: &mut Vec<PanelAction>,
 ) {
-    ui.strong("Library");
+    ui.strong("Available maps");
     ui.horizontal(|ui| {
         ui.add(TextEdit::singleline(&mut picker.filter).hint_text("Filter maps…"));
         if !picker.filter.is_empty() && ui.button("Clear").clicked() {
@@ -211,7 +232,7 @@ fn show_library_section(
             actions.push(PanelAction::OpenMap(MapTarget::Name(name.to_owned())));
         }
     }
-    for entry in &picker.library {
+    for entry in &picker.maps {
         if !matches(&entry.name) {
             continue;
         }

@@ -50,6 +50,21 @@ Radia's workspace crates each own their state, and no crate reaches into another
 | MCP | Starts on `127.0.0.1:47100/mcp` | Starts only with `--mcp` |
 | `--headless` | Hides the window and renders off-screen on demand | Ignored |
 
+## Projects
+
+A project is a folder with exactly one `.proj` file, a YAML manifest with a `Title` (at most 128 bytes) and a `StartupScene` path relative to the folder. The manifest is at most 64 KiB, and aliases, anchors, merge keys, several documents and unknown fields are errors. `assets::Project::open` validates all of it before the viewer uses the project, and it accepts the folder or the `.proj` file.
+
+The project folder is the boundary for maps: `open_map` and the map list only reach `.map` files and models inside it. Until scenes replace maps, `StartupScene` names a `.map` file, and it opens when Radia starts without `--map`.
+
+`--proj <folder or .proj>` (short form `-p`) picks the project. Without it:
+
+| Build | Project opened at start |
+| --- | --- |
+| Debug | `apps/viewer/lib/`, which is gitignored and must hold one `.proj` |
+| Release | The most recent entry in `recent_projects.json` in the cache folder (10 entries, 64 KiB) |
+
+With no project, Radia shows the built-in test scene and "No project open" in the side panel.
+
 ## Other docs
 
 - [data-flow.md](data-flow.md): threads, the frame handoff between main and render, off-screen mode, device-loss recovery and shutdown.

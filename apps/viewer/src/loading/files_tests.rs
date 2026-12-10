@@ -1,40 +1,19 @@
 use std::{
-    env, fs, io,
+    fs,
     path::{Path, PathBuf},
-    process,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Arc,
     time::Duration,
 };
 
-use super::files::{
-    FileResult, MAX_FILE_REQUESTS, MapFiles, MapTarget, OpenError, OpenedMap, RequestError, Ticket,
+use super::{
+    files::{
+        FileResult, MAX_FILE_REQUESTS, MapFiles, MapTarget, OpenError, OpenedMap, RequestError,
+        Ticket,
+    },
+    test_dir::{TempDir, open_project},
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
-
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Self {
-        let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let path = env::temp_dir().join(format!("viewer-files-{}-{id}", process::id()));
-        fs::create_dir_all(&path).expect("creating temp dir failed");
-        Self(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.0) {
-            assert_eq!(error.kind(), io::ErrorKind::NotFound);
-        }
-    }
-}
 
 fn write_map(dir: &Path, stem: &str, contents: &str) -> PathBuf {
     fs::create_dir_all(dir.join(stem)).expect("creating map folder failed");
@@ -46,16 +25,18 @@ fn write_map(dir: &Path, stem: &str, contents: &str) -> PathBuf {
 #[test]
 fn open_cases_return_expected_results() {
     let dir = TempDir::new();
-    let library = dir.0.join("library");
-    fs::create_dir_all(&library).expect("creating library failed");
-    write_map(&library, "sponza", r#"{"version": 1, "models": []}"#);
-    let broken = write_map(&dir.0, "broken", "not json");
-    let missing_path = dir.0.join("missing.map");
+    let root = dir.0.join("project");
+    let project = open_project(&root);
+    write_map(&root, "sponza", r#"{"version": 1, "models": []}"#);
+    let broken = write_map(&root, "broken", "not json");
+    let missing_path = root.join("missing.map");
+    let outside = write_map(&dir.0, "outside", r#"{"version": 1, "models": []}"#);
 
-    let files = MapFiles::start(library, None, Arc::new(|| {})).expect("starting map-files failed");
+    let files =
+        MapFiles::start(Some(project), None, Arc::new(|| {})).expect("starting map-files failed");
 
     type Check = fn(&Result<OpenedMap, OpenError>) -> bool;
-    let cases: [(MapTarget, Check); 7] = [
+    let cases: [(MapTarget, Check); 8] = [
         (MapTarget::Name("test".to_owned()), |result| matches!(result, Ok(OpenedMap::Test))),
         (MapTarget::Name("shadow_test".to_owned()), |result| {
             matches!(result, Ok(OpenedMap::ShadowTest))
@@ -72,6 +53,7 @@ fn open_cases_return_expected_results() {
         }),
         (MapTarget::Path(missing_path), |result| matches!(result, Err(OpenError::NotFound(_)))),
         (MapTarget::Path(broken), |result| matches!(result, Err(OpenError::Invalid(_)))),
+        (MapTarget::Path(outside), |result| matches!(result, Err(OpenError::Invalid(_)))),
     ];
 
     for (index, (target, check)) in cases.into_iter().enumerate() {
@@ -89,20 +71,28 @@ fn open_cases_return_expected_results() {
 }
 
 #[test]
-fn listing_missing_library_returns_empty() {
+fn without_a_project_maps_are_unavailable() {
     let dir = TempDir::new();
-    let missing = dir.0.join("no-library");
-    let files = MapFiles::start(missing, None, Arc::new(|| {})).expect("starting map-files failed");
+    let map = write_map(&dir.0, "sponza", r#"{"version": 1, "models": []}"#);
+    let files = MapFiles::start(None, None, Arc::new(|| {})).expect("starting map-files failed");
 
-    let ticket = Ticket::new(1);
-    files.list(ticket).expect("sending list request failed");
+    files.list(Ticket::new(1)).expect("sending list request failed");
     let received = files.recv_timeout(TEST_TIMEOUT).expect("receiving list result failed");
-    let FileResult::Listed { ticket: got_ticket, result, recent } = received else {
+    let FileResult::Listed { result, recent, .. } = received else {
         panic!("expected Listed result");
     };
-    assert_eq!(got_ticket, ticket);
     assert_eq!(result, Ok(Vec::new()));
     assert!(recent.is_empty());
+
+    let targets = [MapTarget::Name("sponza".to_owned()), MapTarget::Path(map)];
+    for (index, target) in targets.into_iter().enumerate() {
+        files.open(Ticket::new(index as u64 + 2), target).expect("sending open request failed");
+        let received = files.recv_timeout(TEST_TIMEOUT).expect("receiving open result failed");
+        let FileResult::Opened { result, .. } = received else {
+            panic!("expected Opened result");
+        };
+        assert!(result.is_err(), "case {index}: a map opened without a project");
+    }
 
     files.close(TEST_TIMEOUT);
 }
@@ -110,12 +100,12 @@ fn listing_missing_library_returns_empty() {
 #[test]
 fn opening_file_map_records_recent_and_test_scene_does_not() {
     let dir = TempDir::new();
-    let library = dir.0.join("library");
-    fs::create_dir_all(&library).expect("creating library failed");
-    write_map(&library, "sponza", r#"{"version": 1, "models": []}"#);
+    let root = dir.0.join("project");
+    let project = open_project(&root);
+    write_map(&root, "sponza", r#"{"version": 1, "models": []}"#);
     let recent_path = dir.0.join("cache").join("recent_maps.json");
 
-    let files = MapFiles::start(library.clone(), Some(recent_path.clone()), Arc::new(|| {}))
+    let files = MapFiles::start(Some(project.clone()), Some(recent_path.clone()), Arc::new(|| {}))
         .expect("starting map-files failed");
 
     files.open(Ticket::new(1), MapTarget::Name("test".to_owned())).expect("sending open failed");
@@ -149,7 +139,7 @@ fn opening_file_map_records_recent_and_test_scene_does_not() {
     assert_eq!(listed_recent, recent);
     files.close(TEST_TIMEOUT);
 
-    let reloaded = MapFiles::start(library, Some(recent_path), Arc::new(|| {}))
+    let reloaded = MapFiles::start(Some(project), Some(recent_path), Arc::new(|| {}))
         .expect("restarting map-files failed");
     reloaded.list(Ticket::new(1)).expect("sending list failed");
     let FileResult::Listed { recent: persisted, .. } =

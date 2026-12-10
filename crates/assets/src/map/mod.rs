@@ -1,5 +1,5 @@
 mod compiled;
-mod library;
+mod listing;
 mod recent;
 
 use std::{
@@ -13,12 +13,15 @@ pub use compiled::{
     CompiledMap, CompiledMapError, CompiledView, CompiledWorld, CompiledWorldNode,
     MAP_COMPILER_VERSION, NodeMaterial, NodeObject, NodeTexture, WorldNodeRef,
 };
-pub use library::{Library, LibraryError, LibraryMap};
+pub use listing::{ProjectMap, ProjectMapError, find_map, list_maps};
 pub use recent::{MAX_RECENT_MAPS, RecentMap, RecentMaps};
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::paths::{self, PathRule, check_relative};
+use crate::{
+    paths::{self, PathRule, check_relative},
+    project::Project,
+};
 
 const MAP_EXTENSION: &str = "map";
 const MAP_FORMAT_VERSION: u32 = 1;
@@ -45,6 +48,8 @@ pub enum MapError {
     TooManyModels { path: PathBuf, count: usize },
     #[error("map folder {} is missing", path.display())]
     MissingFolder { path: PathBuf, source: io::Error },
+    #[error("{} is outside the open project", path.display())]
+    OutsideProject { path: PathBuf },
     #[error("map {} names model \"{model}\": {rule}", path.display())]
     ModelPath { path: PathBuf, model: String, rule: PathRule },
     #[error("map {} has a bad start view: {problem}", path.display())]
@@ -59,7 +64,7 @@ pub enum MapError {
 pub struct MapFile {
     pub name: String,
     pub path: PathBuf,
-    pub folder: PathBuf,
+    pub root: PathBuf,
     pub models: Vec<PathBuf>,
     pub light: Option<MapLight>,
     pub start: Option<MapStart>,
@@ -112,7 +117,7 @@ fn default_environment_intensity() -> f32 {
     DEFAULT_ENVIRONMENT_INTENSITY
 }
 
-pub fn read_map(path: &Path) -> Result<MapFile, MapError> {
+pub fn read_map(path: &Path, project: &Project) -> Result<MapFile, MapError> {
     let io_error = |source| MapError::Io { path: path.to_owned(), source };
     let shown = path::absolute(path).map_err(io_error)?;
     let path = paths::canonical(path).map_err(io_error)?;
@@ -120,6 +125,9 @@ pub fn read_map(path: &Path) -> Result<MapFile, MapError> {
         return Err(MapError::NotAMap { path });
     };
     let name = name.to_owned();
+    if !path.starts_with(project.root()) {
+        return Err(MapError::OutsideProject { path });
+    }
     let bytes = read_limited(&path)?;
     let raw = match serde_json::from_slice::<RawMap>(&bytes) {
         Ok(raw) => raw,
@@ -136,7 +144,7 @@ pub fn read_map(path: &Path) -> Result<MapFile, MapError> {
     {
         return Err(MapError::BadStart { path, problem });
     }
-    let folder = map_folder(&path, &name)?;
+    let folder = map_folder(&path, &name, project.root())?;
     let mut models = Vec::with_capacity(raw.models.len());
     for model in raw.models {
         match check_relative(&model) {
@@ -170,7 +178,7 @@ pub fn read_map(path: &Path) -> Result<MapFile, MapError> {
     Ok(MapFile {
         name,
         path: shown,
-        folder,
+        root: project.root().to_owned(),
         models,
         light: raw.light,
         start: raw.start,
@@ -224,7 +232,7 @@ fn read_limited(path: &Path) -> Result<Vec<u8>, MapError> {
     Ok(bytes)
 }
 
-fn map_folder(path: &Path, name: &str) -> Result<PathBuf, MapError> {
+fn map_folder(path: &Path, name: &str, root: &Path) -> Result<PathBuf, MapError> {
     let Some(parent) = path.parent() else {
         return Err(MapError::NotAMap { path: path.to_owned() });
     };
@@ -233,6 +241,9 @@ fn map_folder(path: &Path, name: &str) -> Result<PathBuf, MapError> {
     let canonical = paths::canonical(&folder).map_err(missing)?;
     if !canonical.is_dir() {
         return Err(missing(io::Error::from(io::ErrorKind::NotADirectory)));
+    }
+    if !canonical.starts_with(root) {
+        return Err(MapError::OutsideProject { path: canonical });
     }
     Ok(canonical)
 }
@@ -265,6 +276,7 @@ mod tests {
     fn read_map_reads_full_map() {
         let dir = TempDir::new();
         let path = write_map(&dir.0, "sponza", FULL_MAP.as_bytes());
+        let project = dir.open_project();
         let folder = paths::canonical(&dir.0.join("sponza")).expect("canonicalizing failed");
         let expected = MapFile {
             name: "sponza".to_owned(),
@@ -275,7 +287,7 @@ mod tests {
                 intensity: 2.5,
                 rotation_degrees: 90.0,
             }),
-            folder,
+            root: project.root().to_owned(),
             light: Some(MapLight {
                 illuminance: 100_000.0,
                 direction: [0.3, -1.0, 0.2],
@@ -283,14 +295,14 @@ mod tests {
             }),
             start: Some(MapStart { position: [0.0, 1.7, 5.0], look_at: [0.0, 1.7, 0.0] }),
         };
-        assert_eq!(read_map(&path).expect("reading the map failed"), expected);
+        assert_eq!(read_map(&path, &project).expect("reading the map failed"), expected);
     }
 
     #[test]
     fn read_map_reads_minimal_map() {
         let dir = TempDir::new();
         let path = write_map(&dir.0, "empty", br#"{"version": 1, "models": []}"#);
-        let map = read_map(&path).expect("reading the map failed");
+        let map = read_map(&path, &dir.open_project()).expect("reading the map failed");
         assert_eq!(map.models, Vec::<PathBuf>::new());
         assert_eq!(map.light, None);
         assert_eq!(map.start, None);
@@ -305,11 +317,12 @@ mod tests {
             "studio",
             br#"{"version": 1, "models": [], "environment": {"path": "env/studio.exr"}}"#,
         );
-        let map = read_map(&path).expect("reading the map failed");
+        let map = read_map(&path, &dir.open_project()).expect("reading the map failed");
+        let folder = paths::canonical(&dir.0.join("studio")).expect("canonicalizing failed");
         assert_eq!(
             map.environment,
             Some(MapEnvironment {
-                path: map.folder.join("env").join("studio.exr"),
+                path: folder.join("env").join("studio.exr"),
                 intensity: 1.0,
                 rotation_degrees: 0.0,
             })
@@ -366,9 +379,10 @@ mod tests {
             ),
         ];
         let dir = TempDir::new();
+        let project = dir.open_project();
         for (index, (contents, expected)) in cases.into_iter().enumerate() {
             let path = write_map(&dir.0, &format!("case{index}"), contents.as_bytes());
-            let error = read_map(&path).expect_err("a bad map was accepted");
+            let error = read_map(&path, &project).expect_err("a bad map was accepted");
             assert!(expected(&error), "case {index}: {error:?}");
         }
     }
@@ -378,7 +392,7 @@ mod tests {
         let dir = TempDir::new();
         let contents = vec![b' '; (MAX_MAP_BYTES + 1) as usize];
         let path = write_map(&dir.0, "large", &contents);
-        assert!(matches!(read_map(&path), Err(MapError::TooLarge { .. })));
+        assert!(matches!(read_map(&path, &dir.open_project()), Err(MapError::TooLarge { .. })));
     }
 
     #[test]
@@ -386,7 +400,10 @@ mod tests {
         let dir = TempDir::new();
         let path = dir.0.join("lonely.map");
         fs::write(&path, FULL_MAP).expect("writing the map failed");
-        assert!(matches!(read_map(&path), Err(MapError::MissingFolder { .. })));
+        assert!(matches!(
+            read_map(&path, &dir.open_project()),
+            Err(MapError::MissingFolder { .. })
+        ));
     }
 
     #[test]
@@ -395,6 +412,17 @@ mod tests {
         let path = write_map(&dir.0, "a", FULL_MAP.as_bytes());
         let json = dir.0.join("a.json");
         fs::rename(&path, &json).expect("renaming the map failed");
-        assert!(matches!(read_map(&json), Err(MapError::NotAMap { .. })));
+        assert!(matches!(read_map(&json, &dir.open_project()), Err(MapError::NotAMap { .. })));
+    }
+
+    #[test]
+    fn read_map_rejects_map_outside_project() {
+        let outside = TempDir::new();
+        let path = write_map(&outside.0, "far", br#"{"version": 1, "models": []}"#);
+        let inside = TempDir::new();
+        assert!(matches!(
+            read_map(&path, &inside.open_project()),
+            Err(MapError::OutsideProject { .. })
+        ));
     }
 }

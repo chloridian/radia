@@ -366,7 +366,7 @@ impl SceneLoad {
                         if !model_changes.skipped.is_empty() {
                             info!(
                                 map = %self.file.name,
-                                model = %model_path(&self.file.folder, &path),
+                                model = %model_path(&self.file.root, &path),
                                 skipped = %skipped_summary(&model_changes.skipped),
                                 "skipped objects"
                             );
@@ -392,7 +392,7 @@ impl SceneLoad {
                         );
                     }
                     Err(error) => {
-                        let model = model_path(&self.file.folder, &path);
+                        let model = model_path(&self.file.root, &path);
                         error!(map = %self.file.name, %model, %error, "failed to assemble model");
                         self.record_error(format!("{model}: {error}"));
                     }
@@ -402,7 +402,7 @@ impl SceneLoad {
             | Loaded::Texture { result: Err(ImportError::Canceled), .. }
             | Loaded::CachedTexture { result: Err(ImportError::Canceled), .. } => {}
             Loaded::Model { path, result: Err(error), .. } => {
-                let model = model_path(&self.file.folder, &path);
+                let model = model_path(&self.file.root, &path);
                 error!(map = %self.file.name, %model, %error, "failed to import model");
                 self.record_error(error.to_string());
             }
@@ -708,16 +708,16 @@ impl SceneLoad {
     ) {
         self.collector = Some(CompileCollector::default());
         let models = self.file.models.clone();
-        let folder = self.file.folder.clone();
+        let root = self.file.root.clone();
         for path in models {
-            let job = Job::Model { path: path.clone(), folder: folder.clone() };
+            let job = Job::Model { path: path.clone(), root: root.clone() };
             match submit(self.id, &self.cancel, job) {
                 Ok(()) => {
                     self.submitted = self.submitted.saturating_add(1);
                     self.outstanding = self.outstanding.saturating_add(1);
                 }
                 Err(error) => {
-                    let model = model_path(&folder, &path);
+                    let model = model_path(&root, &path);
                     error!(map = %self.file.name, %model, %error, "failed to submit model");
                     self.record_error(format!("{model}: {error}"));
                 }
@@ -925,8 +925,8 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> String {
     text[..end].to_owned()
 }
 
-fn model_path<'a>(folder: &Path, path: &'a Path) -> path::Display<'a> {
-    path.strip_prefix(folder).unwrap_or(path).display()
+fn model_path<'a>(root: &Path, path: &'a Path) -> path::Display<'a> {
+    path.strip_prefix(root).unwrap_or(path).display()
 }
 
 fn skipped_summary(skipped: &[SkippedObject]) -> String {

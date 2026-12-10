@@ -47,7 +47,7 @@ impl Importer {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&(file.models.len() as u64).to_le_bytes());
         for model_path in &file.models {
-            match GltfFile::open(model_path, &file.folder) {
+            match GltfFile::open(model_path, &file.root) {
                 Ok(gltf) => {
                     let mut sources = Vec::with_capacity(1 + gltf.buffer_paths().len());
                     sources.push(gltf.path());
@@ -318,7 +318,7 @@ mod tests {
         let map_path = dir.0.join("sample.map");
         fs::write(&map_path, r#"{"version": 1, "models": ["model.gltf"]}"#)
             .expect("writing map file failed");
-        read_map(&map_path).expect("reading map file failed")
+        read_map(&map_path, &dir.open_project()).expect("reading map file failed")
     }
 
     fn sample_compiled() -> (CompiledWorldNode, Vec<CompiledView>) {
@@ -431,7 +431,8 @@ mod tests {
 
         let mut bin = base_bin();
         bin[0..4].copy_from_slice(&3.5f32.to_le_bytes());
-        fs::write(file.folder.join("model.bin"), &bin).expect("modifying buffer failed");
+        fs::write(file.models[0].with_file_name("model.bin"), &bin)
+            .expect("modifying buffer failed");
 
         let key_after = importer.map_product_key(&file).expect("updated map product key");
         assert_ne!(key_before, key_after);

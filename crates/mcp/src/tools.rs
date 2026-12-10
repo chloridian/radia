@@ -129,9 +129,9 @@ struct PageArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct OpenMapArgs {
-    #[schemars(description = "Name of a map in the library, or \"test\" for the test scene.")]
+    #[schemars(description = "Name of a map in the open project, or \"test\" for the test scene.")]
     name: Option<String>,
-    #[schemars(description = "Path to a local .map file.")]
+    #[schemars(description = "Path to a .map file inside the open project.")]
     path: Option<String>,
     #[schemars(description = "Wait until loading finishes before replying. Defaults to false.")]
     wait: Option<bool>,
@@ -340,7 +340,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Lists the maps in the library by name and path, one page at a time, along with recently opened maps."
+        description = "Lists the maps in the open project by name and path, one page at a time, along with recently opened maps."
     )]
     async fn list_maps(
         &self,
@@ -357,7 +357,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Opens a map from the library by name, or a local .map file by path. The name \"test\" opens the test scene. Reopening the open map reloads changed files. Replies once the map is read and checked; set wait to also wait until loading finishes. The current map stays open if the new one can't be read."
+        description = "Opens a map from the open project by name, or a .map file inside the project by path. The name \"test\" opens the test scene. Reopening the open map reloads changed files. Replies once the map is read and checked; set wait to also wait until loading finishes. The current map stays open if the new one can't be read."
     )]
     async fn open_map(
         &self,
