@@ -15,10 +15,12 @@ pub const MAX_READ_PIXELS: usize = 256;
 pub struct ChangeId(u64);
 
 impl ChangeId {
+    #[must_use]
     pub const fn new(value: u64) -> Self {
         Self(value)
     }
 
+    #[must_use]
     pub const fn get(self) -> u64 {
         self.0
     }
@@ -31,10 +33,12 @@ impl ChangeId {
 pub struct CaptureId(u64);
 
 impl CaptureId {
+    #[must_use]
     pub const fn new(value: u64) -> Self {
         Self(value)
     }
 
+    #[must_use]
     pub const fn get(self) -> u64 {
         self.0
     }
@@ -484,10 +488,12 @@ pub enum PixelValue {
 }
 
 impl PixelValue {
+    #[must_use]
     pub fn from_f32(value: f32) -> Self {
         Self::from_f64(f64::from(value))
     }
 
+    #[must_use]
     pub fn from_f64(value: f64) -> Self {
         if value.is_nan() {
             Self::Nan

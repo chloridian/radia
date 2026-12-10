@@ -27,10 +27,12 @@ impl Pending {
         }
     }
 
+    #[must_use]
     pub fn request(&self) -> &Request {
         &self.request
     }
 
+    #[must_use]
     pub fn is_abandoned(&self) -> bool {
         self.cancel.is_cancelled() || self.reply.is_closed()
     }

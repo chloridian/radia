@@ -128,10 +128,12 @@ impl McpServer {
         }
     }
 
+    #[must_use]
     pub fn address(&self) -> SocketAddr {
         LISTEN_ADDRESS
     }
 
+    #[must_use]
     pub fn next(&self) -> Option<Pending> {
         self.requests.try_recv().ok()
     }
