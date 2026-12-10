@@ -26,7 +26,7 @@ pub enum ProjectSceneError {
     Ambiguous { name: String, first: PathBuf, second: PathBuf },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProjectScene {
     pub name: String,
     pub path: PathBuf,

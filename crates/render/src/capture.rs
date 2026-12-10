@@ -16,7 +16,7 @@ use crate::{
 pub const MAX_READBACK_BYTES: u64 = 64 * 1024 * 1024;
 const DISPLAY_TEXTURE: &str = "display";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CaptureId(u64);
 
 impl CaptureId {
@@ -35,7 +35,7 @@ impl fmt::Display for CaptureId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CaptureFormat {
     Rgba8Unorm,
     Bgra8Unorm,
@@ -74,7 +74,7 @@ impl CaptureFormat {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptureTarget {
     Final,
     Texture(String),
@@ -89,7 +89,7 @@ impl CaptureTarget {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureRequest {
     pub id: CaptureId,
     pub target: CaptureTarget,
@@ -97,7 +97,7 @@ pub struct CaptureRequest {
     pub allow_stale_shaders: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureData {
     pub id: CaptureId,
     pub frame: FrameId,
@@ -109,7 +109,7 @@ pub struct CaptureData {
     pub shader_error: Option<String>,
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Error)]
 pub enum CaptureError {
     #[error("another capture is already in flight")]
     Busy,

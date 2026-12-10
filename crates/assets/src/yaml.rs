@@ -22,7 +22,7 @@ pub(crate) enum YamlError {
     Malformed { line: u64, column: u64 },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct YamlLimits {
     pub(crate) bytes: u64,
     pub(crate) depth: usize,

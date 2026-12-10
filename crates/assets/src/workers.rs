@@ -28,10 +28,10 @@ pub const JOB_CAPACITY: usize = 65_536;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SceneId(pub u64);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Job {
     Model { asset: Asset, root: PathBuf },
     Texture(TextureJob),
@@ -44,7 +44,7 @@ pub enum Loaded {
     Texture { scene: SceneId, job: TextureJob, result: Result<TextureImport, ImportError> },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum SubmitError {
     #[error("the asset job queue is full")]
     Full,
@@ -52,7 +52,7 @@ pub enum SubmitError {
     Closed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseOutcome {
     Stopped,
     TimedOut,

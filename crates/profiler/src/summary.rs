@@ -9,7 +9,7 @@ pub const FRAME_BUDGET: Duration = Duration::from_micros(16_667);
 const SPIKE_WINDOW: usize = 120;
 const SPIKE_FACTOR: u32 = 2;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stats {
     pub mean: Duration,
     pub p50: Duration,
@@ -33,14 +33,14 @@ impl Stats {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PassMean {
     pub name: &'static str,
     pub mean: Duration,
     pub frames: usize,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Summary {
     pub frames: usize,
     pub frame_time: Option<Stats>,

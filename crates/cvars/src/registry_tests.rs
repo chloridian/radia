@@ -52,7 +52,7 @@ const PRESETS: [&str; 4] =
 
 type ExpectedError = fn(&RegistryError) -> bool;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 enum Mode {
     #[default]
     Fast,
@@ -63,7 +63,7 @@ impl Enumeration for Mode {
     const NAMES: &'static [(&'static str, Self)] = &[("fast", Mode::Fast), ("slow", Mode::Slow)];
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 struct Settings {
     enabled: bool,
     count: u32,

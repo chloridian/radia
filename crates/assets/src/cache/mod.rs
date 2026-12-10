@@ -24,7 +24,7 @@ pub enum CacheError {
     SourceChanged { path: PathBuf },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProductKind {
     Texture,
     Model,
@@ -51,10 +51,10 @@ impl ProductKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ContentHash([u8; 32]);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProductKey([u8; 32]);
 
 impl ProductKey {
@@ -87,7 +87,7 @@ impl Display for ProductKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EvictReport {
     pub removed_files: u64,
     pub removed_bytes: u64,

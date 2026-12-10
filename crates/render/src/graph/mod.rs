@@ -21,7 +21,7 @@ static NEXT_GRAPH: AtomicU32 = AtomicU32::new(1);
 type RecordRender<'a> = Box<dyn FnOnce(&mut PassEncoder<'_>, &PassResources<'_>) + 'a>;
 type RecordCompute<'a> = Box<dyn FnOnce(&mut wgpu::ComputePass<'_>, &PassResources<'_>) + 'a>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureDesc {
     pub width: u32,
     pub height: u32,
@@ -31,38 +31,38 @@ pub struct TextureDesc {
     pub layers: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureId {
     graph: u32,
     index: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum ColorLoad {
     Clear(wgpu::Color),
     Load,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct ColorTarget {
     pub texture: TextureId,
     pub load: ColorLoad,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum DepthLoad {
     Clear(f32),
     Load,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct DepthTarget {
     pub texture: TextureId,
     pub load: DepthLoad,
     pub layer: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct RenderPassDesc<'d> {
     pub marker: GpuMarker,
     pub color: &'d [ColorTarget],
@@ -70,20 +70,20 @@ pub struct RenderPassDesc<'d> {
     pub reads: &'d [TextureId],
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct ComputePassDesc<'d> {
     pub marker: GpuMarker,
     pub reads: &'d [TextureId],
     pub writes: &'d [TextureId],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphLimits {
     pub max_dimension: u32,
     pub max_array_layers: u32,
 }
 
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum GraphError {
     #[error("the graph has more than {MAX_PASSES} passes")]
     TooManyPasses,
@@ -132,13 +132,13 @@ impl PassResources<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SlotDesc {
     pub desc: TextureDesc,
     pub usage: wgpu::TextureUsages,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     slots: Vec<SlotDesc>,
     texture_slots: Vec<Option<usize>>,
@@ -164,7 +164,7 @@ impl Plan {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CaptureTargetInfo {
     pub(crate) texture_index: usize,
     pub(crate) last_write_pass: usize,
@@ -183,13 +183,13 @@ pub(crate) struct CaptureCopy<'b> {
     pub(crate) height: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TextureKind {
     Temporary,
     Output,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 struct TextureNode {
     name: &'static str,
     desc: TextureDesc,

@@ -15,7 +15,7 @@ pub(crate) const MAX_VERTICES: usize = 16 << 20;
 pub(crate) const MAX_INDICES: usize = 48 << 20;
 pub const MODEL_IMPORTER_VERSION: u32 = 1;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Model {
     pub path: PathBuf,
     pub meshes: Vec<Mesh>,
@@ -25,7 +25,7 @@ pub struct Model {
     pub images: Vec<Image>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Mesh {
     pub name: Option<String>,
     pub primitives: Vec<Primitive>,
@@ -33,7 +33,7 @@ pub struct Mesh {
     pub max: [f32; 3],
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Primitive {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
@@ -43,7 +43,7 @@ pub struct Primitive {
     pub material: Option<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Instance {
     pub mesh: usize,
     pub node: usize,
@@ -52,7 +52,7 @@ pub struct Instance {
     pub mirrored: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Camera {
     pub node: usize,
     pub name: String,
@@ -60,7 +60,7 @@ pub struct Camera {
     pub yfov: f32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompiledModel {
     pub meshes: Vec<CompiledMesh>,
     pub instances: Vec<Instance>,
@@ -68,7 +68,7 @@ pub struct CompiledModel {
     pub material_count: usize,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompiledMesh {
     pub name: Option<String>,
     pub primitives: Vec<CompiledPrimitive>,
@@ -76,7 +76,7 @@ pub struct CompiledMesh {
     pub max: [f32; 3],
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompiledPrimitive {
     pub positions: Vec<[f32; 3]>,
     pub attributes: Vec<VertexAttributes>,
@@ -84,7 +84,7 @@ pub struct CompiledPrimitive {
     pub material: Option<usize>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VertexAttributes {
     pub frame: TangentFrame,
     pub uv: [f32; 2],

@@ -21,7 +21,7 @@ pub(crate) enum PoolError {
     Create { name: &'static str, error: String },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct PooledTextureId(u64);
 
 impl PooledTextureId {

@@ -14,13 +14,13 @@ const MAX_STAMP_PATH_BYTES: u32 = 32_768;
 const STAMP_FIXED_BYTES: u64 = 68;
 const HASH_CHUNK_BYTES: usize = 1 << 20;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Modified {
     seconds: u64,
     nanos: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Observed {
     length: u64,
     modified: Option<Modified>,

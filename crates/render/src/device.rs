@@ -19,7 +19,7 @@ const REQUIRED_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
     .union(wgpu::Features::INDIRECT_FIRST_INSTANCE);
 pub(crate) const TEXTURE_SLOTS: u32 = 4096;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeviceGeneration(u64);
 
 impl DeviceGeneration {
@@ -34,7 +34,7 @@ impl DeviceGeneration {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct AdapterSummary {
     pub name: String,
     pub backend: wgpu::Backend,
@@ -42,7 +42,7 @@ pub struct AdapterSummary {
     pub present_modes: Vec<wgpu::PresentMode>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
     pub wireframe: bool,
     pub timestamps: bool,

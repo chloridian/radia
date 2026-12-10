@@ -3,7 +3,7 @@ use thiserror::Error;
 
 pub const MAX_DISTANCE: f32 = 10_000.0;
 
-#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum TransformError {
     #[error("the transform has a value that isn't finite")]
     NonFinite,
@@ -17,7 +17,7 @@ pub enum TransformError {
     TooFar,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform {
     position: Vec3,
     rotation: Quat,

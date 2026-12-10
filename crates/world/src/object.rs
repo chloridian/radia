@@ -4,7 +4,7 @@ use assets::scene::Id;
 
 use crate::transform::Transform;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ObjectId(hecs::Entity);
 
 impl ObjectId {
@@ -19,7 +19,7 @@ impl fmt::Display for ObjectId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MeshKey(u32);
 
 impl MeshKey {
@@ -32,7 +32,7 @@ impl MeshKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MaterialKey(u32);
 
 impl MaterialKey {
@@ -45,13 +45,13 @@ impl MaterialKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Model {
     pub mesh: MeshKey,
     pub material: MaterialKey,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Object {
     pub id: ObjectId,
     pub transform: Transform,

@@ -21,7 +21,7 @@ use crate::{Launch, fatal, logs::LogBuffer, viewer::Viewer};
 
 const CLOSE_LIMIT: Duration = Duration::from_secs(3);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum AppEvent {
     Render,
     DialogClosed,

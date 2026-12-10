@@ -4,7 +4,7 @@ use profiler::{GpuCategory, Vram};
 
 use crate::memory::MemoryCategory;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphTextureInfo {
     pub name: &'static str,
     pub width: u32,
@@ -16,7 +16,7 @@ pub struct GraphTextureInfo {
     pub copyable: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphPassInfo {
     pub name: &'static str,
     pub category: GpuCategory,
@@ -24,21 +24,21 @@ pub struct GraphPassInfo {
     pub writes: Vec<&'static str>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GraphSnapshot {
     pub textures: Vec<GraphTextureInfo>,
     pub passes: Vec<GraphPassInfo>,
     pub pipelines: Vec<&'static str>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CategoryUsage {
     pub category: MemoryCategory,
     pub used_bytes: u64,
     pub limit_bytes: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemorySnapshot {
     pub total_bytes: u64,
     pub limit_bytes: u64,
@@ -47,7 +47,7 @@ pub struct MemorySnapshot {
     pub vram: Vram,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourcesSnapshot {
     pub graph: Arc<GraphSnapshot>,
     pub memory: MemorySnapshot,

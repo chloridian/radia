@@ -39,7 +39,7 @@ const DEFAULT_CPU_BUDGET: u64 = 2 * GIB;
 const MAX_RECEIVE_PER_PUMP: usize = 64;
 const MAX_STATUS_ERRORS: usize = 16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OpenId(u64);
 
 impl OpenId {
@@ -49,14 +49,14 @@ impl OpenId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoadPhase {
     Loading,
     Loaded,
     Failed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SceneStatus {
     pub open: OpenId,
     pub name: String,

@@ -9,7 +9,7 @@ use crate::cancel::CancelToken;
 
 const CANCEL_POLL: Duration = Duration::from_millis(20);
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct CpuBudget(Arc<Shared>);
 
 impl CpuBudget {
@@ -133,7 +133,7 @@ impl Drop for Reservation {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum BudgetError {
     #[error("the job needs {requested} bytes, more than the whole budget of {total} bytes")]
     TooLarge { requested: u64, total: u64 },

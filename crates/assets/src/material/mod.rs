@@ -9,14 +9,14 @@ use crate::paths::PathRule;
 
 pub const MIN_ROUGHNESS: f32 = 0.045;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AlphaMode {
     Opaque,
     Mask { cutoff: f32 },
     Blend,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Material {
     pub name: Option<String>,
     pub base_color_factor: [f32; 4],
@@ -33,13 +33,13 @@ pub struct Material {
     pub occlusion: Option<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Image {
     File(PathBuf),
     Unusable { problem: ImageProblem },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ImageProblem {
     #[error("the image is embedded in a buffer, and only PNG files are supported")]
     Embedded,

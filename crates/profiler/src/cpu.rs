@@ -21,7 +21,7 @@ thread_local! {
     static THREAD: RefCell<ThreadSpans> = RefCell::new(ThreadSpans::new());
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Category {
     Rendering,
     Scripts,
@@ -61,7 +61,7 @@ impl Marker {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpanKind {
     Work(Category),
     Wait,
@@ -73,7 +73,7 @@ impl SpanKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
     pub marker: &'static Marker,
     pub start: u64,
@@ -100,7 +100,7 @@ impl Span {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CpuFrame {
     spans: Box<[Span]>,
     dropped: u32,

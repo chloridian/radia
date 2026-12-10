@@ -43,7 +43,7 @@ pub struct ReportContext {
     pub present_mode: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartError {
     AlreadyRunning,
     WindowHidden,

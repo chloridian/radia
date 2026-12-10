@@ -30,7 +30,7 @@ pub enum ProfilerWindowOutcome {
     Failed(ProfilerWindowError),
 }
 
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ProfilerWindowError {
     #[error("the profiler window's surface failed: {0}")]
     Surface(String),

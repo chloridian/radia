@@ -5,7 +5,7 @@ use std::{
 
 use thiserror::Error;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum PathRule {
     #[error("the path is empty")]
     Empty,

@@ -37,7 +37,7 @@ const PROJECT_FLAG: &str = "--proj";
 const PROJECT_SHORT_FLAG: &str = "-p";
 const CVAR_PREFIX: char = '+';
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct Launch {
     pub mcp: bool,
     pub headless: bool,

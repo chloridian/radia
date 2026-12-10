@@ -8,7 +8,7 @@ const FORMAT_BC5: u32 = 2;
 const FORMAT_BC4: u32 = 3;
 const HEADER_BYTES: usize = 16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum TexturePayloadError {
     #[error("the texture payload ends early")]
     Truncated,

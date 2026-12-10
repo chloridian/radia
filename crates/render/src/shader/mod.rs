@@ -30,7 +30,7 @@ pub(crate) struct Program {
     wgsl: &'static str,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShaderMessage {
     pub file: String,
     pub line: u32,
@@ -51,7 +51,7 @@ impl fmt::Display for ShaderMessage {
     }
 }
 
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ShaderError {
     #[error("{file} can't be read: {reason}")]
     Unreadable { file: String, reason: String },

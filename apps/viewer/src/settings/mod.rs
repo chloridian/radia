@@ -24,14 +24,14 @@ const CONFIG: Config<'static> = Config {
     }),
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Scalability {
     pub preset: Level,
     pub shadow: Level,
     pub post_process: Level,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Settings {
     pub scalability: Scalability,
     pub render: RenderSettings,

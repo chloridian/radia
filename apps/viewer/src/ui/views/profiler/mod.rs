@@ -62,7 +62,7 @@ pub enum OpenError {
     Surface(#[from] wgpu::CreateSurfaceError),
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Details {
     #[default]
     Timeline,

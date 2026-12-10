@@ -47,7 +47,7 @@ pub enum ProjectError {
     StartupPath { path: PathBuf, rule: PathRule },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
     root: PathBuf,
     title: String,

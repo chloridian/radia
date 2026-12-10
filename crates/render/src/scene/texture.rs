@@ -2,7 +2,7 @@ use crate::device::TEXTURE_SLOTS;
 
 pub(crate) const BLOCK_SIDE: u32 = 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextureFormat {
     Bc7Srgb,
     Bc5,
@@ -26,7 +26,7 @@ impl TextureFormat {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextureLevel {
     pub width: u32,
     pub height: u32,
@@ -51,7 +51,7 @@ impl TextureLevel {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Texture {
     pub format: TextureFormat,
     pub levels: Vec<TextureLevel>,

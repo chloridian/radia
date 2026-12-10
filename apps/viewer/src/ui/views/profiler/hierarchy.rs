@@ -25,7 +25,7 @@ const THREADS: [(Thread, &str); 2] =
 
 type Path = Vec<(&'static str, bool)>;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 enum Thread {
     #[default]
     Main,

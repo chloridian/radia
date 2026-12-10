@@ -35,7 +35,7 @@ impl OverlayGpu<'_> {
     }
 }
 
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum OverlayError {
     #[error("the overlay failed: {0}")]
     Failed(String),
@@ -65,7 +65,7 @@ pub(crate) struct OverlayPass<'p> {
     pub(crate) marker: GpuMarker,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
     Ready { format: wgpu::TextureFormat, retried: bool },
     NeedsRebuild { retried: bool },
@@ -87,7 +87,7 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FramePhase {
     Idle,
     Recorded,

@@ -15,7 +15,7 @@ pub const HDRI_INTENSITY: RangeInclusive<f64> = 0.0..=100_000.0;
 pub const HDRI_ROTATION_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
 const SATURATION_EXPOSURE_SCALE: f32 = 1.2;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ToneMapper {
     #[default]
     AgX,
@@ -36,7 +36,7 @@ impl Enumeration for ToneMapper {
         &[("agx", Self::AgX), ("pbr_neutral", Self::PbrNeutral)];
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ViewMode {
     #[default]
     Lit,
@@ -86,7 +86,7 @@ impl Enumeration for ViewMode {
     ];
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderSize {
     Window,
     Fixed(SurfaceSize),
@@ -105,7 +105,7 @@ impl RenderSize {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Sun {
     pub elevation_degrees: f32,
     pub azimuth_degrees: f32,
@@ -121,14 +121,14 @@ impl Sun {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Environment {
     pub sun: Sun,
     pub hdri_intensity: f32,
     pub hdri_rotation_degrees: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ContactShadowSettings {
     pub enabled: bool,
     pub step_count: u32,
@@ -138,7 +138,7 @@ pub struct ContactShadowSettings {
     pub opacity: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct CascadeSettings {
     pub resolution: u32,
     pub max_cascades: u32,
@@ -151,7 +151,7 @@ pub struct CascadeSettings {
     pub caster_padding: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ShadowFilterSettings {
     pub blocker_samples: u32,
     pub pcf_samples: u32,
@@ -163,20 +163,20 @@ pub struct ShadowFilterSettings {
     pub max_compare_offset_fraction: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ShadowBiasSettings {
     pub normal: f32,
     pub normal_slope: f32,
     pub depth: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ShadowTemporalSettings {
     pub alpha: f32,
     pub variance_gamma: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ShadowSettings {
     pub enabled: bool,
     pub csm: CascadeSettings,
@@ -186,12 +186,12 @@ pub struct ShadowSettings {
     pub contact: ContactShadowSettings,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct AoTemporalSettings {
     pub alpha: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct AoSettings {
     pub enabled: bool,
     pub slices: u32,
@@ -206,7 +206,7 @@ pub struct AoSettings {
     pub temporal: AoTemporalSettings,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RenderSettings {
     pub tone_mapper: ToneMapper,
     pub ev100: f32,

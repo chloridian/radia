@@ -13,7 +13,7 @@ const VERTEX_BYTES: usize = 24;
 const INDEX_BYTES: usize = 4;
 const MAX_RESERVED_BYTES: usize = MAX_VERTICES * VERTEX_BYTES + MAX_INDICES * INDEX_BYTES;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum PayloadError {
     #[error("the model payload ends early")]
     Truncated,

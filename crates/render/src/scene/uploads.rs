@@ -5,7 +5,7 @@ use std::{
 
 const COPY_ALIGNMENT: u64 = 4;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UploadShape {
     Buffers([u64; 3]),
     Texture(Vec<LevelShape>),
@@ -87,19 +87,19 @@ impl UploadShape {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LevelShape {
     pub(crate) bytes_per_row: u64,
     pub(crate) rows: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Part {
     Buffer { buffer: usize, range: Range<u64> },
     TextureRows { level: usize, rows: Range<u32> },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PlannedWrite {
     pub(crate) item: usize,
     pub(crate) part: Part,

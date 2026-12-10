@@ -38,7 +38,7 @@ pub enum GltfError {
     Material { path: PathBuf, index: usize, problem: MaterialProblem },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum Limit {
     #[error("more than 1,000,000 accessors")]
     Accessors,
@@ -52,7 +52,7 @@ pub enum Limit {
     Indices,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum BufferProblem {
     #[error("no uri")]
     MissingUri,
@@ -64,7 +64,7 @@ pub enum BufferProblem {
     Short,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum AccessorProblem {
     #[error("no such accessor")]
     OutOfRange,
@@ -92,7 +92,7 @@ pub enum AccessorProblem {
     NotFinite,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum PrimitiveProblem {
     #[error("mode isn't triangles")]
     NotTriangles,
@@ -116,7 +116,7 @@ pub enum PrimitiveProblem {
     StridedIndices,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum Attribute {
     #[error("POSITION")]
     Position,
@@ -128,7 +128,7 @@ pub enum Attribute {
     TexCoord0,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum NodeProblem {
     #[error("no such node")]
     OutOfRange,
@@ -152,7 +152,7 @@ pub enum NodeProblem {
     BadCamera,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum SceneProblem {
     #[error("no such scene")]
     OutOfRange,
@@ -162,13 +162,13 @@ pub enum SceneProblem {
     DuplicateRoot,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum CameraProblem {
     #[error("yfov isn't between 0 and pi")]
     BadFov,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum MaterialProblem {
     #[error("no such texture or image")]
     BadTexture,

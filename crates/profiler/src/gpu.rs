@@ -2,7 +2,7 @@ use std::{ops::AddAssign, time::Duration};
 
 const TIMESTAMPS_PER_PASS: usize = 2;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GpuCategory {
     Opaque,
     Transparent,
@@ -37,13 +37,13 @@ impl GpuCategory {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuMarker {
     pub name: &'static str,
     pub category: GpuCategory,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PassStats {
     pub draw_calls: u32,
     pub batches: u32,
@@ -62,13 +62,13 @@ impl AddAssign for PassStats {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpuEntryKind {
     Pass(GpuCategory),
     Group,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuEntry {
     pub name: &'static str,
     pub kind: GpuEntryKind,
@@ -76,7 +76,7 @@ pub struct GpuEntry {
     pub stats: PassStats,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuPass {
     pub entry: GpuEntry,
     pub start: Duration,
@@ -92,7 +92,7 @@ impl GpuPass {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuTimes {
     pub passes: Vec<GpuPass>,
     pub span: Duration,
@@ -150,7 +150,7 @@ impl GpuTimes {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GpuFrame {
     Unavailable,
     Pending,

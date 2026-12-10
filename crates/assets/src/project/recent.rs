@@ -11,7 +11,7 @@ use crate::cache::{self, CacheError};
 const MAX_RECENT_PROJECTS: usize = 10;
 const MAX_RECENT_BYTES: u64 = 64 << 10;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RecentProjects {
     roots: Vec<PathBuf>,
 }

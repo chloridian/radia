@@ -15,19 +15,19 @@ const PRESET_NAME: &str = "sg.preset";
 
 type Values = Vec<(usize, Value)>;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Config<'a> {
     pub defaults: &'a str,
     pub scalability: Option<ScalabilityConfig<'a>>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct ScalabilityConfig<'a> {
     pub groups: &'a str,
     pub presets: [&'a str; 4],
 }
 
-#[derive(Clone, Debug, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum ConfigError {
     #[error("{file}:{line}: {reason}")]
     Syntax { file: &'static str, line: usize, reason: String },
@@ -64,7 +64,7 @@ enum Scope {
     Presets,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct PerLevel<V> {
     low: V,
     medium: V,
@@ -92,7 +92,7 @@ impl<V> PerLevel<V> {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Found {
     line: usize,
     values: Values,

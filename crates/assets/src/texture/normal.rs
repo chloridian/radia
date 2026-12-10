@@ -8,7 +8,7 @@ use super::{
 
 const MIN_NORMAL_LENGTH: f32 = 1e-6;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NormalLengths {
     levels: Vec<NormalLengthLevel>,
 }
@@ -23,14 +23,14 @@ impl NormalLengths {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct NormalLengthLevel {
     width: u32,
     height: u32,
     lengths: Vec<f32>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProcessedNormal {
     pub chain: MipChain,
     pub lengths: NormalLengths,

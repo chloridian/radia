@@ -25,7 +25,7 @@ pub(crate) const CULL_HIZ_ENABLED: u32 = 1 << 3;
 
 const MIN_PLANE_NORMAL_LEN: f32 = 1e-12;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub(crate) enum IndirectList {
     P1Normal = 0,
@@ -47,7 +47,7 @@ impl IndirectList {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Pod, Zeroable)]
 pub(crate) struct DrawIndexedIndirectArgs {
     pub(crate) index_count: u32,
     pub(crate) instance_count: u32,
@@ -57,7 +57,7 @@ pub(crate) struct DrawIndexedIndirectArgs {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Pod, Zeroable)]
 pub(crate) struct GpuMeshSpan {
     pub(crate) first_index: u32,
     pub(crate) index_count: u32,
@@ -68,7 +68,7 @@ pub(crate) struct GpuMeshSpan {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Pod, Zeroable)]
 pub(crate) struct GpuCullObject {
     pub(crate) world_bounds: [f32; 4],
     pub(crate) instance_index: u32,
@@ -78,7 +78,7 @@ pub(crate) struct GpuCullObject {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct CullParams {
     pub(crate) planes: [[f32; 4]; 6],
     pub(crate) view_projection: [[f32; 4]; 4],
@@ -229,7 +229,7 @@ impl HiZBuild {
 }
 
 #[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct HiZTexels {
     mip: u32,
     min: [u32; 2],

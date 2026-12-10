@@ -16,13 +16,13 @@ const MAX_DEPTH: usize = 16;
 const MODEL_EXTENSIONS: [&str; 2] = ["gltf", "glb"];
 const SKY_EXTENSIONS: [&str; 2] = ["hdr", "exr"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AssetKind {
     Model,
     Sky,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetaPolicy {
     Create,
     ReadOnly,

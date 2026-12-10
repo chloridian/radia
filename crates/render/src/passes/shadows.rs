@@ -80,7 +80,7 @@ impl ShadowMaskParams {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct ShadowUniforms {
     pub(crate) view_projections: [[[f32; 4]; 4]; MAX_SHADOW_CASCADES],
     pub(crate) cascade_splits: [f32; MAX_SHADOW_CASCADES],
@@ -98,7 +98,7 @@ pub(crate) struct ShadowUniforms {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct ContactShadowParams {
     pub(crate) light_coordinate: [f32; 4],
     pub(crate) inv_depth_texture_size: [f32; 2],
@@ -142,13 +142,13 @@ impl ContactShadowParams {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct BendDispatch {
     pub(crate) wave_count: [u32; 3],
     pub(crate) wave_offset: [i32; 2],
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct BendDispatchList {
     pub(crate) light_coordinate: [f32; 4],
     dispatches: [BendDispatch; MAX_BEND_DISPATCHES],
@@ -163,12 +163,12 @@ impl BendDispatchList {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct ShadowCascadeUniform {
     pub(crate) view_projection: [[f32; 4]; 4],
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u32)]
 pub(crate) enum CascadeCullMode {
     #[default]
@@ -179,7 +179,7 @@ pub(crate) enum CascadeCullMode {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct ShadowCullParams {
     pub(crate) planes: [[[f32; 4]; 6]; MAX_SHADOW_CASCADES],
     pub(crate) texel_sizes: [f32; MAX_SHADOW_CASCADES],
@@ -218,7 +218,7 @@ impl ShadowFrame {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 struct CachedCascade {
     snapped_center: Vec3,
     padded_radius: f32,
@@ -228,7 +228,7 @@ struct CachedCascade {
     planes: [[f32; 4]; 6],
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ShadowCache {
     cascades: [Option<CachedCascade>; CACHED_CASCADE_COUNT],
     last_static_revision: u64,

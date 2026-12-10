@@ -34,7 +34,7 @@ const KIB: f64 = 1024.0;
 const MIB: f64 = 1024.0 * KIB;
 const GIB: f64 = 1024.0 * MIB;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FrameTarget {
     pub frame_limit: Option<Duration>,
     pub vsync: Option<Duration>,
@@ -46,7 +46,7 @@ enum GpuAvailability {
     Unavailable,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct TopCost {
     name: &'static str,
     thread: &'static str,
@@ -55,7 +55,7 @@ struct TopCost {
     color: Color32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PassCost {
     name: &'static str,
     mean: Duration,

@@ -55,7 +55,7 @@ pub enum SceneError {
     Write { path: PathBuf, source: io::Error },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
     pub name: String,
     pub path: PathBuf,
@@ -65,7 +65,7 @@ pub struct Scene {
     pub sky: Option<Asset>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SceneModel {
     pub entity: Id,
     pub asset: Asset,

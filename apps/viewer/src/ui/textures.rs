@@ -30,7 +30,7 @@ impl TextureChanges {
     }
 }
 
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum TextureError {
     #[error("egui textures would need more than {} MiB", BUDGET_BYTES >> 20)]
     OverBudget,

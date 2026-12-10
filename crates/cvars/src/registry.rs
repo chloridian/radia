@@ -140,13 +140,13 @@ impl<T: 'static> Section<T> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
     User,
     Session,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Default,
     Scalability,
@@ -155,7 +155,7 @@ pub enum Source {
     Session,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub name: &'static str,
     pub help: &'static str,
@@ -165,16 +165,16 @@ pub struct Entry {
     pub source: Source,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LayerValues(Vec<Option<Value>>);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CfgIssue {
     pub line: usize,
     pub reason: String,
 }
 
-#[derive(Clone, Debug, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum RegistryError {
     #[error("\"{0}\" isn't a valid name: use lowercase dotted segments of a-z, 0-9 and _")]
     InvalidName(&'static str),
@@ -186,7 +186,7 @@ pub enum RegistryError {
     Config(#[from] ConfigError),
 }
 
-#[derive(Clone, Debug, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum SetError {
     #[error("no variable is named \"{0}\"")]
     UnknownName(String),
@@ -499,7 +499,7 @@ pub(crate) struct Var<T> {
     pub(crate) access: Access<T>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Layers {
     scene: Option<Value>,
     pub(crate) user: Option<Value>,

@@ -38,7 +38,7 @@ const MIN_OBJECT_CAPACITY: usize = 256;
 const MIN_MESH_CAPACITY: usize = 64;
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct GpuInstance {
     pub(crate) rows: [[f32; 4]; 3],
     pub(crate) material: u32,
@@ -63,7 +63,7 @@ impl GpuInstance {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct GpuMaterial {
     pub(crate) base_color: [f32; 3],
     pub(crate) metallic: f32,

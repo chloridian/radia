@@ -4,7 +4,7 @@ use png::{BitDepth, ColorType, Decoder, Limits, Transformations};
 
 use super::{MAX_SOURCE_SIDE, TextureError};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleDepth {
     Eight,
     Sixteen,
@@ -19,7 +19,7 @@ impl SampleDepth {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageHeader {
     pub width: u32,
     pub height: u32,
@@ -36,7 +36,7 @@ impl ImageHeader {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedImage {
     header: ImageHeader,
     bytes: Vec<u8>,

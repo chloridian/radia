@@ -81,7 +81,7 @@ impl Importer {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportNote {
     UnusableImage { index: usize, problem: ImageProblem },
     BakeSkipped { normal: (u32, u32), roughness: (u32, u32) },

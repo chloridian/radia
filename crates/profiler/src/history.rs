@@ -10,7 +10,7 @@ use crate::{
 
 pub const HISTORY_FRAMES: usize = 2000;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameRecord {
     pub frame: RecordedFrame,
     pub rendered: RenderFrame,

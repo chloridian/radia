@@ -19,7 +19,7 @@ const RADIANCE_MAGIC: &[u8] = b"#?RADIANCE";
 const RGBE_MAGIC: &[u8] = b"#?RGBE";
 const ALPHA_ONE_F16: [u8; 2] = 0x3C00_u16.to_le_bytes();
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedHdr {
     pub width: u32,
     pub height: u32,

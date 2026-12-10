@@ -14,7 +14,7 @@ const MIN_NORMAL_LENGTH: f32 = 1e-6;
 const MIN_TANGENT_LENGTH: f32 = 1e-6;
 const MIN_PROJECTED_LENGTH: f32 = 1e-3;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TangentFrame(u32);
 
 impl TangentFrame {

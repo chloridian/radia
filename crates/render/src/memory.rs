@@ -15,7 +15,7 @@ const GEOMETRY_LIMIT: u64 = 512 * MIB;
 const TEXTURES_LIMIT: u64 = 1536 * MIB;
 const DEFAULT_CATEGORY_LIMIT: u64 = 64 * MIB;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemoryCategory {
     RenderTargets,
     Scene,
@@ -66,10 +66,10 @@ impl MemoryCategory {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub(crate) struct GpuSerial(u64);
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Submissions {
     submitted: GpuSerial,
     completed: Arc<AtomicU64>,
@@ -100,7 +100,7 @@ impl Submissions {
     }
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Error)]
 pub enum MemoryError {
     #[error(
         "{name} needs {bytes} bytes, but {category:?} memory has {used} of {limit} bytes in use"

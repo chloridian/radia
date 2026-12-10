@@ -14,7 +14,7 @@ use crate::{
 const CHANNEL_MESSAGES: usize = 64;
 const PENDING_FOR: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerSpan {
     pub thread: Arc<str>,
     pub span: Span,
