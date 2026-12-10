@@ -12,6 +12,8 @@ use render::{
 use thiserror::Error;
 use world::{MaterialKey, MeshKey, Model, Transform, TransformError, World};
 
+const SHEAR_TOLERANCE: f32 = 1e-4;
+
 #[derive(Debug, Default)]
 pub struct SceneAssembly {
     next_mesh: u32,
@@ -474,5 +476,19 @@ fn instance_transform(world: Mat4) -> Result<Transform, TransformError> {
     if scale.x == 0.0 || scale.y == 0.0 || scale.z == 0.0 {
         return Err(TransformError::ZeroScale);
     }
+    if !preserves_shape(world, Mat4::from_scale_rotation_translation(scale, rotation, translation))
+    {
+        return Err(TransformError::Sheared);
+    }
     Transform::new(translation, rotation, scale)
+}
+
+fn preserves_shape(original: Mat4, rebuilt: Mat4) -> bool {
+    let axes = [
+        (original.x_axis, rebuilt.x_axis),
+        (original.y_axis, rebuilt.y_axis),
+        (original.z_axis, rebuilt.z_axis),
+    ];
+    let size = axes.iter().map(|(axis, _)| axis.abs().max_element()).fold(0.0, f32::max);
+    axes.iter().all(|(axis, other)| (*axis - *other).abs().max_element() <= SHEAR_TOLERANCE * size)
 }

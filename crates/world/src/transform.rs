@@ -11,6 +11,8 @@ pub enum TransformError {
     ZeroRotation,
     #[error("the transform has zero scale on an axis")]
     ZeroScale,
+    #[error("the transform is sheared by a non-uniformly scaled parent")]
+    Sheared,
     #[error("the position is more than {MAX_DISTANCE} m from the origin")]
     TooFar,
 }
