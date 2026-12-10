@@ -62,7 +62,7 @@ The side panel's **Open project…** button picks a folder through the OS dialog
 
 ## Asset IDs
 
-Each glTF (`.gltf`, `.glb`) and HDR sky (`.hdr`, `.exr`) in a project has a sidecar `<file>.<ext>.meta`: YAML with `Id`, a UUID v4, and `Import`, the import settings, which are empty for now. The file is at most 16 KiB, aliases, anchors, merge keys and unknown fields are errors, and the `.meta` is committed and moves with its file. `assets::AssetRegistry::scan` builds the ID-to-path and path-to-ID maps on the scene files thread when a project opens. It reaches at most 65,536 assets and 16 folder levels, and it doesn't follow symlinks.
+Each glTF (`.gltf`, `.glb`) and HDR sky (`.hdr`, `.exr`) in a project has a sidecar `<file>.<ext>.meta`: YAML with `Id`, a UUID v4, and `Import`, the import settings, an empty mapping. The file is at most 16 KiB, aliases, anchors, merge keys and unknown fields are errors, and the `.meta` is committed and moves with its file. `assets::AssetRegistry::scan` builds the ID-to-path and path-to-ID maps on the scene files thread when a project opens. It reaches at most 65,536 assets and 16 folder levels, and it doesn't follow symlinks.
 
 | Case | Result |
 | --- | --- |

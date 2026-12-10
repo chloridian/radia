@@ -62,7 +62,7 @@ The viewer renders off-screen when the window is minimized after its first show,
 
 ## Device-loss recovery
 
-The render thread is in one of four states:
+The render thread is in one of these states:
 
 - Active: rendering normally.
 - Recovering: entered from Active on a lost device or `SimulateDeviceLoss`. It returns to Active once a new surface and device are ready.

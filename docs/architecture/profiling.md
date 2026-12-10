@@ -26,7 +26,7 @@ Names use `Type.Method` in `PascalCase` for the engine's own types, with acronym
 
 ## GPU timestamps
 
-`GpuTimer` uses `wgpu::Features::TIMESTAMP_QUERY` directly, with no external profiler crate. It times every graph pass plus the two overlay passes.
+`GpuTimer` uses `wgpu::Features::TIMESTAMP_QUERY` directly, with no external profiler crate. It times every graph pass plus the overlay passes.
 
 `GpuTimer` has 4 readback slots and never stalls rendering. Each frame's `GpuFrame` is one of:
 
@@ -76,7 +76,7 @@ F12 opens a separate borderless window owned by `ProfilerWindow`. The viewer red
 
 The graphs fit all 2,000 frames into the window width, with pixel columns aligned to frame numbers. `SeriesCache` updates the per-column data incrementally each frame. Selecting a frame pins its `FrameRecord`, even after it leaves the 2,000-frame history. The Current button switches back to following live frames.
 
-The details pane has three views:
+The details pane has these views:
 
 - Timeline: rows for the main thread, render thread and GPU, with nested bars, pan and zoom, double-click to fit, and tooltips.
 - Hierarchy: a merged call tree with `Total %`, `Self %`, `Total ms`, `Self ms` and `Calls`, built from `profiler::hierarchy`.
@@ -88,7 +88,7 @@ The details pane has three views:
 
 1. Debug builds run one shader check, with a 10 s limit, and pause shader polling until the benchmark ends.
 2. It draws 300 warmup frames.
-3. It measures 1,800 frames along a smoothstep path through the four saved views, `Overview`, `Materials`, `ThinEdges`, `TowardLight` and back to `Overview`. The frame index alone drives the path, so every run is the same.
+3. It measures 1,800 frames along a smoothstep path through the saved views `Overview`, `Materials`, `ThinEdges`, `TowardLight` and back to `Overview`. The frame index alone drives the path, so every run is the same.
 4. It draws up to 4 more frames to collect trailing GPU timestamps.
 
 On finish, cancel (`Esc` or `cancel_benchmark`) or failure (hidden or minimized window, or device loss), it restores `Navigation` (position, rotation, velocity), `Settings` and the profiler's recording state.
