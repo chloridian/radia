@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    mem,
     path::{self, Path, PathBuf},
     time::Instant,
 };
@@ -134,21 +135,7 @@ impl SceneLoad {
                 if let Some(key) = import.key {
                     self.kept_products.insert((ProductKind::Model, key));
                 }
-                let matrices: Vec<Mat4> = self
-                    .placements
-                    .iter()
-                    .filter(|placement| placement.path == path)
-                    .map(|placement| placement.matrix)
-                    .collect();
-                let first_queued = self.queue.len();
-                for matrix in matrices {
-                    self.place_model(&path, &import, matrix, world, &mut submit);
-                }
-                if self.queue.len() > first_queued
-                    && let Some(batch) = self.queue.back_mut()
-                {
-                    batch.reservations.push(import.reservation);
-                }
+                self.place_model(&path, import, world, &mut submit);
             }
             Loaded::Model { result: Err(ImportError::Canceled), .. }
             | Loaded::Texture { result: Err(ImportError::Canceled), .. } => {}
@@ -318,42 +305,55 @@ impl SceneLoad {
     fn place_model(
         &mut self,
         path: &Path,
-        import: &ModelImport,
-        matrix: Mat4,
+        import: ModelImport,
         world: &mut World,
         submit: &mut impl FnMut(SceneId, &CancelToken, Job) -> Result<(), SubmitError>,
     ) {
-        match self.assembly.add_model(world, ModelParts::placed(import, matrix)) {
-            Ok(model_changes) => {
-                if !model_changes.skipped.is_empty() {
-                    info!(
-                        scene = %self.name,
-                        model = %model_path(&self.root, path),
-                        skipped = %skipped_summary(&model_changes.skipped),
-                        "skipped objects"
-                    );
-                }
-                for job in model_changes.texture_jobs {
-                    match submit(self.id, &self.cancel, Job::Texture(job.clone())) {
-                        Ok(()) => {
-                            self.submitted = self.submitted.saturating_add(1);
-                            self.outstanding = self.outstanding.saturating_add(1);
-                        }
-                        Err(error) => {
-                            error!(?job, %error, "failed to submit texture");
-                            self.record_error(error.to_string());
-                            let fix = self.assembly.fail_texture(&job);
-                            self.push_if_non_empty(fix, Vec::new(), Vec::new());
-                        }
-                    }
-                }
-                self.push_if_non_empty(model_changes.changes, Vec::new(), Vec::new());
-            }
+        let mut assembled = match self.assembly.add_model(ModelParts::of(&import)) {
+            Ok(assembled) => assembled,
             Err(error) => {
                 let model = model_path(&self.root, path);
                 error!(scene = %self.name, %model, %error, "failed to assemble model");
                 self.record_error(format!("{model}: {error}"));
+                return;
             }
+        };
+        let mut skipped = mem::take(&mut assembled.skipped);
+        let shared = mem::take(&mut assembled.changes);
+        self.push_if_non_empty(shared, vec![import.reservation], Vec::new());
+        for job in mem::take(&mut assembled.texture_jobs) {
+            match submit(self.id, &self.cancel, Job::Texture(job.clone())) {
+                Ok(()) => {
+                    self.submitted = self.submitted.saturating_add(1);
+                    self.outstanding = self.outstanding.saturating_add(1);
+                }
+                Err(error) => {
+                    error!(?job, %error, "failed to submit texture");
+                    self.record_error(error.to_string());
+                    let fix = self.assembly.fail_texture(&job);
+                    self.push_if_non_empty(fix, Vec::new(), Vec::new());
+                }
+            }
+        }
+        let matrices: Vec<Mat4> = self
+            .placements
+            .iter()
+            .filter(|placement| placement.path == path)
+            .map(|placement| placement.matrix)
+            .collect();
+        for matrix in matrices {
+            let placed = assembled.place(world, matrix);
+            skipped.extend(placed.skipped);
+            let objects = SceneChanges { objects: placed.objects, ..SceneChanges::default() };
+            self.push_if_non_empty(objects, Vec::new(), Vec::new());
+        }
+        if !skipped.is_empty() {
+            info!(
+                scene = %self.name,
+                model = %model_path(&self.root, path),
+                skipped = %skipped_summary(&skipped),
+                "skipped objects"
+            );
         }
     }
 

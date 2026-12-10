@@ -28,11 +28,7 @@ impl SceneAssembly {
         Self::default()
     }
 
-    pub fn add_model(
-        &mut self,
-        world: &mut World,
-        parts: ModelParts<'_>,
-    ) -> Result<ModelChanges, AssemblyError> {
+    pub fn add_model(&mut self, parts: ModelParts<'_>) -> Result<AssembledModel, AssemblyError> {
         let mut next_mesh = self.next_mesh;
         let mut next_material = self.next_material;
         let mut next_texture = self.next_texture;
@@ -76,41 +72,36 @@ impl SceneAssembly {
         let mut default_material = self.default_material;
         let mut created_default_material = None;
         let mut meshes = Vec::new();
-        let mut mesh_primitives = Vec::with_capacity(parts.model.meshes.len());
+        let mut mesh_draws = Vec::with_capacity(parts.model.meshes.len());
 
         for mesh in &parts.model.meshes {
-            let mut primitives = Vec::with_capacity(mesh.primitives.len());
+            let mut draws = Vec::with_capacity(mesh.primitives.len());
+            let mut blended = Vec::new();
             for primitive in &mesh.primitives {
-                let reference = match primitive.material {
-                    None => {
-                        let material = match default_material {
-                            Some(id) => id,
-                            None => {
-                                let id = next_material_id(&mut next_material)?;
-                                default_material = Some(id);
-                                created_default_material = Some(id);
-                                id
-                            }
-                        };
-                        let mesh_id = next_mesh_id(&mut next_mesh)?;
-                        meshes.push((mesh_id, convert_mesh(primitive)));
-                        PrimitiveRef::Draw { mesh: mesh_id, material }
-                    }
+                let material = match primitive.material {
+                    None => match default_material {
+                        Some(id) => id,
+                        None => {
+                            let id = next_material_id(&mut next_material)?;
+                            default_material = Some(id);
+                            created_default_material = Some(id);
+                            id
+                        }
+                    },
                     Some(material_index) => match material_slots.get(material_index) {
-                        Some(&MaterialSlot::Assigned(material)) => {
-                            let mesh_id = next_mesh_id(&mut next_mesh)?;
-                            meshes.push((mesh_id, convert_mesh(primitive)));
-                            PrimitiveRef::Draw { mesh: mesh_id, material }
-                        }
+                        Some(&MaterialSlot::Assigned(material)) => material,
                         Some(&MaterialSlot::Blend) => {
-                            PrimitiveRef::Blend { material: material_index }
+                            blended.push(material_index);
+                            continue;
                         }
-                        None => PrimitiveRef::Skipped,
+                        None => continue,
                     },
                 };
-                primitives.push(reference);
+                let mesh_id = next_mesh_id(&mut next_mesh)?;
+                meshes.push((mesh_id, convert_mesh(primitive)));
+                draws.push(Draw { mesh: mesh_id, material });
             }
-            mesh_primitives.push(primitives);
+            mesh_draws.push(MeshDraws { draws, blended });
         }
 
         self.next_mesh = next_mesh;
@@ -134,53 +125,33 @@ impl SceneAssembly {
             materials.push((id, resolved));
         }
 
-        let mut objects = Vec::new();
         let mut skipped = Vec::new();
         let mut reported_blend = HashSet::new();
-
-        for (instance_index, instance) in parts.model.instances.iter().enumerate() {
-            let Some(primitives) = mesh_primitives.get(instance.mesh) else {
+        let mut instances = Vec::with_capacity(parts.model.instances.len());
+        for (index, instance) in parts.model.instances.iter().enumerate() {
+            let Some(draws) = mesh_draws.get(instance.mesh) else {
                 continue;
             };
-            let transform = match instance_transform(parts.root * instance.world) {
-                Ok(transform) => transform,
-                Err(error) => {
-                    skipped.push(SkippedObject::Transform { instance: instance_index, error });
-                    continue;
+            for &material in &draws.blended {
+                if reported_blend.insert(material) {
+                    skipped.push(SkippedObject::Blend { material });
                 }
-            };
-            let matrix = transform.matrix();
-            for primitive in primitives {
-                match *primitive {
-                    PrimitiveRef::Draw { mesh, material } => {
-                        world.spawn(
-                            transform,
-                            Model {
-                                mesh: MeshKey::new(mesh.0),
-                                material: MaterialKey::new(material.0),
-                            },
-                        );
-                        objects.push(SceneObject {
-                            transform: matrix,
-                            mesh,
-                            material,
-                            mobility: Mobility::Static,
-                        });
-                    }
-                    PrimitiveRef::Blend { material } => {
-                        if reported_blend.insert(material) {
-                            skipped.push(SkippedObject::Blend { material });
-                        }
-                    }
-                    PrimitiveRef::Skipped => {}
-                }
+            }
+            if !draws.draws.is_empty() {
+                instances.push(AssembledInstance {
+                    index,
+                    mesh: instance.mesh,
+                    world: instance.world,
+                });
             }
         }
 
-        Ok(ModelChanges {
-            changes: SceneChanges { meshes, textures: Vec::new(), materials, objects },
+        Ok(AssembledModel {
+            changes: SceneChanges { meshes, textures: Vec::new(), materials, objects: Vec::new() },
             texture_jobs,
             skipped,
+            mesh_draws,
+            instances,
         })
     }
 
@@ -254,7 +225,6 @@ impl SceneAssembly {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ModelParts<'a> {
-    pub root: Mat4,
     pub model: &'a CompiledModel,
     pub materials: &'a [AssetMaterial],
     pub textures: &'a [TextureJob],
@@ -262,9 +232,8 @@ pub struct ModelParts<'a> {
 }
 
 impl<'a> ModelParts<'a> {
-    pub fn placed(import: &'a ModelImport, root: Mat4) -> Self {
+    pub fn of(import: &'a ModelImport) -> Self {
         Self {
-            root,
             model: &import.model,
             materials: &import.materials,
             textures: &import.textures,
@@ -274,9 +243,53 @@ impl<'a> ModelParts<'a> {
 }
 
 #[derive(Debug)]
-pub struct ModelChanges {
+pub struct AssembledModel {
     pub changes: SceneChanges,
     pub texture_jobs: Vec<TextureJob>,
+    pub skipped: Vec<SkippedObject>,
+    mesh_draws: Vec<MeshDraws>,
+    instances: Vec<AssembledInstance>,
+}
+
+impl AssembledModel {
+    pub fn place(&self, world: &mut World, root: Mat4) -> PlacedModel {
+        let mut objects = Vec::new();
+        let mut skipped = Vec::new();
+        for instance in &self.instances {
+            let Some(mesh) = self.mesh_draws.get(instance.mesh) else {
+                continue;
+            };
+            let transform = match instance_transform(root * instance.world) {
+                Ok(transform) => transform,
+                Err(error) => {
+                    skipped.push(SkippedObject::Transform { instance: instance.index, error });
+                    continue;
+                }
+            };
+            let matrix = transform.matrix();
+            for draw in &mesh.draws {
+                world.spawn(
+                    transform,
+                    Model {
+                        mesh: MeshKey::new(draw.mesh.0),
+                        material: MaterialKey::new(draw.material.0),
+                    },
+                );
+                objects.push(SceneObject {
+                    transform: matrix,
+                    mesh: draw.mesh,
+                    material: draw.material,
+                    mobility: Mobility::Static,
+                });
+            }
+        }
+        PlacedModel { objects, skipped }
+    }
+}
+
+#[derive(Debug)]
+pub struct PlacedModel {
+    pub objects: Vec<SceneObject>,
     pub skipped: Vec<SkippedObject>,
 }
 
@@ -325,11 +338,23 @@ enum MaterialSlot {
     Blend,
 }
 
-#[derive(Clone, Copy)]
-enum PrimitiveRef {
-    Draw { mesh: MeshId, material: MaterialId },
-    Blend { material: usize },
-    Skipped,
+#[derive(Debug, Clone, Copy)]
+struct Draw {
+    mesh: MeshId,
+    material: MaterialId,
+}
+
+#[derive(Debug)]
+struct MeshDraws {
+    draws: Vec<Draw>,
+    blended: Vec<usize>,
+}
+
+#[derive(Debug)]
+struct AssembledInstance {
+    index: usize,
+    mesh: usize,
+    world: Mat4,
 }
 
 fn next_mesh_id(next_mesh: &mut u32) -> Result<MeshId, AssemblyError> {

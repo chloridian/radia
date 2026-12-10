@@ -465,7 +465,7 @@ fn reservations_are_released_after_send() {
 }
 
 #[test]
-fn model_used_by_two_entities_is_imported_once_and_placed_twice() {
+fn model_used_by_two_entities_is_imported_once_and_uploaded_once() {
     let budget = CpuBudget::new(1 << 20);
     let mut world = World::default();
     let scene = models(&["a.gltf", "a.gltf"]);
@@ -486,6 +486,13 @@ fn model_used_by_two_entities_is_imported_once_and_placed_twice() {
     );
 
     assert_eq!(world.snapshot().len(), 2);
+    let Some(SceneUpdate::Add(changes)) = load.send(FrameId::FIRST, UploadProgress::default())
+    else {
+        panic!("the load queued no update");
+    };
+    assert_eq!(changes.meshes.len(), 1);
+    assert_eq!(changes.materials.len(), 1);
+    assert_eq!(changes.objects.len(), 2);
 }
 
 #[test]
