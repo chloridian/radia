@@ -10,7 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_saphyr::SerializeError;
 use thiserror::Error;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 use super::{AssetId, ImportSettings};
 use crate::yaml::{self, YamlError};
@@ -70,7 +70,7 @@ pub(super) fn create(meta: &Path) -> Result<MetaFile, MetaError> {
     }
     match linked {
         Ok(()) => {
-            info!(path = %meta.display(), id = %file.id, "created a .meta file");
+            debug!(path = %meta.display(), id = %file.id, "created a .meta file");
             Ok(file)
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
