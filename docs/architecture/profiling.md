@@ -10,7 +10,7 @@ The instrumentation API is three macros:
 | --- | --- |
 | `profiler::scope!("Name")` or `scope!("Name", ui)` | Work. Ends when the enclosing block ends, including on `return`, `?` and panics. |
 | `profiler::wait!("Name")` | Time the thread is blocked on the GPU, the surface or another thread |
-| `profiler::span!("Name", start, end)` | A wait with known times that happened outside Radia's code, such as winit's idle time. Only at depth 0. Its start is clamped to the thread's last `end_frame`. |
+| `profiler::span!("Name", start, end)` | A wait with known times that happened outside the engine's code, such as winit's idle time. Only at depth 0. Its start is clamped to the thread's last `end_frame`. |
 
 Each macro makes a `static Marker` and a guard bound to a hidden local. The optional category is lowercase (`rendering`, `scripts`, `streaming`, `networking`, `ui`, `others`), so a misspelled one doesn't compile. A scope without one takes its parent's, and a top-level scope without one is `Others`. Waits have no category and are drawn as one muted band. A span's resolved kind is `SpanKind::Work(Category)` or `SpanKind::Wait`.
 
@@ -22,7 +22,7 @@ Other threads are workers. Each finished top-level scope, up to 256 spans, goes 
 
 ### Names
 
-Names use `Type.Method` in `PascalCase` for Radia's own types, with acronyms in capitals (`UI.Run`, `MCPBridge.Answer`). Top-level loops (`ViewerLoop`, `EditorLoop`, `RenderLoop`) and idle time named `WaitFor<what>` are the only names that aren't a method. A blocking call keeps its method name, such as `Surface.Present`. Waits always get a scope. Work gets one only when it's a large, separate block that can take a measurable share of the frame; a parent with large self time is the signal to add one inside it. Worker threads are named with `thread::Builder::name`, which becomes their row.
+Names use `Type.Method` in `PascalCase` for the engine's own types, with acronyms in capitals (`UI.Run`, `MCPBridge.Answer`). Top-level loops (`ViewerLoop`, `EditorLoop`, `RenderLoop`) and idle time named `WaitFor<what>` are the only names that aren't a method. A blocking call keeps its method name, such as `Surface.Present`. Waits always get a scope. Work gets one only when it's a large, separate block that can take a measurable share of the frame; a parent with large self time is the signal to add one inside it. Worker threads are named with `thread::Builder::name`, which becomes their row.
 
 ## GPU timestamps
 
@@ -49,13 +49,13 @@ Results arrive one or two frames after submission. They're matched to their `Fra
 
 ## Memory sampling
 
-RAM is sampled from the OS twice a second: `K32GetProcessMemoryInfo` on Windows and `/proc/self/status` on Linux. macOS shows "unavailable". The OS and allocator VRAM numbers are also sampled twice a second. Radia's own estimates are read every frame. There's no allocator hook or per-allocation tracking.
+RAM is sampled from the OS twice a second: `K32GetProcessMemoryInfo` on Windows and `/proc/self/status` on Linux. macOS shows "unavailable". The OS and allocator VRAM numbers are also sampled twice a second. The engine's own estimates are read every frame. There's no allocator hook or per-allocation tracking.
 
 `Vram` combines three sources:
 
 | Field | Source |
 | --- | --- |
-| `estimated` | Radia's `GpuMemory` reservations |
+| `estimated` | The engine's `GpuMemory` reservations |
 | `allocator` | `wgpu`'s allocator report, as `Allocated { allocated, reserved }` |
 | `os` | The OS device-local usage and budget, as `OsBudget { usage, budget }`, read by `render::budget::device_local` |
 

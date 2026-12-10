@@ -53,7 +53,7 @@ Every `FromRender::Ready` gets exactly one `ToRender::Frame` or `ToRender::Skip`
 
 ## Off-screen and headless mode
 
-Radia renders off-screen when the window is minimized after its first show, or when a debug build starts with `--headless`.
+The viewer renders off-screen when the window is minimized after its first show, or when a debug build starts with `--headless`.
 
 - Continuous rendering stops. `Viewer::wake_at()` returns `None` when idle.
 - `Viewer::needs_off_screen_frame()` asks for one `Output::OffScreen` frame only when there's work: the first scene upload after `DeviceReady`, a pending MCP camera or settings change, or a capture.
@@ -86,4 +86,4 @@ A window close or the MCP `quit` tool calls `Viewer::close` with a 3 s deadline 
 4. `ProfilerWindow::clear_retiring()` drops retired `Arc<Window>` handles on the main thread.
 5. `Captures::close()` stops the capture worker with whatever time is left.
 
-If the render thread or the capture worker doesn't stop in time, Radia logs an error and calls `process::exit(1)`.
+If the render thread or the capture worker doesn't stop in time, the viewer logs an error and calls `process::exit(1)`.

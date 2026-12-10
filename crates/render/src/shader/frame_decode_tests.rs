@@ -71,7 +71,7 @@ struct Golden {
 }
 
 fn compile_kernel() -> String {
-    let path = env::temp_dir().join(format!("radia-frame-decode-{}.slang", process::id()));
+    let path = env::temp_dir().join(format!("frame-decode-{}.slang", process::id()));
     fs::write(&path, KERNEL).expect("writing the kernel failed");
     let program = path.to_str().expect("the temp path isn't UTF-8");
     let mut results = compile_all(&slangc(), &[program], |_| Vec::new());

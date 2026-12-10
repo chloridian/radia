@@ -1,8 +1,8 @@
-`crates/mcp` lets local development agents drive Radia over Streamable HTTP. Agents can read state, move the camera, change settings, capture images, read raw pixels, compare renders, test GPU recovery and run benchmarks. This doc covers the server, its security limits, the tools, their errors and the capture store.
+`crates/mcp` lets local development agents drive the viewer over Streamable HTTP. Agents can read state, move the camera, change settings, capture images, read raw pixels, compare renders, test GPU recovery and run benchmarks. This doc covers the server, its security limits, the tools, their errors and the capture store.
 
 ## Server
 
-The endpoint is `http://127.0.0.1:47100/mcp`, served on the `mcp` thread. Debug builds start it automatically. Release builds start it only with `--mcp`. If port 47100 is taken, Radia runs without MCP and shows the reason in the side panel.
+The endpoint is `http://127.0.0.1:47100/mcp`, served on the `mcp` thread. Debug builds start it automatically. Release builds start it only with `--mcp`. If port 47100 is taken, the viewer runs without MCP and shows the reason in the side panel.
 
 The server is stateless. It uses `NeverSessionManager` with `legacy_session_mode(false)`. When a client disconnects, the request's `CancellationToken` is canceled.
 
@@ -63,8 +63,8 @@ Every tool failure is a `ToolError`. Its message starts with a stable code.
 | Code | Meaning |
 | --- | --- |
 | `busy` | Too many calls or queued requests |
-| `timed_out` | Radia didn't answer within the tool's limit |
-| `closed` | Radia is shutting down |
+| `timed_out` | The viewer didn't answer within the tool's limit |
+| `closed` | The viewer is shutting down |
 | `invalid_arguments` | The arguments failed validation |
 | `invalid_scene` | The `.scn` file or project couldn't be read or failed validation |
 | `scene_loading` | The operation can't start while a scene is still loading |

@@ -110,7 +110,7 @@ impl Sources {
 #[cfg(any(debug_assertions, test))]
 pub(super) fn slangc() -> Slangc {
     Slangc {
-        executable: PathBuf::from(env!("RADIA_SLANGC_PATH")),
+        executable: PathBuf::from(env!("SLANGC_PATH")),
         shaders: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders")),
     }
 }
