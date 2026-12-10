@@ -259,7 +259,7 @@ fn show_project_section(
             .on_hover_text(entry.path.display().to_string())
             .on_disabled_hover_text(BENCHMARK_DISABLED);
         if button.clicked() {
-            actions.push(PanelAction::OpenScene(SceneTarget::Name(entry.name.clone())));
+            actions.push(PanelAction::OpenScene(SceneTarget::Path(entry.path.clone())));
         }
     }
     if !shown {
