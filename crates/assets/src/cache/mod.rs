@@ -29,21 +29,16 @@ pub enum ProductKind {
     Texture,
     Model,
     Material,
-    World,
-    WorldNode,
 }
 
 impl ProductKind {
-    const ALL: [Self; 5] =
-        [Self::Texture, Self::Model, Self::Material, Self::World, Self::WorldNode];
+    const ALL: [Self; 3] = [Self::Texture, Self::Model, Self::Material];
 
     fn extension(self) -> &'static str {
         match self {
             Self::Texture => "tex_c",
             Self::Model => "mdl_c",
             Self::Material => "mat_c",
-            Self::World => "wrld_c",
-            Self::WorldNode => "wnod_c",
         }
     }
 
@@ -52,8 +47,6 @@ impl ProductKind {
             Self::Texture => 1,
             Self::Model => 2,
             Self::Material => 3,
-            Self::World => 5,
-            Self::WorldNode => 6,
         }
     }
 }

@@ -1,7 +1,6 @@
 mod budget;
 mod cache;
 mod cancel;
-mod compiled_world;
 mod gltf;
 mod hdr;
 mod import;
@@ -25,10 +24,6 @@ pub use cache::{
     Cache, CacheError, ContentHash, EvictReport, ProductKey, ProductKind, default_root,
 };
 pub use cancel::CancelToken;
-pub use compiled_world::{
-    CompiledWorld, CompiledWorldError, CompiledWorldNode, NodeMaterial, NodeObject, NodeTexture,
-    WORLD_COMPILER_VERSION, WorldNodeRef,
-};
 pub use gltf::{
     AccessorProblem, Attribute, BufferProblem, CameraProblem, GltfError, Limit, MaterialProblem,
     NodeProblem, PrimitiveProblem, SceneProblem, read_gltf,
@@ -36,10 +31,7 @@ pub use gltf::{
 pub use hdr::{
     DecodedHdr, HdrError, MAX_HDR_BYTES, MAX_HDR_HEIGHT, MAX_HDR_WIDTH, decode_environment_map,
 };
-pub use import::{
-    ImportError, ImportNote, Importer, LoadedCompiledWorld, ModelImport, TextureImport,
-    WorldPlacement,
-};
+pub use import::{ImportError, ImportNote, Importer, ModelImport, TextureImport};
 pub use material::{
     AlphaMode, Image, ImageProblem, MIN_ROUGHNESS, Material, MaterialTextures, TextureJob,
     TexturePlan, plan_textures,

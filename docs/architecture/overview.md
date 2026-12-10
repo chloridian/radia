@@ -81,7 +81,7 @@ A scene is a `.scn` YAML file in the project: `SceneId`, `SceneName` and a list 
 
 - **Views.** Each `Camera` entity is a view, with the main camera first and at most 64 views. They come from the entities, never from the cache or from glTF cameras.
 - **Environment.** The first `DirectionalLight` and `HdriSky` set the `env.sun.*` and `env.hdri.*` cvars on the Scene layer, which the registry replaces atomically when the scene opens. A scene with no `HdriSky` uses the physically based sky.
-- **Compiled world.** Models import once per asset and are placed once per `Mesh` entity. The compiled-world product is keyed on each placement's model product key and world matrix, so moving or changing a model entity rebuilds it and changing a camera or the sun doesn't.
+- **Models.** Each model imports once per asset, from its `mdl_c` product when the cache has one, and is placed once per `Mesh` entity at that entity's world matrix.
 
 ## Other docs
 

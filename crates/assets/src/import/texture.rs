@@ -165,44 +165,6 @@ impl Importer {
         reservation.shrink_to(compiled_texture_bytes(&texture));
         Ok(TextureImport { key, from_cache: false, texture, note, reservation })
     }
-
-    pub fn load_cached_texture(
-        &self,
-        key: ProductKey,
-        cancel: &CancelToken,
-    ) -> Result<Option<TextureImport>, ImportError> {
-        if cancel.is_canceled() {
-            return Err(ImportError::Canceled);
-        }
-        let Some(cache) = self.cache.as_ref() else {
-            return Ok(None);
-        };
-        let mut reservation =
-            self.budget.reserve(CACHED_TEXTURE_BYTES, cancel).map_err(budget_error)?;
-        match cache.read(ProductKind::Texture, key) {
-            Ok(Some(bytes)) => match CompiledTexture::from_bytes(&bytes) {
-                Ok(texture) => {
-                    reservation.shrink_to(compiled_texture_bytes(&texture));
-                    Ok(Some(TextureImport {
-                        key: Some(key),
-                        from_cache: true,
-                        texture,
-                        note: None,
-                        reservation,
-                    }))
-                }
-                Err(error) => {
-                    self.cache_failed(&error);
-                    Ok(None)
-                }
-            },
-            Ok(None) => Ok(None),
-            Err(error) => {
-                self.cache_failed(&error);
-                Ok(None)
-            }
-        }
-    }
 }
 
 fn read_file_header(path: &Path) -> Result<ImageHeader, ImportError> {

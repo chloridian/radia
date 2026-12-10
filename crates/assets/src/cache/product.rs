@@ -454,22 +454,4 @@ mod tests {
         assert_eq!(report, EvictReport::default());
         assert!(old_extension.exists());
     }
-
-    #[test]
-    fn evict_recognizes_world_products() {
-        let dir = TempDir::new();
-        let cache = dir.cache();
-        let kinds = [ProductKind::World, ProductKind::WorldNode];
-        for (index, kind) in kinds.into_iter().enumerate() {
-            let payload = vec![index as u8; 16];
-            let product_key = ProductKey::from_bytes([index as u8 + 1; 32]);
-            cache.write(kind, product_key, &payload).expect("writing failed");
-            assert_eq!(cache.read(kind, product_key).expect("reading failed"), Some(payload));
-        }
-        let report = cache.evict(0, &HashSet::new()).expect("evicting failed");
-        assert_eq!(
-            report,
-            EvictReport { removed_files: 2, removed_bytes: stored_bytes(16) * 2, kept_bytes: 0 }
-        );
-    }
 }

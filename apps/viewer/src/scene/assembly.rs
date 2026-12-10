@@ -2,8 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use assets::{
     AlphaMode, BlockFormat, CompiledLevel, CompiledModel, CompiledPrimitive, CompiledTexture,
-    CompiledWorldNode, Material as AssetMaterial, MaterialTextures, ModelImport, NodeMaterial,
-    NodeTexture, ProductKey, TextureJob,
+    Material as AssetMaterial, MaterialTextures, ModelImport, TextureJob,
 };
 use glam::{Mat4, Vec3};
 use render::{
@@ -18,7 +17,7 @@ pub struct SceneAssembly {
     next_mesh: u32,
     next_material: u32,
     next_texture: u32,
-    textures: HashMap<TextureKey, TextureState>,
+    textures: HashMap<TextureJob, TextureState>,
     materials: Vec<MaterialEntry>,
     default_material: Option<MaterialId>,
 }
@@ -57,22 +56,18 @@ impl SceneAssembly {
 
             for job in [&base_color, &normal, &roughness_metallic, &occlusion].into_iter().flatten()
             {
-                if register_texture_key(
-                    &self.textures,
-                    &mut new_textures,
-                    &mut next_texture,
-                    &TextureKey::Job(job.clone()),
-                )? {
+                if register_texture_key(&self.textures, &mut new_textures, &mut next_texture, job)?
+                {
                     texture_jobs.push(job.clone());
                 }
             }
 
             let entry = MaterialEntry {
                 factors: material_factors(material),
-                base_color: base_color.map(TextureKey::Job),
-                normal: normal.map(TextureKey::Job),
-                roughness_metallic: roughness_metallic.map(TextureKey::Job),
-                occlusion: occlusion.map(TextureKey::Job),
+                base_color,
+                normal,
+                roughness_metallic,
+                occlusion,
             };
             new_materials.push((id, entry));
             material_slots.push(MaterialSlot::Assigned(id));
@@ -189,139 +184,9 @@ impl SceneAssembly {
         })
     }
 
-    pub fn add_world_node(
-        &mut self,
-        world: &mut World,
-        node: &CompiledWorldNode,
-    ) -> Result<(SceneChanges, Vec<ProductKey>), AssemblyError> {
-        let mut next_mesh = self.next_mesh;
-        let mut next_material = self.next_material;
-        let mut next_texture = self.next_texture;
-        let mut new_textures = HashMap::new();
-        let mut texture_keys = Vec::new();
-        let mut material_slots = Vec::with_capacity(node.materials.len());
-        let mut new_materials = Vec::with_capacity(node.materials.len());
-
-        for material in &node.materials {
-            if matches!(material.alpha_mode, AlphaMode::Blend) {
-                material_slots.push(MaterialSlot::Blend);
-                continue;
-            }
-            let id = next_material_id(&mut next_material)?;
-            let base_color = resolve_node_texture(&node.textures, material.base_color_texture);
-            let normal = resolve_node_texture(&node.textures, material.normal_texture);
-            let roughness_metallic =
-                resolve_node_texture(&node.textures, material.roughness_metallic_texture);
-            let occlusion = resolve_node_texture(&node.textures, material.occlusion_texture);
-
-            for &key in
-                [&base_color, &normal, &roughness_metallic, &occlusion].into_iter().flatten()
-            {
-                if register_texture_key(
-                    &self.textures,
-                    &mut new_textures,
-                    &mut next_texture,
-                    &TextureKey::Cached(key),
-                )? {
-                    texture_keys.push(key);
-                }
-            }
-
-            let entry = MaterialEntry {
-                factors: node_material_factors(material),
-                base_color: base_color.map(TextureKey::Cached),
-                normal: normal.map(TextureKey::Cached),
-                roughness_metallic: roughness_metallic.map(TextureKey::Cached),
-                occlusion: occlusion.map(TextureKey::Cached),
-            };
-            new_materials.push((id, entry));
-            material_slots.push(MaterialSlot::Assigned(id));
-        }
-
-        let mut meshes = Vec::new();
-        let mut mesh_primitives = Vec::with_capacity(node.meshes.len());
-        for mesh in &node.meshes {
-            let mut primitive_ids = Vec::with_capacity(mesh.primitives.len());
-            for primitive in &mesh.primitives {
-                let mesh_id = next_mesh_id(&mut next_mesh)?;
-                meshes.push((mesh_id, convert_mesh(primitive)));
-                primitive_ids.push(mesh_id);
-            }
-            mesh_primitives.push(primitive_ids);
-        }
-
-        self.next_mesh = next_mesh;
-        self.next_material = next_material;
-        self.next_texture = next_texture;
-        self.textures.extend(new_textures);
-
-        let mut materials = Vec::with_capacity(new_materials.len());
-        for (id, entry) in new_materials {
-            let resolved = self.resolve(&entry);
-            self.materials.push(entry);
-            materials.push((id, resolved));
-        }
-
-        let mut objects = Vec::new();
-        for object in &node.objects {
-            let Some(&MaterialSlot::Assigned(material)) =
-                usize::try_from(object.material).ok().and_then(|index| material_slots.get(index))
-            else {
-                continue;
-            };
-            let Some(primitive_ids) =
-                usize::try_from(object.mesh).ok().and_then(|index| mesh_primitives.get(index))
-            else {
-                continue;
-            };
-            let Ok(transform) = instance_transform(object.transform) else {
-                continue;
-            };
-            let matrix = transform.matrix();
-            for &mesh in primitive_ids {
-                world.spawn(
-                    transform,
-                    Model { mesh: MeshKey::new(mesh.0), material: MaterialKey::new(material.0) },
-                );
-                objects.push(SceneObject {
-                    transform: matrix,
-                    mesh,
-                    material,
-                    mobility: Mobility::Static,
-                });
-            }
-        }
-
-        Ok((SceneChanges { meshes, textures: Vec::new(), materials, objects }, texture_keys))
-    }
-
     pub fn add_texture(
         &mut self,
-        job: &TextureJob,
-        texture: CompiledTexture,
-    ) -> Option<SceneChanges> {
-        self.add_texture_key(&TextureKey::Job(job.clone()), texture)
-    }
-
-    pub fn fail_texture(&mut self, job: &TextureJob) -> SceneChanges {
-        self.fail_texture_key(&TextureKey::Job(job.clone()))
-    }
-
-    pub fn add_cached_texture(
-        &mut self,
-        key: ProductKey,
-        texture: CompiledTexture,
-    ) -> Option<SceneChanges> {
-        self.add_texture_key(&TextureKey::Cached(key), texture)
-    }
-
-    pub fn fail_cached_texture(&mut self, key: ProductKey) -> SceneChanges {
-        self.fail_texture_key(&TextureKey::Cached(key))
-    }
-
-    fn add_texture_key(
-        &mut self,
-        key: &TextureKey,
+        key: &TextureJob,
         texture: CompiledTexture,
     ) -> Option<SceneChanges> {
         let state = self.textures.get_mut(key)?;
@@ -337,7 +202,7 @@ impl SceneAssembly {
         })
     }
 
-    fn fail_texture_key(&mut self, key: &TextureKey) -> SceneChanges {
+    pub fn fail_texture(&mut self, key: &TextureJob) -> SceneChanges {
         let Some(state) = self.textures.get_mut(key) else {
             return SceneChanges::default();
         };
@@ -368,14 +233,14 @@ impl SceneAssembly {
         }
     }
 
-    fn ready_texture(&self, key: Option<&TextureKey>) -> Option<TextureId> {
+    fn ready_texture(&self, key: Option<&TextureJob>) -> Option<TextureId> {
         match self.textures.get(key?) {
             Some(&TextureState::Ready(id)) => Some(id),
             _ => None,
         }
     }
 
-    fn resolved_materials_using(&self, key: &TextureKey) -> Vec<(MaterialId, Material)> {
+    fn resolved_materials_using(&self, key: &TextureJob) -> Vec<(MaterialId, Material)> {
         self.materials
             .iter()
             .enumerate()
@@ -429,12 +294,6 @@ pub enum AssemblyError {
     IdsExhausted,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum TextureKey {
-    Job(TextureJob),
-    Cached(ProductKey),
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TextureState {
     Waiting(TextureId),
@@ -445,14 +304,14 @@ enum TextureState {
 #[derive(Debug)]
 struct MaterialEntry {
     factors: Material,
-    base_color: Option<TextureKey>,
-    normal: Option<TextureKey>,
-    roughness_metallic: Option<TextureKey>,
-    occlusion: Option<TextureKey>,
+    base_color: Option<TextureJob>,
+    normal: Option<TextureJob>,
+    roughness_metallic: Option<TextureJob>,
+    occlusion: Option<TextureJob>,
 }
 
 impl MaterialEntry {
-    fn uses(&self, key: &TextureKey) -> bool {
+    fn uses(&self, key: &TextureJob) -> bool {
         self.base_color.as_ref() == Some(key)
             || self.normal.as_ref() == Some(key)
             || self.roughness_metallic.as_ref() == Some(key)
@@ -486,10 +345,10 @@ fn next_material_id(next_material: &mut u32) -> Result<MaterialId, AssemblyError
 }
 
 fn register_texture_key(
-    existing: &HashMap<TextureKey, TextureState>,
-    pending: &mut HashMap<TextureKey, TextureState>,
+    existing: &HashMap<TextureJob, TextureState>,
+    pending: &mut HashMap<TextureJob, TextureState>,
     next_texture: &mut u32,
-    key: &TextureKey,
+    key: &TextureJob,
 ) -> Result<bool, AssemblyError> {
     if existing.contains_key(key) || pending.contains_key(key) {
         return Ok(false);
@@ -508,32 +367,12 @@ fn resolve_job(textures: &[TextureJob], index: Option<usize>) -> Option<TextureJ
     textures.get(index?).cloned()
 }
 
-fn resolve_node_texture(textures: &[NodeTexture], index: Option<u32>) -> Option<ProductKey> {
-    let index = usize::try_from(index?).ok()?;
-    textures.get(index).map(|texture| texture.key)
-}
-
 fn material_factors(material: &AssetMaterial) -> Material {
     let [r, g, b, _] = material.base_color_factor;
     Material {
         base_color: Vec3::new(clamp_unit(r), clamp_unit(g), clamp_unit(b)),
         metallic: clamp_unit(material.metallic_factor),
         roughness: clamp_roughness(material.roughness_factor),
-        normal_scale: finite_or_one(material.normal_scale),
-        occlusion_strength: clamp_unit(material.occlusion_strength),
-        base_color_texture: None,
-        normal_texture: None,
-        roughness_metallic_texture: None,
-        occlusion_texture: None,
-    }
-}
-
-fn node_material_factors(material: &NodeMaterial) -> Material {
-    let [r, g, b, _] = material.base_color;
-    Material {
-        base_color: Vec3::new(clamp_unit(r), clamp_unit(g), clamp_unit(b)),
-        metallic: clamp_unit(material.metallic),
-        roughness: clamp_roughness(material.roughness),
         normal_scale: finite_or_one(material.normal_scale),
         occlusion_strength: clamp_unit(material.occlusion_strength),
         base_color_texture: None,

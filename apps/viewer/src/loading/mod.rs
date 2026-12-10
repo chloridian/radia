@@ -326,14 +326,10 @@ impl Loader {
         self.cancel_active();
         let open = self.next_open_id();
         let id = self.next_scene_id();
-        let load = SceneLoad::start(
-            id,
-            &scene,
-            entities.clone(),
-            self.budget.clone(),
-            world,
-            |scene_id, cancel, job| self.workers.submit(scene_id, cancel, job),
-        );
+        let load =
+            SceneLoad::start(id, &scene, entities.clone(), world, |scene_id, cancel, job| {
+                self.workers.submit(scene_id, cancel, job)
+            });
         let views = views::from_scene(&scene.file, world);
         self.active = ActiveScene::File(Box::new(FileScene {
             open,
@@ -416,11 +412,6 @@ impl Loader {
         }
         if received == MAX_RECEIVE_PER_PUMP {
             (self.wake)();
-        }
-        if let ActiveScene::File(scene) = &mut self.active
-            && let Some(load) = &mut scene.load
-        {
-            load.yield_budget_to_imports();
         }
     }
 
@@ -539,7 +530,6 @@ impl Loader {
                         id,
                         &scene.scene,
                         scene.entities.clone(),
-                        self.budget.clone(),
                         world,
                         |scene_id, cancel, job| self.workers.submit(scene_id, cancel, job),
                     );
