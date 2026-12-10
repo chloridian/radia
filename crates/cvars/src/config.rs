@@ -123,6 +123,29 @@ pub(crate) struct Scalability {
 }
 
 impl Scalability {
+    pub(crate) fn resolve<T>(
+        &self,
+        vars: &[Var<T>],
+        layers: &[Layers],
+    ) -> Result<Vec<Option<Value>>, SetError> {
+        let mut scaled: Vec<Option<Value>> = vec![None; vars.len()];
+        let preset = level_of(vars, layers, self.preset_var, None, self.default_preset)?;
+        for (index, value) in self.presets.get(preset) {
+            put(&mut scaled, *index, value);
+        }
+        let direct: Vec<bool> = scaled.iter().map(Option::is_some).collect();
+        for group in &self.groups {
+            let from_preset = scaled.get(group.var).and_then(Option::as_ref);
+            let level = level_of(vars, layers, group.var, from_preset, group.default)?;
+            for (index, value) in group.levels.get(level) {
+                if !direct.get(*index).copied().unwrap_or(false) {
+                    put(&mut scaled, *index, value);
+                }
+            }
+        }
+        Ok(scaled)
+    }
+
     fn parse<T: Copy>(
         checker: &mut Checker<'_, T>,
         mut declared: T,
@@ -145,29 +168,6 @@ impl Scalability {
             ultra: parse_preset(checker, Level::Ultra, ultra)?,
         };
         Ok(Self { groups, presets, preset_var, default_preset })
-    }
-
-    pub(crate) fn resolve<T>(
-        &self,
-        vars: &[Var<T>],
-        layers: &[Layers],
-    ) -> Result<Vec<Option<Value>>, SetError> {
-        let mut scaled: Vec<Option<Value>> = vec![None; vars.len()];
-        let preset = level_of(vars, layers, self.preset_var, None, self.default_preset)?;
-        for (index, value) in self.presets.get(preset) {
-            put(&mut scaled, *index, value);
-        }
-        let direct: Vec<bool> = scaled.iter().map(Option::is_some).collect();
-        for group in &self.groups {
-            let from_preset = scaled.get(group.var).and_then(Option::as_ref);
-            let level = level_of(vars, layers, group.var, from_preset, group.default)?;
-            for (index, value) in group.levels.get(level) {
-                if !direct.get(*index).copied().unwrap_or(false) {
-                    put(&mut scaled, *index, value);
-                }
-            }
-        }
-        Ok(scaled)
     }
 }
 

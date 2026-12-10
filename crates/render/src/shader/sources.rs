@@ -44,20 +44,6 @@ impl Sources {
         }
     }
 
-    pub(crate) fn wgsl(&self, program: &Program) -> Result<&str, ShaderError> {
-        #[cfg(debug_assertions)]
-        {
-            self.compiled
-                .get(program.file)
-                .map(|compiled| &*compiled.wgsl)
-                .ok_or_else(|| ShaderError::pipeline(program.name, "the program wasn't compiled"))
-        }
-        #[cfg(not(debug_assertions))]
-        {
-            Ok(program.wgsl)
-        }
-    }
-
     #[cfg(debug_assertions)]
     pub(crate) fn rebuild(previous: Option<&Self>, tree: Arc<Tree>) -> Result<Self, ShaderError> {
         let started = Instant::now();
@@ -86,6 +72,25 @@ impl Sources {
         Ok(Self { tree, compiled })
     }
 
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn from_tree(tree: Arc<Tree>) -> Self {
+        Self { tree, compiled: HashMap::new() }
+    }
+
+    pub(crate) fn wgsl(&self, program: &Program) -> Result<&str, ShaderError> {
+        #[cfg(debug_assertions)]
+        {
+            self.compiled
+                .get(program.file)
+                .map(|compiled| &*compiled.wgsl)
+                .ok_or_else(|| ShaderError::pipeline(program.name, "the program wasn't compiled"))
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            Ok(program.wgsl)
+        }
+    }
+
     #[cfg(debug_assertions)]
     pub(crate) fn tree(&self) -> &Arc<Tree> {
         &self.tree
@@ -99,11 +104,6 @@ impl Sources {
                 .iter()
                 .any(|dependency| changed.iter().any(|file| dependency.ends_with(file)))
         })
-    }
-
-    #[cfg(all(test, debug_assertions))]
-    pub(crate) fn from_tree(tree: Arc<Tree>) -> Self {
-        Self { tree, compiled: HashMap::new() }
     }
 }
 

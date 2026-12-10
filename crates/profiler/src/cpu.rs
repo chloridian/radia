@@ -112,6 +112,14 @@ impl CpuFrame {
         Self { spans: spans.into(), dropped: 0 }
     }
 
+    pub fn total_work(&self) -> Duration {
+        self.spans
+            .iter()
+            .filter(|span| span.depth == 0 && !span.is_wait())
+            .map(Span::duration)
+            .sum()
+    }
+
     pub fn spans(&self) -> &[Span] {
         &self.spans
     }
@@ -126,14 +134,6 @@ impl CpuFrame {
 
     pub fn end(&self) -> Option<u64> {
         self.spans.iter().map(Span::end).max()
-    }
-
-    pub fn total_work(&self) -> Duration {
-        self.spans
-            .iter()
-            .filter(|span| span.depth == 0 && !span.is_wait())
-            .map(Span::duration)
-            .sum()
     }
 }
 

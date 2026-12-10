@@ -105,18 +105,6 @@ impl McpServer {
         Ok(Self { requests, shutdown, exit, thread: Some(thread) })
     }
 
-    pub fn address(&self) -> SocketAddr {
-        LISTEN_ADDRESS
-    }
-
-    pub fn next(&self) -> Option<Pending> {
-        self.requests.try_recv().ok()
-    }
-
-    pub fn exited(&self) -> Option<&str> {
-        self.exit.get().map(String::as_str)
-    }
-
     pub fn close(&mut self, limit: Duration) {
         self.shutdown.cancel();
         let deadline = Instant::now() + limit;
@@ -138,6 +126,18 @@ impl McpServer {
         {
             error!("the MCP thread panicked");
         }
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        LISTEN_ADDRESS
+    }
+
+    pub fn next(&self) -> Option<Pending> {
+        self.requests.try_recv().ok()
+    }
+
+    pub fn exited(&self) -> Option<&str> {
+        self.exit.get().map(String::as_str)
     }
 }
 

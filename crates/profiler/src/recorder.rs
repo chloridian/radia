@@ -62,10 +62,6 @@ impl Profiler {
         }
     }
 
-    pub fn recording(&self) -> bool {
-        self.recording
-    }
-
     pub fn set_recording(&mut self, recording: bool) {
         self.recording = recording;
     }
@@ -124,6 +120,10 @@ impl Profiler {
         for (frame, gpu) in profile.gpu_results {
             self.history.gpu_arrived(frame, gpu);
         }
+    }
+
+    pub fn recording(&self) -> bool {
+        self.recording
     }
 
     pub fn history(&self) -> &History {

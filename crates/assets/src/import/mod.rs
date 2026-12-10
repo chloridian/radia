@@ -44,6 +44,15 @@ impl Importer {
         Self { cache, budget, cache_warned: AtomicBool::new(false) }
     }
 
+    pub fn evict_cache(&self, budget_bytes: u64, keep: &HashSet<(ProductKind, ProductKey)>) {
+        let Some(cache) = self.cache.as_ref() else {
+            return;
+        };
+        if let Err(error) = cache.evict(budget_bytes, keep) {
+            self.cache_failed(&error);
+        }
+    }
+
     pub fn budget(&self) -> &CpuBudget {
         &self.budget
     }
@@ -69,15 +78,6 @@ impl Importer {
             }
         }
         Some(ProductKey::derive(&hashes, version, settings))
-    }
-
-    pub fn evict_cache(&self, budget_bytes: u64, keep: &HashSet<(ProductKind, ProductKey)>) {
-        let Some(cache) = self.cache.as_ref() else {
-            return;
-        };
-        if let Err(error) = cache.evict(budget_bytes, keep) {
-            self.cache_failed(&error);
-        }
     }
 }
 

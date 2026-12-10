@@ -115,10 +115,6 @@ impl<O: Overlay> RenderThread<O> {
         })
     }
 
-    pub fn receive(&self) -> Option<FromRender> {
-        self.receiver.try_recv().ok()
-    }
-
     pub fn exited(&self) -> Option<ThreadExit> {
         match self.exit.try_recv() {
             Ok(exit) => Some(exit),
@@ -141,6 +137,10 @@ impl<O: Overlay> RenderThread<O> {
             }
             Err(RecvTimeoutError::Timeout) => CloseOutcome::TimedOut,
         }
+    }
+
+    pub fn receive(&self) -> Option<FromRender> {
+        self.receiver.try_recv().ok()
     }
 }
 

@@ -61,19 +61,19 @@ impl FrameClock {
         true
     }
 
+    pub fn wake_at(&self) -> Option<Instant> {
+        if self.generation.is_none() || self.waiting.is_some() {
+            return None;
+        }
+        self.wake_at
+    }
+
     pub fn is_waiting(&self) -> bool {
         self.waiting.is_some()
     }
 
     pub fn next_frame(&self) -> FrameId {
         self.next
-    }
-
-    pub fn wake_at(&self) -> Option<Instant> {
-        if self.generation.is_none() || self.waiting.is_some() {
-            return None;
-        }
-        self.wake_at
     }
 }
 

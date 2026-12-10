@@ -21,18 +21,6 @@ impl CpuBudget {
         }))
     }
 
-    pub fn total(&self) -> u64 {
-        self.0.total
-    }
-
-    pub fn in_use(&self) -> u64 {
-        self.lock().used
-    }
-
-    pub fn has_waiters(&self) -> bool {
-        self.lock().waiters > 0
-    }
-
     pub fn reserve(&self, bytes: u64, cancel: &CancelToken) -> Result<Reservation, BudgetError> {
         if bytes > self.0.total {
             return Err(BudgetError::TooLarge { requested: bytes, total: self.0.total });
@@ -61,6 +49,18 @@ impl CpuBudget {
             state.waiters = state.waiters.saturating_sub(1);
         }
         result
+    }
+
+    pub fn total(&self) -> u64 {
+        self.0.total
+    }
+
+    pub fn in_use(&self) -> u64 {
+        self.lock().used
+    }
+
+    pub fn has_waiters(&self) -> bool {
+        self.lock().waiters > 0
     }
 
     pub fn try_reserve(&self, bytes: u64) -> Option<Reservation> {
@@ -113,15 +113,15 @@ pub struct Reservation {
 }
 
 impl Reservation {
-    pub fn bytes(&self) -> u64 {
-        self.bytes
-    }
-
     pub fn shrink_to(&mut self, bytes: u64) {
         let target = bytes.min(self.bytes);
         let diff = self.bytes - target;
         self.bytes = target;
         self.budget.release(diff);
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bytes
     }
 }
 

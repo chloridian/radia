@@ -54,10 +54,6 @@ pub struct Hierarchy {
 }
 
 impl Hierarchy {
-    pub fn selected_span(&self) -> Option<&'static str> {
-        self.selected.as_ref().and_then(|path| path.last().map(|&(name, _)| name))
-    }
-
     pub fn clear_selection(&mut self) {
         self.selected = None;
     }
@@ -187,6 +183,10 @@ impl Hierarchy {
         }
         super::details_menu(ui, header, menu, details);
         self.thread_menu(ui, header);
+    }
+
+    pub fn selected_span(&self) -> Option<&'static str> {
+        self.selected.as_ref().and_then(|path| path.last().map(|&(name, _)| name))
     }
 
     fn thread_menu(&mut self, ui: &egui::Ui, header: Rect) {

@@ -30,10 +30,6 @@ impl Ui {
         self.input.on_window_event(window, event).consumed
     }
 
-    pub fn repaint_delay(&self) -> Duration {
-        self.repaint_delay
-    }
-
     pub fn overlay_done(&mut self, error: Option<OverlayError>) {
         if let Some(error) = &error
             && self.overlay_error.as_ref() != Some(error)
@@ -64,6 +60,10 @@ impl Ui {
             pixels_per_point: output.pixels_per_point,
         };
         UiFrame { primitives, textures, screen }
+    }
+
+    pub fn repaint_delay(&self) -> Duration {
+        self.repaint_delay
     }
 }
 

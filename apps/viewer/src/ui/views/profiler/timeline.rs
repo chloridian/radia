@@ -77,10 +77,6 @@ pub struct Timeline {
 }
 
 impl Timeline {
-    pub fn selected_span(&self) -> Option<&'static str> {
-        self.selected.filter(|(key, _)| key.thread != GPU_LANE_INDEX).map(|(_, name)| name)
-    }
-
     pub fn clear_selection(&mut self) {
         self.selected = None;
     }
@@ -229,6 +225,10 @@ impl Timeline {
             block_tooltip(ui, block, &lanes, anchor, points);
         }
         super::details_menu(ui, rect, menu, details);
+    }
+
+    pub fn selected_span(&self) -> Option<&'static str> {
+        self.selected.filter(|(key, _)| key.thread != GPU_LANE_INDEX).map(|(_, name)| name)
     }
 }
 

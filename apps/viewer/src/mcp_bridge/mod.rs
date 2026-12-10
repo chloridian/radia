@@ -64,14 +64,6 @@ impl McpBridge {
         }
     }
 
-    pub fn quit_requested(&self) -> bool {
-        self.quit
-    }
-
-    pub fn has_changes(&self) -> bool {
-        !self.changes.is_empty()
-    }
-
     pub fn close(&mut self) {
         for pending in self.changes.drain(..) {
             pending.reply(Err(ToolError::Closed));
@@ -174,6 +166,14 @@ impl McpBridge {
             record_result(&mut self.results, id, status.clone());
             pending.reply(Ok(Reply::Change(id, status)));
         }
+    }
+
+    pub fn quit_requested(&self) -> bool {
+        self.quit
+    }
+
+    pub fn has_changes(&self) -> bool {
+        !self.changes.is_empty()
     }
 
     fn status(&self, id: ChangeId) -> ChangeStatus {

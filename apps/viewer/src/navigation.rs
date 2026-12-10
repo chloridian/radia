@@ -113,22 +113,6 @@ impl Navigation {
         self.pivot_distance = START_PIVOT_DISTANCE;
     }
 
-    pub fn camera(&self, fov_y: f32) -> Camera {
-        Camera { position: self.position, rotation: self.rotation(), fov_y }
-    }
-
-    pub fn speed(&self) -> f32 {
-        self.speed
-    }
-
-    pub fn position(&self) -> Vec3 {
-        self.position
-    }
-
-    pub fn dragging(&self) -> bool {
-        self.action != Action::Idle
-    }
-
     pub fn key(&mut self, key: KeyCode, pressed: bool) {
         if let Some(slot) = self.held.slot(key) {
             *slot = pressed;
@@ -223,6 +207,22 @@ impl Navigation {
             }
         };
         self.position = self.limit(self.position + self.rotation() * displacement);
+    }
+
+    pub fn camera(&self, fov_y: f32) -> Camera {
+        Camera { position: self.position, rotation: self.rotation(), fov_y }
+    }
+
+    pub fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    pub fn position(&self) -> Vec3 {
+        self.position
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.action != Action::Idle
     }
 
     fn start(&mut self, button: MouseButton, pointer_y: f32) {

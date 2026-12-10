@@ -246,14 +246,6 @@ impl<T: Copy + Default + 'static> Registry<T> {
 }
 
 impl<T: Copy + 'static> Registry<T> {
-    pub fn settings(&self) -> &T {
-        &self.settings
-    }
-
-    pub fn defaults(&self) -> &T {
-        &self.defaults
-    }
-
     pub fn set<N: AsRef<str>>(
         &mut self,
         layer: Layer,
@@ -339,10 +331,6 @@ impl<T: Copy + 'static> Registry<T> {
         text
     }
 
-    pub fn user_revision(&self) -> u64 {
-        self.user_revision
-    }
-
     pub fn set_changed(&mut self, layer: Layer, edited: &T) -> Result<(), SetError> {
         let (mut current, mut edited) = (self.settings, *edited);
         let mut layers = self.layers.clone();
@@ -393,10 +381,6 @@ impl<T: Copy + 'static> Registry<T> {
         self.commit(layers)
     }
 
-    pub fn layer(&self, layer: Layer) -> LayerValues {
-        LayerValues(self.layers.iter().map(|layered| layered.get(layer).cloned()).collect())
-    }
-
     pub fn restore(&mut self, layer: Layer, values: LayerValues) -> Result<(), SetError> {
         let mut layers = self.layers.clone();
         for (layered, value) in layers.iter_mut().zip(values.0) {
@@ -420,6 +404,22 @@ impl<T: Copy + 'static> Registry<T> {
                 source: layered.source(scaled.is_some()),
             })
             .collect()
+    }
+
+    pub fn settings(&self) -> &T {
+        &self.settings
+    }
+
+    pub fn defaults(&self) -> &T {
+        &self.defaults
+    }
+
+    pub fn user_revision(&self) -> u64 {
+        self.user_revision
+    }
+
+    pub fn layer(&self, layer: Layer) -> LayerValues {
+        LayerValues(self.layers.iter().map(|layered| layered.get(layer).cloned()).collect())
     }
 
     fn parse_entry(

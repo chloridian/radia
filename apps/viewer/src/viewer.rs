@@ -313,14 +313,6 @@ impl Viewer {
         deadlines.into_iter().flatten().min()
     }
 
-    pub fn quit_requested(&self) -> bool {
-        self.mcp.quit_requested()
-    }
-
-    pub fn is_main(&self, id: WindowId) -> bool {
-        self.window.id() == id
-    }
-
     pub fn window_event(&mut self, id: WindowId, event: &WindowEvent) {
         if self.profiler_window.owns(id) {
             if !self.benchmark.is_running() && self.profiler_window.window_event(event) {
@@ -569,6 +561,14 @@ impl Viewer {
             Some(ThreadExit::Failed(message)) => Err(message),
             Some(ThreadExit::Panicked) => Err("the render thread panicked".to_owned()),
         }
+    }
+
+    pub fn quit_requested(&self) -> bool {
+        self.mcp.quit_requested()
+    }
+
+    pub fn is_main(&self, id: WindowId) -> bool {
+        self.window.id() == id
     }
 
     fn ready(&mut self, ready: &Ready, now: Instant) -> Result<(), String> {

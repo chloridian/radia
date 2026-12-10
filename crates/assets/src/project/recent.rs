@@ -44,14 +44,6 @@ impl RecentProjects {
         recent
     }
 
-    pub fn most_recent(&self) -> Option<&Path> {
-        self.roots.first().map(PathBuf::as_path)
-    }
-
-    pub fn entries(&self) -> &[PathBuf] {
-        &self.roots
-    }
-
     pub fn record(&mut self, root: PathBuf) {
         self.roots.retain(|existing| *existing != root);
         self.roots.insert(0, root);
@@ -68,6 +60,14 @@ impl RecentProjects {
         let bytes = serde_json::to_vec(&self.roots)
             .map_err(|error| CacheError::Io { path: path.to_owned(), source: error.into() })?;
         cache::write_atomic(path, &[&bytes])
+    }
+
+    pub fn most_recent(&self) -> Option<&Path> {
+        self.roots.first().map(PathBuf::as_path)
+    }
+
+    pub fn entries(&self) -> &[PathBuf] {
+        &self.roots
     }
 }
 

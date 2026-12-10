@@ -73,6 +73,52 @@ impl AssetWorkers {
         Self::start_with(importer, count, wake, HANDOFF_CAPACITY)
     }
 
+    pub fn submit(
+        &self,
+        scene: SceneId,
+        cancel: &CancelToken,
+        job: Job,
+    ) -> Result<(), SubmitError> {
+        let mut queue = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if queue.closed {
+            return Err(SubmitError::Closed);
+        }
+        if queue.jobs.len() >= JOB_CAPACITY {
+            return Err(SubmitError::Full);
+        }
+        queue.jobs.push_back(Queued { scene, cancel: cancel.clone(), job });
+        self.shared.ready.notify_one();
+        Ok(())
+    }
+
+    pub fn close(mut self, limit: Duration) -> CloseOutcome {
+        stop_queue(&self.shared);
+        let deadline = Instant::now().checked_add(limit);
+        for _ in 0..self.handles.len() {
+            let remaining = deadline
+                .map_or(limit, |deadline| deadline.saturating_duration_since(Instant::now()));
+            match self.exit.recv_timeout(remaining) {
+                Ok(()) => {}
+                Err(RecvTimeoutError::Timeout) => return CloseOutcome::TimedOut,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        for handle in self.handles.drain(..) {
+            if handle.join().is_err() {
+                error!("asset worker thread panicked");
+            }
+        }
+        CloseOutcome::Stopped
+    }
+
+    pub fn importer(&self) -> &Importer {
+        &self.shared.importer
+    }
+
+    pub fn panicked_jobs(&self) -> u64 {
+        self.shared.panicked_jobs.load(Ordering::Relaxed)
+    }
+
     fn start_with(
         importer: Importer,
         count: usize,
@@ -112,52 +158,6 @@ impl AssetWorkers {
             }
         }
         Ok((Self { shared, exit: exit_rx, handles }, handoff_rx))
-    }
-
-    pub fn submit(
-        &self,
-        scene: SceneId,
-        cancel: &CancelToken,
-        job: Job,
-    ) -> Result<(), SubmitError> {
-        let mut queue = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        if queue.closed {
-            return Err(SubmitError::Closed);
-        }
-        if queue.jobs.len() >= JOB_CAPACITY {
-            return Err(SubmitError::Full);
-        }
-        queue.jobs.push_back(Queued { scene, cancel: cancel.clone(), job });
-        self.shared.ready.notify_one();
-        Ok(())
-    }
-
-    pub fn importer(&self) -> &Importer {
-        &self.shared.importer
-    }
-
-    pub fn panicked_jobs(&self) -> u64 {
-        self.shared.panicked_jobs.load(Ordering::Relaxed)
-    }
-
-    pub fn close(mut self, limit: Duration) -> CloseOutcome {
-        stop_queue(&self.shared);
-        let deadline = Instant::now().checked_add(limit);
-        for _ in 0..self.handles.len() {
-            let remaining = deadline
-                .map_or(limit, |deadline| deadline.saturating_duration_since(Instant::now()));
-            match self.exit.recv_timeout(remaining) {
-                Ok(()) => {}
-                Err(RecvTimeoutError::Timeout) => return CloseOutcome::TimedOut,
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-        }
-        for handle in self.handles.drain(..) {
-            if handle.join().is_err() {
-                error!("asset worker thread panicked");
-            }
-        }
-        CloseOutcome::Stopped
     }
 }
 

@@ -1094,35 +1094,6 @@ impl GpuScene {
         pass.dispatch_workgroups(count.div_ceil(CULL_WORKGROUP_SIZE), 1, 1);
     }
 
-    fn write_shadow_cull_params(
-        &self,
-        gpu: &Gpu,
-        encoder: &mut wgpu::CommandEncoder,
-        (buffer, cascade_modes): (&wgpu::Buffer, [CascadeCullMode; MAX_SHADOW_CASCADES]),
-        planes: &[[[f32; 4]; 6]; MAX_SHADOW_CASCADES],
-        texel_sizes: [f32; MAX_SHADOW_CASCADES],
-    ) {
-        let count = self.object_count();
-        if count == 0 {
-            return;
-        }
-        let list_stride = u32::try_from(self.buffers.instance_capacity).unwrap_or(1);
-        let mut flags = 0u32;
-        if gpu.capabilities.multi_draw_indirect_count {
-            flags |= CULL_MULTI_DRAW_COUNT;
-        }
-        let params = ShadowCullParams {
-            planes: *planes,
-            texel_sizes,
-            object_count: count,
-            list_stride,
-            flags,
-            cascade_modes: pack_cascade_modes(cascade_modes),
-        };
-        gpu.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&params));
-        encoder.clear_buffer(&self.cull.shadow_draw_counts, 0, None);
-    }
-
     pub(crate) fn draw_shadow_indirect(
         &self,
         pass: &mut PassEncoder<'_>,
@@ -1227,6 +1198,35 @@ impl GpuScene {
         pass.set_vertex_buffer(1, self.geometry.attributes.slice(..));
         pass.set_index_buffer(self.geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
         self.draw_groups(pass, pipelines);
+    }
+
+    fn write_shadow_cull_params(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        (buffer, cascade_modes): (&wgpu::Buffer, [CascadeCullMode; MAX_SHADOW_CASCADES]),
+        planes: &[[[f32; 4]; 6]; MAX_SHADOW_CASCADES],
+        texel_sizes: [f32; MAX_SHADOW_CASCADES],
+    ) {
+        let count = self.object_count();
+        if count == 0 {
+            return;
+        }
+        let list_stride = u32::try_from(self.buffers.instance_capacity).unwrap_or(1);
+        let mut flags = 0u32;
+        if gpu.capabilities.multi_draw_indirect_count {
+            flags |= CULL_MULTI_DRAW_COUNT;
+        }
+        let params = ShadowCullParams {
+            planes: *planes,
+            texel_sizes,
+            object_count: count,
+            list_stride,
+            flags,
+            cascade_modes: pack_cascade_modes(cascade_modes),
+        };
+        gpu.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&params));
+        encoder.clear_buffer(&self.cull.shadow_draw_counts, 0, None);
     }
 
     fn draw_indirect_groups(

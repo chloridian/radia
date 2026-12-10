@@ -117,10 +117,6 @@ impl Benchmark {
         }
     }
 
-    pub fn needs_gpu_results(&self) -> bool {
-        matches!(self.state, State::Measured { .. } | State::Draining { .. })
-    }
-
     #[cfg(debug_assertions)]
     pub fn deadline(&self) -> Option<Instant> {
         match &self.state {
@@ -399,6 +395,10 @@ impl Benchmark {
                 FrameAction::None
             }
         }
+    }
+
+    pub fn needs_gpu_results(&self) -> bool {
+        matches!(self.state, State::Measured { .. } | State::Draining { .. })
     }
 
     fn take_saved(&mut self, next: State) -> Option<SavedState> {

@@ -21,46 +21,6 @@ pub enum TexturePayloadError {
 }
 
 impl CompiledTexture {
-    pub fn to_bytes(&self) -> Result<Vec<u8>, TexturePayloadError> {
-        let first = self.levels.first().ok_or(TexturePayloadError::BadSize)?;
-        if !size::valid_level0_side(first.width) || !size::valid_level0_side(first.height) {
-            return Err(TexturePayloadError::BadSize);
-        }
-        let expected_sizes = size::mip_sizes(first.width, first.height);
-        if self.levels.len() != expected_sizes.len() {
-            return Err(TexturePayloadError::BadSize);
-        }
-        let mut total_blocks = 0usize;
-        for (level, &(width, height)) in self.levels.iter().zip(&expected_sizes) {
-            let expected_len = level_block_bytes(self.format, width, height)
-                .ok_or(TexturePayloadError::BadSize)?;
-            if level.width != width || level.height != height || level.blocks.len() != expected_len
-            {
-                return Err(TexturePayloadError::BadSize);
-            }
-            total_blocks =
-                total_blocks.checked_add(expected_len).ok_or(TexturePayloadError::BadSize)?;
-        }
-        let total_bytes =
-            HEADER_BYTES.checked_add(total_blocks).ok_or(TexturePayloadError::BadSize)?;
-        let level_count =
-            u32::try_from(self.levels.len()).map_err(|_| TexturePayloadError::BadSize)?;
-        let format_tag = match self.format {
-            BlockFormat::Bc7Srgb => FORMAT_BC7_SRGB,
-            BlockFormat::Bc5 => FORMAT_BC5,
-            BlockFormat::Bc4 => FORMAT_BC4,
-        };
-        let mut out = Vec::with_capacity(total_bytes);
-        out.extend_from_slice(&format_tag.to_le_bytes());
-        out.extend_from_slice(&first.width.to_le_bytes());
-        out.extend_from_slice(&first.height.to_le_bytes());
-        out.extend_from_slice(&level_count.to_le_bytes());
-        for level in &self.levels {
-            out.extend_from_slice(&level.blocks);
-        }
-        Ok(out)
-    }
-
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, TexturePayloadError> {
         let mut reader = LeBytes(bytes);
         let format_tag = reader.u32().ok_or(TexturePayloadError::Truncated)?;
@@ -106,6 +66,46 @@ impl CompiledTexture {
             levels.push(CompiledLevel { width: w, height: h, blocks: head.to_vec() });
         }
         Ok(Self { format, levels })
+    }
+
+    pub fn to_bytes(&self) -> Result<Vec<u8>, TexturePayloadError> {
+        let first = self.levels.first().ok_or(TexturePayloadError::BadSize)?;
+        if !size::valid_level0_side(first.width) || !size::valid_level0_side(first.height) {
+            return Err(TexturePayloadError::BadSize);
+        }
+        let expected_sizes = size::mip_sizes(first.width, first.height);
+        if self.levels.len() != expected_sizes.len() {
+            return Err(TexturePayloadError::BadSize);
+        }
+        let mut total_blocks = 0usize;
+        for (level, &(width, height)) in self.levels.iter().zip(&expected_sizes) {
+            let expected_len = level_block_bytes(self.format, width, height)
+                .ok_or(TexturePayloadError::BadSize)?;
+            if level.width != width || level.height != height || level.blocks.len() != expected_len
+            {
+                return Err(TexturePayloadError::BadSize);
+            }
+            total_blocks =
+                total_blocks.checked_add(expected_len).ok_or(TexturePayloadError::BadSize)?;
+        }
+        let total_bytes =
+            HEADER_BYTES.checked_add(total_blocks).ok_or(TexturePayloadError::BadSize)?;
+        let level_count =
+            u32::try_from(self.levels.len()).map_err(|_| TexturePayloadError::BadSize)?;
+        let format_tag = match self.format {
+            BlockFormat::Bc7Srgb => FORMAT_BC7_SRGB,
+            BlockFormat::Bc5 => FORMAT_BC5,
+            BlockFormat::Bc4 => FORMAT_BC4,
+        };
+        let mut out = Vec::with_capacity(total_bytes);
+        out.extend_from_slice(&format_tag.to_le_bytes());
+        out.extend_from_slice(&first.width.to_le_bytes());
+        out.extend_from_slice(&first.height.to_le_bytes());
+        out.extend_from_slice(&level_count.to_le_bytes());
+        for level in &self.levels {
+            out.extend_from_slice(&level.blocks);
+        }
+        Ok(out)
     }
 }
 

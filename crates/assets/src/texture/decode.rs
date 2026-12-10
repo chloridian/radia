@@ -43,10 +43,6 @@ pub struct DecodedImage {
 }
 
 impl DecodedImage {
-    pub fn header(&self) -> ImageHeader {
-        self.header
-    }
-
     pub(super) fn row_bytes(&self, y: u32) -> &[u8] {
         let stride = self.row_stride();
         let start = (y as usize).saturating_mul(stride);
@@ -71,6 +67,10 @@ impl DecodedImage {
         for (pixel, dst) in row.chunks_exact(pixel_bytes).zip(out.iter_mut()) {
             *dst = decode_pixel(pixel, channels, depth);
         }
+    }
+
+    pub fn header(&self) -> ImageHeader {
+        self.header
     }
 
     fn row_stride(&self) -> usize {

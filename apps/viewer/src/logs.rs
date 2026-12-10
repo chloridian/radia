@@ -152,6 +152,28 @@ impl LogBuffer {
         Self { started, entries: Mutex::new(Entries::default()) }
     }
 
+    pub fn query(&self, query: LogQuery) -> Logs {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let selected: Vec<LogEntry> = entries
+            .entries
+            .iter()
+            .filter(|entry| entry.number > query.after && entry.level >= query.min_level)
+            .take(query.limit)
+            .map(|entry| LogEntry {
+                number: entry.number,
+                uptime_ms: u64::try_from(entry.uptime.as_millis()).unwrap_or(u64::MAX),
+                level: entry.level,
+                target: entry.target.to_owned(),
+                message: entry.message.clone(),
+            })
+            .collect();
+        let next_after = match selected.last() {
+            Some(last) if selected.len() == query.limit => last.number,
+            _ => entries.next,
+        };
+        Logs { entries: selected, next_after, removed: entries.removed }
+    }
+
     fn push(&self, level: LogLevel, target: &'static str, mut message: String) {
         if message.len() > MAX_MESSAGE_BYTES {
             let mut end = MAX_MESSAGE_BYTES;
@@ -174,28 +196,6 @@ impl LogBuffer {
             entries.bytes -= removed.bytes();
             entries.removed += 1;
         }
-    }
-
-    pub fn query(&self, query: LogQuery) -> Logs {
-        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        let selected: Vec<LogEntry> = entries
-            .entries
-            .iter()
-            .filter(|entry| entry.number > query.after && entry.level >= query.min_level)
-            .take(query.limit)
-            .map(|entry| LogEntry {
-                number: entry.number,
-                uptime_ms: u64::try_from(entry.uptime.as_millis()).unwrap_or(u64::MAX),
-                level: entry.level,
-                target: entry.target.to_owned(),
-                message: entry.message.clone(),
-            })
-            .collect();
-        let next_after = match selected.last() {
-            Some(last) if selected.len() == query.limit => last.number,
-            _ => entries.next,
-        };
-        Logs { entries: selected, next_after, removed: entries.removed }
     }
 }
 

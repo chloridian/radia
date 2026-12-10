@@ -62,10 +62,6 @@ impl ProductKey {
         Self(bytes)
     }
 
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-
     pub fn derive(sources: &[ContentHash], importer_version: u32, settings: &[u8]) -> Self {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&(sources.len() as u64).to_le_bytes());
@@ -75,6 +71,10 @@ impl ProductKey {
         hasher.update(&importer_version.to_le_bytes());
         hasher.update(settings);
         Self(*hasher.finalize().as_bytes())
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 }
 

@@ -142,11 +142,6 @@ impl World {
         Ok(())
     }
 
-    pub fn world_matrix(&self, id: Id) -> Option<Affine3A> {
-        let entity = *self.index.get(&id)?;
-        self.entities.get::<&WorldMatrix>(entity).ok().map(|matrix| matrix.0)
-    }
-
     pub fn set_transform(&mut self, id: Id, transform: Transform) -> Result<(), SceneEntityError> {
         let Some(&entity) = self.index.get(&id) else {
             return Err(SceneEntityError::Missing { entity: id });
@@ -180,6 +175,11 @@ impl World {
             *stored = transform;
         }
         Ok(())
+    }
+
+    pub fn world_matrix(&self, id: Id) -> Option<Affine3A> {
+        let entity = *self.index.get(&id)?;
+        self.entities.get::<&WorldMatrix>(entity).ok().map(|matrix| matrix.0)
     }
 }
 

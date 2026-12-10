@@ -15,10 +15,6 @@ pub struct FolderPicker {
 }
 
 impl FolderPicker {
-    pub fn is_open(&self) -> bool {
-        self.pending.is_some()
-    }
-
     pub fn open(&mut self, dialog: FileDialog, wake: WakeMain) -> io::Result<()> {
         self.spawn(move || dialog.pick_folder(), wake)
     }
@@ -37,6 +33,10 @@ impl FolderPicker {
                 None
             }
         }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.pending.is_some()
     }
 
     fn spawn(

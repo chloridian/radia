@@ -51,6 +51,11 @@ impl Workers {
         Self { receiver, pending: Vec::new() }
     }
 
+    #[cfg(test)]
+    pub(crate) fn detached() -> Self {
+        Self { receiver: None, pending: Vec::new() }
+    }
+
     pub(crate) fn place_pending(&self, record: &mut FrameRecord) {
         let Some(range) = record.range() else {
             return;
@@ -89,10 +94,5 @@ impl Workers {
     #[cfg(test)]
     pub(crate) fn is_idle(&self) -> bool {
         self.pending.is_empty()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn detached() -> Self {
-        Self { receiver: None, pending: Vec::new() }
     }
 }
