@@ -88,6 +88,7 @@ impl PreparedScene {
         Ok(Self { entities })
     }
 
+    #[must_use]
     pub fn world_matrix(&self, id: Id) -> Option<Affine3A> {
         self.entities
             .iter()

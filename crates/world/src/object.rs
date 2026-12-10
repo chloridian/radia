@@ -8,6 +8,7 @@ use crate::transform::Transform;
 pub struct ObjectId(hecs::Entity);
 
 impl ObjectId {
+    #[must_use]
     pub fn to_bits(self) -> u64 {
         self.0.to_bits().get()
     }
@@ -23,10 +24,12 @@ impl fmt::Display for ObjectId {
 pub struct MeshKey(u32);
 
 impl MeshKey {
+    #[must_use]
     pub const fn new(index: u32) -> Self {
         Self(index)
     }
 
+    #[must_use]
     pub const fn get(self) -> u32 {
         self.0
     }
@@ -36,10 +39,12 @@ impl MeshKey {
 pub struct MaterialKey(u32);
 
 impl MaterialKey {
+    #[must_use]
     pub const fn new(index: u32) -> Self {
         Self(index)
     }
 
+    #[must_use]
     pub const fn get(self) -> u32 {
         self.0
     }

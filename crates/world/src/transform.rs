@@ -51,18 +51,22 @@ impl Transform {
         Ok(transform)
     }
 
+    #[must_use]
     pub fn position(&self) -> Vec3 {
         self.position
     }
 
+    #[must_use]
     pub fn rotation(&self) -> Quat {
         self.rotation
     }
 
+    #[must_use]
     pub fn scale(&self) -> Vec3 {
         self.scale
     }
 
+    #[must_use]
     pub fn matrix(&self) -> Affine3A {
         Affine3A::from_scale_rotation_translation(self.scale, self.rotation, self.position)
     }
