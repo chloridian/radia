@@ -52,7 +52,7 @@ const DETAILS: [(Details, &str); 3] = [
     (Details::Hierarchy, "Hierarchy"),
     (Details::Summary, "Summary"),
 ];
-const UNAVAILABLE_DETAILS: [&str; 2] = ["Raw Hierarchy", "Inverted Hierarchy"];
+const UNAVAILABLE_DETAILS: [&str; 2] = ["Raw hierarchy", "Inverted hierarchy"];
 
 #[derive(Debug, Error)]
 pub enum OpenError {

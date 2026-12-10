@@ -21,7 +21,7 @@ const THREAD_WIDTH: f32 = 140.0;
 const COLUMNS: [(&str, f32); 5] =
     [("Total", 70.0), ("Self", 70.0), ("Total ms", 70.0), ("Self ms", 70.0), ("Calls", 48.0)];
 const THREADS: [(Thread, &str); 2] =
-    [(Thread::Main, "Main Thread"), (Thread::Render, "Render Thread")];
+    [(Thread::Main, "Main thread"), (Thread::Render, "Render thread")];
 
 type Path = Vec<(&'static str, bool)>;
 

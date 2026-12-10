@@ -203,7 +203,7 @@ fn settings_editor(
                 ui.add(Label::new(name.as_ref()).truncate())
                     .on_hover_text(active.path.display().to_string());
                 let clear = ui
-                    .add_enabled(!benchmark_running, Button::new("Clear"))
+                    .add_enabled(!benchmark_running, Button::new("Clear sky"))
                     .on_disabled_hover_text("Unavailable while a benchmark is running");
                 if clear.clicked() {
                     actions.push(PanelAction::ClearEnvironment);

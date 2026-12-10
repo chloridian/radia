@@ -55,24 +55,24 @@ const GPU_LEGEND: [(&str, Color32); 7] = [
     (GpuCategory::Other.label(), palette::GPU_OTHER),
 ];
 const MEMORY_LEGEND: [(&str, Color32); 7] = [
-    ("GPU Memory", palette::MEM_GPU),
-    ("Process Memory", palette::MEM_PROCESS),
-    ("Streaming Memory", palette::CAT_STREAMING),
-    ("Texture Memory", palette::MEM_TEXTURE),
-    ("Mesh Memory", palette::CAT_UI),
-    ("Material Count", palette::GPU_POST),
-    ("Object Count", palette::CAT_SCRIPTS),
+    ("GPU memory", palette::MEM_GPU),
+    ("Process memory", palette::MEM_PROCESS),
+    ("Streaming memory", palette::CAT_STREAMING),
+    ("Texture memory", palette::MEM_TEXTURE),
+    ("Mesh memory", palette::CAT_UI),
+    ("Material count", palette::GPU_POST),
+    ("Object count", palette::CAT_SCRIPTS),
 ];
 const RENDERING_LEGEND: [(&str, Color32); 5] = [
     ("Batches", palette::GPU_GI),
-    ("Draw Calls", palette::CAT_RENDERING),
-    ("Pipeline Switches", palette::GPU_POST),
+    ("Draw calls", palette::CAT_RENDERING),
+    ("Pipeline switches", palette::GPU_POST),
     ("Triangles", theme::TEXT_SECONDARY),
     ("Vertices", palette::GPU_TRANSPARENT),
 ];
 const MODULES: [Module; 4] = [
-    Module { title: "CPU Usage", height: 146.0, legend: &CPU_LEGEND, chart: Chart::Cpu },
-    Module { title: "GPU Usage", height: 164.0, legend: &GPU_LEGEND, chart: Chart::Gpu },
+    Module { title: "CPU usage", height: 146.0, legend: &CPU_LEGEND, chart: Chart::Cpu },
+    Module { title: "GPU usage", height: 164.0, legend: &GPU_LEGEND, chart: Chart::Gpu },
     Module { title: "Memory", height: 164.0, legend: &MEMORY_LEGEND, chart: Chart::Memory },
     Module {
         title: "Rendering",
