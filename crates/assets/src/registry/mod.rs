@@ -18,6 +18,7 @@ use uuid::Uuid;
 pub struct AssetId(Uuid);
 
 impl AssetId {
+    #[must_use]
     pub fn generate() -> Self {
         Self(Uuid::new_v4())
     }

@@ -111,10 +111,12 @@ impl AssetWorkers {
         CloseOutcome::Stopped
     }
 
+    #[must_use]
     pub fn importer(&self) -> &Importer {
         &self.shared.importer
     }
 
+    #[must_use]
     pub fn panicked_jobs(&self) -> u64 {
         self.shared.panicked_jobs.load(Ordering::Relaxed)
     }

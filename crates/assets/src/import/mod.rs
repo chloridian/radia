@@ -40,6 +40,7 @@ pub struct Importer {
 }
 
 impl Importer {
+    #[must_use]
     pub fn new(cache: Option<Cache>, budget: CpuBudget) -> Self {
         Self { cache, budget, cache_warned: AtomicBool::new(false) }
     }

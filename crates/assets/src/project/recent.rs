@@ -66,6 +66,7 @@ impl RecentProjects {
         self.roots.first().map(PathBuf::as_path)
     }
 
+    #[must_use]
     pub fn entries(&self) -> &[PathBuf] {
         &self.roots
     }

@@ -71,6 +71,7 @@ impl Walk {
 }
 
 impl AssetRegistry {
+    #[must_use]
     pub fn scan(project: &Project, policy: MetaPolicy) -> Self {
         Self::scan_limited(project.root(), policy, MAX_ASSETS, MAX_DEPTH)
     }

@@ -97,6 +97,7 @@ pub enum TextureError {
     Canceled,
 }
 
+#[must_use]
 pub fn peak_bytes(kind: TextureKind, sources: &[ImageHeader]) -> u64 {
     let Some(&primary) = sources.first() else {
         return 0;

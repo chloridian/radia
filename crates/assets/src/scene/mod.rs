@@ -26,6 +26,7 @@ pub(crate) const MAX_HDRI_ROTATION_DEGREES: f32 = 360.0;
 pub struct Id(Uuid);
 
 impl Id {
+    #[must_use]
     pub fn generate() -> Self {
         Self(Uuid::new_v4())
     }
@@ -75,6 +76,7 @@ pub struct Entity {
 }
 
 impl Entity {
+    #[must_use]
     pub fn new(id: Id) -> Self {
         Self {
             id,

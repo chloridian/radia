@@ -13,6 +13,7 @@ const CANCEL_POLL: Duration = Duration::from_millis(20);
 pub struct CpuBudget(Arc<Shared>);
 
 impl CpuBudget {
+    #[must_use]
     pub fn new(total_bytes: u64) -> Self {
         Self(Arc::new(Shared {
             total: total_bytes,
@@ -51,18 +52,22 @@ impl CpuBudget {
         result
     }
 
+    #[must_use]
     pub fn total(&self) -> u64 {
         self.0.total
     }
 
+    #[must_use]
     pub fn in_use(&self) -> u64 {
         self.lock().used
     }
 
+    #[must_use]
     pub fn has_waiters(&self) -> bool {
         self.lock().waiters > 0
     }
 
+    #[must_use]
     pub fn try_reserve(&self, bytes: u64) -> Option<Reservation> {
         let mut state = self.lock();
         self.take_if_fits(&mut state, bytes).then(|| Reservation { budget: self.clone(), bytes })
@@ -120,6 +125,7 @@ impl Reservation {
         self.budget.release(diff);
     }
 
+    #[must_use]
     pub fn bytes(&self) -> u64 {
         self.bytes
     }

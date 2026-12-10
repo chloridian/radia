@@ -15,6 +15,7 @@ pub enum TextureJob {
 }
 
 impl TextureJob {
+    #[must_use]
     pub fn kind(&self) -> TextureKind {
         match self {
             Self::BaseColor { .. } => TextureKind::BaseColor,
@@ -39,6 +40,7 @@ pub struct TexturePlan {
     pub materials: Vec<MaterialTextures>,
 }
 
+#[must_use]
 pub fn plan_textures(materials: &[Material], images: &[Image]) -> TexturePlan {
     let mut jobs = Vec::new();
     let mut index_by_job = HashMap::new();

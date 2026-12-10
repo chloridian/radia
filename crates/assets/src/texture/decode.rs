@@ -69,6 +69,7 @@ impl DecodedImage {
         }
     }
 
+    #[must_use]
     pub fn header(&self) -> ImageHeader {
         self.header
     }

@@ -88,14 +88,17 @@ impl Project {
         }
     }
 
+    #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
     }
 
+    #[must_use]
     pub fn title(&self) -> &str {
         &self.title
     }
 
+    #[must_use]
     pub fn startup(&self) -> &Path {
         &self.startup
     }

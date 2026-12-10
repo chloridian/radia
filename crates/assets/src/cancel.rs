@@ -7,6 +7,7 @@ use std::sync::{
 pub struct CancelToken(Arc<AtomicBool>);
 
 impl CancelToken {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -15,6 +16,7 @@ impl CancelToken {
         self.0.store(true, Ordering::Release);
     }
 
+    #[must_use]
     pub fn is_canceled(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }

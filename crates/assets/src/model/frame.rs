@@ -18,6 +18,7 @@ const MIN_PROJECTED_LENGTH: f32 = 1e-3;
 pub struct TangentFrame(u32);
 
 impl TangentFrame {
+    #[must_use]
     pub fn encode(normal: [f32; 3], tangent: [f32; 4]) -> Option<Self> {
         let normal = Vec3::from_array(normal);
         let length = normal.length();
@@ -43,6 +44,7 @@ impl TangentFrame {
         (x != INVALID_NORMAL_FIELD && y != INVALID_NORMAL_FIELD).then_some(Self(bits))
     }
 
+    #[must_use]
     pub fn bits(self) -> u32 {
         self.0
     }

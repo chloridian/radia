@@ -58,10 +58,12 @@ pub struct ContentHash([u8; 32]);
 pub struct ProductKey([u8; 32]);
 
 impl ProductKey {
+    #[must_use]
     pub const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
+    #[must_use]
     pub fn derive(sources: &[ContentHash], importer_version: u32, settings: &[u8]) -> Self {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&(sources.len() as u64).to_le_bytes());
@@ -73,6 +75,7 @@ impl ProductKey {
         Self(*hasher.finalize().as_bytes())
     }
 
+    #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
@@ -101,6 +104,7 @@ pub struct Cache {
 }
 
 #[cfg(target_os = "windows")]
+#[must_use]
 pub fn default_root() -> Option<PathBuf> {
     absolute_var("LOCALAPPDATA").map(|local| local.join("Radia").join("cache"))
 }
