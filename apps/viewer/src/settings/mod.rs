@@ -109,14 +109,14 @@ pub fn open_user_file(cvars: &mut Registry<Settings>) -> Option<Saver> {
     }
 }
 
-pub fn apply_overrides(cvars: &mut Registry<Settings>, entries: &[String]) -> anyhow::Result<()> {
-    for entry in entries {
-        let (name, value) = entry
-            .split_once('=')
-            .with_context(|| format!("--set entry {entry:?} must be name=value"))?;
+pub fn apply_overrides(
+    cvars: &mut Registry<Settings>,
+    entries: &[(String, String)],
+) -> anyhow::Result<()> {
+    for (name, value) in entries {
         cvars
-            .set_text(Layer::Session, [(name, value)])
-            .with_context(|| format!("--set {entry}"))?;
+            .set_text(Layer::Session, [(name.as_str(), value.as_str())])
+            .with_context(|| format!("+{name} {value}"))?;
     }
     Ok(())
 }
@@ -131,6 +131,10 @@ mod tests {
 
     use super::*;
 
+    fn entry(name: &str, value: &str) -> (String, String) {
+        (name.to_owned(), value.to_owned())
+    }
+
     #[test]
     fn registry_builds_from_every_table() {
         registry().expect("building the registry failed");
@@ -139,7 +143,7 @@ mod tests {
     #[test]
     fn overrides_set_the_session_layer() {
         let mut cvars = registry().expect("building the registry failed");
-        let entries = ["r.vsync=false".to_owned(), "camera.fov=90".to_owned()];
+        let entries = [entry("r.vsync", "false"), entry("camera.fov", "90")];
         assert!(apply_overrides(&mut cvars, &entries).is_ok());
         assert!(!cvars.settings().vsync);
         assert_eq!(cvars.settings().fov_degrees, 90.0);
@@ -150,34 +154,32 @@ mod tests {
     }
 
     #[test]
-    fn overrides_split_on_the_first_equals_sign() {
+    fn overrides_keep_equals_signs_in_the_value() {
         let mut cvars = registry().expect("building the registry failed");
-        let entries = ["sg.preset=high=low".to_owned()];
+        let entries = [entry("sg.preset", "high=low")];
         let error = apply_overrides(&mut cvars, &entries).expect_err("the entry was accepted");
         let message = format!("{error:#}");
-        assert!(message.contains("sg.preset=high=low"), "{message}");
+        assert!(message.contains("+sg.preset high=low"), "{message}");
         assert!(message.contains("must be one of"), "{message}");
     }
 
     #[test]
     fn bad_override_fails_and_names_the_entry() {
         let cases = [
-            ("r.vsync", "must be name=value"),
-            ("", "must be name=value"),
-            ("r.vsync=", "r.vsync"),
-            ("r.vsync=maybe", "r.vsync=maybe"),
-            ("camera.fov=500", "camera.fov=500"),
-            ("camera.nope=1", "camera.nope=1"),
+            ("r.vsync", "", "+r.vsync"),
+            ("r.vsync", "maybe", "+r.vsync maybe"),
+            ("camera.fov", "500", "+camera.fov 500"),
+            ("camera.nope", "1", "+camera.nope 1"),
+            ("", "1", "+ 1"),
         ];
-        for (entry, detail) in cases {
+        for (name, value, detail) in cases {
             let mut cvars = registry().expect("building the registry failed");
             let defaults = *cvars.settings();
-            let error = apply_overrides(&mut cvars, &[entry.to_owned()])
+            let error = apply_overrides(&mut cvars, &[entry(name, value)])
                 .expect_err("the entry was accepted");
             let message = format!("{error:#}");
-            assert!(message.contains(detail), "{entry:?}: {message}");
-            assert!(message.contains("--set"), "{entry:?}: {message}");
-            assert_eq!(*cvars.settings(), defaults, "{entry:?}");
+            assert!(message.contains(detail), "{name:?} {value:?}: {message}");
+            assert_eq!(*cvars.settings(), defaults, "{name:?} {value:?}");
         }
     }
 

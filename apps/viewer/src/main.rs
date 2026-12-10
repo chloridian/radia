@@ -18,6 +18,7 @@ mod views;
 
 use std::{env, ffi::OsString, path::PathBuf, process::ExitCode, sync::Arc};
 
+use anyhow::bail;
 use tracing::warn;
 use winit::event_loop::EventLoop;
 
@@ -31,7 +32,7 @@ const HEADLESS_FLAG: &str = "--headless";
 const MAP_FLAG: &str = "--map";
 const PROJECT_FLAG: &str = "--proj";
 const PROJECT_SHORT_FLAG: &str = "-p";
-const SET_FLAG: &str = "--set";
+const CVAR_PREFIX: char = '+';
 
 #[derive(Clone, Debug)]
 pub struct Launch {
@@ -39,20 +40,20 @@ pub struct Launch {
     pub headless: bool,
     pub map: Option<String>,
     pub project: Option<PathBuf>,
-    pub set: Vec<String>,
+    pub cvars: Vec<(String, String)>,
 }
 
 impl Launch {
-    fn from_args() -> Self {
+    fn from_args() -> anyhow::Result<Self> {
         Self::parse(env::args_os().skip(1))
     }
 
-    fn parse(args: impl IntoIterator<Item = OsString>) -> Self {
+    fn parse(args: impl IntoIterator<Item = OsString>) -> anyhow::Result<Self> {
         let mut headless = false;
         let mut mcp_flag = false;
         let mut map = None;
         let mut project = None;
-        let mut set = Vec::new();
+        let mut cvars = Vec::new();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             if arg == HEADLESS_FLAG {
@@ -78,12 +79,8 @@ impl Launch {
                         "flag needs a value, so it was ignored"
                     ),
                 }
-            } else if arg == SET_FLAG {
-                set.push(
-                    args.next()
-                        .map(|value| value.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                );
+            } else if let Some(name) = arg.to_str().and_then(|arg| arg.strip_prefix(CVAR_PREFIX)) {
+                cvars.push((name.to_owned(), cvar_value(name, args.next())?));
             }
         }
         if headless && !cfg!(debug_assertions) {
@@ -91,26 +88,50 @@ impl Launch {
         }
         let headless = headless && cfg!(debug_assertions);
         let mcp = cfg!(debug_assertions) || mcp_flag;
-        Self { mcp, headless, map, project, set }
+        Ok(Self { mcp, headless, map, project, cvars })
     }
+}
+
+fn cvar_value(name: &str, value: Option<OsString>) -> anyhow::Result<String> {
+    if name.is_empty() {
+        bail!("`{CVAR_PREFIX}` needs a cvar name right after it, as in `+r.vsync false`");
+    }
+    let Some(value) = value else {
+        bail!("`{CVAR_PREFIX}{name}` needs a value after it");
+    };
+    let Some(value) = value.to_str() else {
+        bail!("the value of `{CVAR_PREFIX}{name}` isn't valid UTF-8");
+    };
+    if value.starts_with(['-', CVAR_PREFIX]) {
+        bail!("`{CVAR_PREFIX}{name}` needs a value, and the next argument is `{value}`");
+    }
+    Ok(value.to_owned())
 }
 
 fn main() -> ExitCode {
     let logs = logs::init();
-    let launch = Launch::from_args();
+    let launch = match Launch::from_args() {
+        Ok(launch) => launch,
+        Err(error) => {
+            let headless = cfg!(debug_assertions) && env::args_os().any(|arg| arg == HEADLESS_FLAG);
+            return report_failure(headless, &error);
+        }
+    };
     let headless = launch.headless;
     match run(logs, launch) {
         Ok(code) => code,
-        Err(error) if headless => {
-            let error = format!("{error:#}");
-            tracing::error!(%error, "the engine couldn't run");
-            ExitCode::FAILURE
-        }
-        Err(error) => {
-            fatal::show_before_event_loop(&format!("{error:#}"));
-            ExitCode::FAILURE
-        }
+        Err(error) => report_failure(headless, &error),
     }
+}
+
+fn report_failure(headless: bool, error: &anyhow::Error) -> ExitCode {
+    let error = format!("{error:#}");
+    if headless {
+        tracing::error!(%error, "the engine couldn't run");
+    } else {
+        fatal::show_before_event_loop(&error);
+    }
+    ExitCode::FAILURE
 }
 
 fn run(logs: Arc<LogBuffer>, launch: Launch) -> anyhow::Result<ExitCode> {
@@ -125,23 +146,59 @@ fn run(logs: Arc<LogBuffer>, launch: Launch) -> anyhow::Result<ExitCode> {
 mod tests {
     use super::*;
 
-    fn parse(args: &[&str]) -> Launch {
+    fn parse(args: &[&str]) -> anyhow::Result<Launch> {
         Launch::parse(args.iter().map(OsString::from))
     }
 
     #[test]
     fn project_flags_take_the_next_argument() {
         for flag in [PROJECT_FLAG, PROJECT_SHORT_FLAG] {
-            let launch = parse(&[flag, "games/demo", "--set", "a=1"]);
+            let launch = parse(&[flag, "games/demo"]).expect("parsing failed");
             assert_eq!(launch.project, Some(PathBuf::from("games/demo")), "{flag}");
-            assert_eq!(launch.set, ["a=1"], "{flag}");
         }
     }
 
     #[test]
     fn project_flags_without_a_value_are_ignored() {
         for flag in [PROJECT_FLAG, PROJECT_SHORT_FLAG] {
-            assert_eq!(parse(&[flag]).project, None, "{flag}");
+            assert_eq!(parse(&[flag]).expect("parsing failed").project, None, "{flag}");
+        }
+    }
+
+    #[test]
+    fn cvar_entries_take_the_next_argument_and_mix_with_flags() {
+        let launch = parse(&[
+            "+r.vsync",
+            "false",
+            "-p",
+            "games/demo",
+            "+env.sun.color",
+            "1 0.9 0.8",
+            "--headless",
+            "+camera.fov",
+            "90",
+        ])
+        .expect("parsing failed");
+        let expected = [("r.vsync", "false"), ("env.sun.color", "1 0.9 0.8"), ("camera.fov", "90")];
+        let expected: Vec<_> =
+            expected.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+        assert_eq!(launch.cvars, expected);
+        assert_eq!(launch.project, Some(PathBuf::from("games/demo")));
+    }
+
+    #[test]
+    fn bad_cvar_entries_fail_and_name_the_entry() {
+        let cases: [(&[&str], &str); 5] = [
+            (&["+r.vsync"], "+r.vsync"),
+            (&["+r.vsync", "--map", "a"], "+r.vsync"),
+            (&["+r.vsync", "-5"], "+r.vsync"),
+            (&["+r.vsync", "+camera.fov", "90"], "+r.vsync"),
+            (&["+"], "cvar name"),
+        ];
+        for (args, detail) in cases {
+            let error = parse(args).expect_err("the arguments were accepted");
+            let message = format!("{error:#}");
+            assert!(message.contains(detail), "{args:?}: {message}");
         }
     }
 }

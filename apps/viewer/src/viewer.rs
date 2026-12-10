@@ -92,7 +92,7 @@ pub struct Viewer {
     cvars: Registry<Settings>,
     saver: Option<Saver>,
     saved_revision: u64,
-    overrides: Vec<String>,
+    overrides: Vec<(String, String)>,
     render_size: RenderSize,
     profiler: Profiler,
     profiler_window: ProfilerWindow,
@@ -169,7 +169,7 @@ impl Viewer {
             ..MapPickerState::default()
         };
         let navigation = initial_view(&loader.views(), &mut cvars);
-        settings::apply_overrides(&mut cvars, &launch.set)?;
+        settings::apply_overrides(&mut cvars, &launch.cvars)?;
         let pipeline_cache_dir = assets::default_root().map(|root| root.join("pipelines"));
         let render = RenderThread::spawn(
             RenderStart { instance: instance.clone(), surface, pipeline_cache_dir },
@@ -198,7 +198,7 @@ impl Viewer {
             saved_revision: cvars.user_revision(),
             cvars,
             saver,
-            overrides: launch.set.clone(),
+            overrides: launch.cvars.clone(),
             render_size: RenderSize::Window,
             profiler: Profiler::default(),
             profiler_window: ProfilerWindow::default(),
@@ -1224,7 +1224,7 @@ impl Viewer {
         }
         self.navigation = initial_view(&self.loader.views(), &mut self.cvars);
         if let Err(error) = settings::apply_overrides(&mut self.cvars, &self.overrides) {
-            warn!(error = %format!("{error:#}"), "the --set entries weren't re-applied");
+            warn!(error = %format!("{error:#}"), "the + cvar entries weren't re-applied");
         }
         self.last_step = None;
         Some(open)
