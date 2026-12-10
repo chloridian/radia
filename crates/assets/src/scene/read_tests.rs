@@ -344,6 +344,28 @@ fn read_rejects_a_scene_outside_the_project() {
 }
 
 #[test]
+fn read_resolves_a_relative_path_against_the_project_root() {
+    let fixture = Fixture::new();
+    fixture.write(CANONICAL.as_bytes());
+    let relative = Path::new("scenes").join("hall.scn");
+    let scene = read_scene(&relative, &fixture.project, &fixture.registry)
+        .expect("reading a relative path failed");
+    assert_eq!(scene.path, fixture.scene_path());
+}
+
+#[test]
+fn read_rejects_a_relative_path_that_leaves_the_project() {
+    let fixture = Fixture::new();
+    let outside = TempDir::new();
+    fs::write(outside.0.join("away.scn"), scene(&[])).expect("writing the scene failed");
+    let folder = outside.0.file_name().expect("the folder has a name");
+    let relative = Path::new("..").join(folder).join("away.scn");
+    let error = read_scene(&relative, &fixture.project, &fixture.registry)
+        .expect_err("a scene outside the project was read");
+    assert!(matches!(error, SceneError::OutsideProject { .. }), "{error:?}");
+}
+
+#[test]
 fn read_rejects_a_file_without_the_scene_extension() {
     let fixture = Fixture::new();
     let path = fixture.dir.0.join("hall.txt");

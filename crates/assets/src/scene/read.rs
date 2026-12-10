@@ -76,9 +76,10 @@ pub fn read_scene(
     project: &Project,
     registry: &AssetRegistry,
 ) -> Result<Scene, SceneError> {
-    let io_error = |source| SceneError::Io { path: path.to_owned(), source };
-    let shown = path::absolute(path).map_err(io_error)?;
-    let path = paths::canonical(path).map_err(io_error)?;
+    let path = project.root().join(path);
+    let io_error = |source| SceneError::Io { path: path.clone(), source };
+    let shown = path::absolute(&path).map_err(io_error)?;
+    let path = paths::canonical(&path).map_err(io_error)?;
     let Some(name) = scene_name(&path) else {
         return Err(SceneError::NotAScene { path });
     };
