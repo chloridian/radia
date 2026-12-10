@@ -13,7 +13,14 @@ use crate::project::Project;
 
 const MAX_ASSETS: usize = 65_536;
 const MAX_DEPTH: usize = 16;
-const REFERENCEABLE_EXTENSIONS: [&str; 4] = ["gltf", "glb", "hdr", "exr"];
+const MODEL_EXTENSIONS: [&str; 2] = ["gltf", "glb"];
+const SKY_EXTENSIONS: [&str; 2] = ["hdr", "exr"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AssetKind {
+    Model,
+    Sky,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MetaPolicy {
@@ -151,10 +158,20 @@ fn sorted_entries(dir: &Path) -> io::Result<Vec<(PathBuf, FileType)>> {
     Ok(entries)
 }
 
+pub(crate) fn asset_kind(path: &Path) -> Option<AssetKind> {
+    let extension = path.extension().and_then(OsStr::to_str)?;
+    let matches = |known: &[&str]| known.iter().any(|name| extension.eq_ignore_ascii_case(name));
+    if matches(&MODEL_EXTENSIONS) {
+        Some(AssetKind::Model)
+    } else if matches(&SKY_EXTENSIONS) {
+        Some(AssetKind::Sky)
+    } else {
+        None
+    }
+}
+
 fn is_referenceable(path: &Path) -> bool {
-    path.extension().and_then(OsStr::to_str).is_some_and(|extension| {
-        REFERENCEABLE_EXTENSIONS.iter().any(|known| extension.eq_ignore_ascii_case(known))
-    })
+    asset_kind(path).is_some()
 }
 
 #[cfg(test)]

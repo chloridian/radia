@@ -8,6 +8,7 @@ use std::{
 };
 
 pub use scan::MetaPolicy;
+pub(crate) use scan::{AssetKind, asset_kind};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;

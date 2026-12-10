@@ -13,7 +13,7 @@ use thiserror::Error;
 use tracing::{debug, warn};
 
 use super::{AssetId, ImportSettings};
-use crate::yaml::{self, YamlError};
+use crate::yaml::{self, YamlError, YamlLimits};
 
 const META_SUFFIX: &str = ".meta";
 const MAX_META_BYTES: u64 = 16 << 10;
@@ -49,7 +49,7 @@ pub(super) fn meta_path(asset: &Path) -> PathBuf {
 }
 
 pub(super) fn read(meta: &Path) -> Result<Option<MetaFile>, MetaError> {
-    match yaml::read_yaml(meta, MAX_META_BYTES, MAX_META_DEPTH) {
+    match yaml::read_yaml(meta, YamlLimits::small(MAX_META_BYTES, MAX_META_DEPTH)) {
         Ok(file) => Ok(Some(file)),
         Err(YamlError::Io(source)) if source.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(YamlError::Io(source)) => Err(MetaError::Read { path: meta.to_owned(), source }),

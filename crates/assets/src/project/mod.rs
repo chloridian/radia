@@ -13,7 +13,7 @@ use thiserror::Error;
 
 use crate::{
     paths::{self, PathRule, check_relative},
-    yaml::{self, YamlError, at},
+    yaml::{self, YamlError, YamlLimits, at},
 };
 
 const PROJECT_EXTENSION: &str = "proj";
@@ -130,18 +130,22 @@ fn find_manifest(folder: &Path) -> Result<PathBuf, ProjectError> {
 }
 
 fn read_manifest(path: &Path) -> Result<Manifest, ProjectError> {
-    yaml::read_yaml(path, MAX_MANIFEST_BYTES, MAX_MANIFEST_DEPTH).map_err(|error| {
-        let path = path.to_owned();
-        match error {
-            YamlError::Io(source) => ProjectError::Io { path, source },
-            YamlError::TooLarge => ProjectError::TooLarge { path },
-            YamlError::UnknownField { line, column } => {
-                ProjectError::UnknownField { path, line, column }
+    yaml::read_yaml(path, YamlLimits::small(MAX_MANIFEST_BYTES, MAX_MANIFEST_DEPTH)).map_err(
+        |error| {
+            let path = path.to_owned();
+            match error {
+                YamlError::Io(source) => ProjectError::Io { path, source },
+                YamlError::TooLarge => ProjectError::TooLarge { path },
+                YamlError::UnknownField { line, column } => {
+                    ProjectError::UnknownField { path, line, column }
+                }
+                YamlError::MissingField { field } => ProjectError::MissingField { path, field },
+                YamlError::Malformed { line, column } => {
+                    ProjectError::Malformed { path, line, column }
+                }
             }
-            YamlError::MissingField { field } => ProjectError::MissingField { path, field },
-            YamlError::Malformed { line, column } => ProjectError::Malformed { path, line, column },
-        }
-    })
+        },
+    )
 }
 
 fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {

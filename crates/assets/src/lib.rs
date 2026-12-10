@@ -11,6 +11,7 @@ mod model;
 mod paths;
 mod project;
 mod registry;
+pub mod scene;
 #[cfg(test)]
 mod test_dir;
 #[cfg(test)]
@@ -52,6 +53,10 @@ pub use model::{
 pub use paths::PathRule;
 pub use project::{Project, ProjectError, RecentProjects};
 pub use registry::{Asset, AssetId, AssetRegistry, ImportSettings, MetaPolicy, RegistryError};
+pub use scene::{
+    ProjectScene, ProjectSceneError, Scene, SceneError, SceneFile, SceneFileProblem, SceneModel,
+    find_scene, list_scenes, read_scene, write_scene,
+};
 pub use texture::{
     Bake, BlockFormat, Channel, ChannelSource, CompiledLevel, CompiledTexture, DecodedImage,
     ImageHeader, MipChain, MipLevel, NormalLengths, ProcessedNormal, SampleDepth,

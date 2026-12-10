@@ -7,18 +7,18 @@ Radia's workspace crates each own their state, and no crate reaches into another
 | `apps/viewer` (`radia`) | Binary, window, input, camera navigation, settings, egui UI, profiler UI, capture store and PNG worker, benchmark, log ring buffer, MCP bridge | `rmcp`, `axum`, `tokio` directly |
 | `crates/assets` | The on-disk asset cache: product files with a checked header and BLAKE3 hash, crash-safe writes, source stamps, eviction by last use | `render`, `wgpu`, `world`, `egui`, `mcp` |
 | `crates/cvars` | Console variable registry: typed declarations, cfg defaults, scalability groups, presets and layers | `render`, `wgpu`, `world`, `egui`, `winit`, `mcp` |
-| `crates/world` | `hecs` world, `Object`, `Model`, validated `Transform`, `ObjectId`, `MeshKey`, `MaterialKey` | `render`, `wgpu`, `winit`, `egui`, `mcp`, `profiler` |
+| `crates/world` | `hecs` world, `Object`, `Model`, validated `Transform`, `ObjectId`, `MeshKey`, `MaterialKey`, scene entities (`Id` index, `Tag`, parents and cached world matrices) spawned from an `assets::SceneFile` | `render`, `wgpu`, `winit`, `egui`, `mcp`, `profiler` |
 | `crates/render` | `wgpu` device and surface, render thread, render graph, texture pool, GPU memory budgets, PBR renderer, shaders and dev hot-reload, overlay host, GPU timestamps, capture readback | `world`, `egui`, `winit`, `mcp` |
 | `crates/profiler` | Thread-local CPU scopes, `GpuMarker` and `GpuTimes`, 2,000-frame history, `hierarchy` rollup, `Summary` statistics, OS RAM | `wgpu`, `egui`, `winit`, `mcp` |
 | `crates/mcp` | HTTP server (`rmcp`, `axum`, `hyper`), request security, request queue, concurrency and timeout limits, typed tool schemas | `world`, `render`, `wgpu`, `winit`, `egui` |
 
 ## Dependencies between crates
 
-- `apps/viewer` depends on `world`, `render`, `cvars`, `profiler` and `mcp`.
+- `apps/viewer` depends on `assets`, `world`, `render`, `cvars`, `profiler` and `mcp`.
 - `render` depends on `cvars` and `profiler`.
 - `cvars` depends on no other Radia crate.
-- `world`, `render` and `mcp` don't depend on each other.
-- `assets` depends on no other Radia crate, and nothing uses it yet.
+- `world` depends on `assets` for the scene types it spawns, and `assets` depends on no other Radia crate.
+- `render` and `mcp` depend on neither `world` nor each other.
 
 `apps/viewer` does the translating. `apps/viewer/src/scene.rs` turns the `world::World` into `render::SceneData`, and `apps/viewer/src/mcp_bridge/` turns each `mcp::Request` into viewer, render or profiler actions.
 

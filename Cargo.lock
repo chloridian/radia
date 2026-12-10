@@ -4161,6 +4161,7 @@ dependencies = [
 name = "world"
 version = "0.1.0"
 dependencies = [
+ "assets",
  "glam",
  "hecs",
  "thiserror 2.0.21",
