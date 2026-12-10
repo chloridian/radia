@@ -3,6 +3,7 @@ mod benchmark;
 mod captures;
 mod environment;
 mod fatal;
+mod folder_picker;
 mod frames;
 mod input;
 mod loading;

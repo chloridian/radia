@@ -32,7 +32,7 @@ use assets::{
 };
 #[cfg(test)]
 use files::FileRequest;
-use files::{FileResult, MapFiles};
+use files::{FileResult, MapFiles, OpenedProject};
 pub use files::{MapTarget, OpenError, OpenedMap, RequestError, Ticket};
 use load::SceneLoad;
 use render::{FrameId, SceneChanges, SceneError, SceneUpdate, UploadProgress};
@@ -85,10 +85,34 @@ pub struct MapStatus {
 
 #[derive(Debug)]
 pub enum FileEvent {
-    Opened { ticket: Ticket, map: OpenedMap, recent: Vec<RecentMap> },
-    OpenFailed { ticket: Ticket, error: OpenError },
-    Superseded { ticket: Ticket },
-    Listed { ticket: Ticket, result: Result<Vec<ProjectMap>, OpenError>, recent: Vec<RecentMap> },
+    Opened {
+        ticket: Ticket,
+        map: OpenedMap,
+        recent: Vec<RecentMap>,
+    },
+    OpenFailed {
+        ticket: Ticket,
+        error: OpenError,
+    },
+    Superseded {
+        ticket: Ticket,
+    },
+    Listed {
+        ticket: Ticket,
+        result: Result<Vec<ProjectMap>, OpenError>,
+        recent: Vec<RecentMap>,
+    },
+    ProjectOpened {
+        ticket: Ticket,
+        project: Project,
+        map: Option<OpenedMap>,
+        recent_projects: Vec<PathBuf>,
+        recent_maps: Vec<RecentMap>,
+    },
+    ProjectOpenFailed {
+        ticket: Ticket,
+        error: OpenError,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,6 +157,7 @@ pub struct Loader {
     loaded: Receiver<Loaded>,
     files: MapFiles,
     project: Option<Project>,
+    recent_projects: Vec<PathBuf>,
     budget: CpuBudget,
     wake: Wake,
     next_scene: u64,
@@ -157,12 +182,20 @@ impl Loader {
         let importer = Importer::new(cache, budget.clone());
         let recent_projects_path =
             cache_root.as_ref().map(|root| root.join("recent_projects.json"));
-        let project =
+        let (project, recent_projects) =
             project::open_launch_project(requested_project, recent_projects_path.as_deref())
                 .context("opening the project")?;
-        let recent_path = cache_root.as_ref().map(|root| root.join("recent_maps.json"));
-        let files = MapFiles::start(project.clone(), meta_policy, recent_path, Arc::clone(&wake))
-            .context("starting the map file thread")?;
+        let recent_maps_path = cache_root.as_ref().map(|root| root.join("recent_maps.json"));
+        let recent_project_roots = recent_projects.entries().to_vec();
+        let files = MapFiles::start(
+            project.clone(),
+            meta_policy,
+            recent_maps_path,
+            recent_projects,
+            recent_projects_path,
+            Arc::clone(&wake),
+        )
+        .context("starting the map file thread")?;
         let (workers, loaded) = match AssetWorkers::start(importer, worker_count, Arc::clone(&wake))
         {
             Ok(started) => started,
@@ -186,6 +219,7 @@ impl Loader {
             loaded,
             files,
             project,
+            recent_projects: recent_project_roots,
             budget,
             wake,
             next_scene: 1,
@@ -209,6 +243,7 @@ impl Loader {
             loaded,
             files,
             project: None,
+            recent_projects: Vec::new(),
             budget,
             wake,
             next_scene: 1,
@@ -223,6 +258,17 @@ impl Loader {
 
     pub fn project(&self) -> Option<&Project> {
         self.project.as_ref()
+    }
+
+    pub fn recent_projects(&self) -> &[PathBuf] {
+        &self.recent_projects
+    }
+
+    pub fn request_open_project(&mut self, path: PathBuf) -> Result<Ticket, RequestError> {
+        let ticket = self.next_ticket();
+        self.files.open_project(ticket, path)?;
+        self.latest_open = Some(ticket);
+        Ok(ticket)
     }
 
     pub fn request_open(&mut self, target: MapTarget) -> Result<Ticket, RequestError> {
@@ -240,7 +286,12 @@ impl Loader {
 
     pub fn next_file_result(&mut self) -> Option<FileEvent> {
         let result = self.files.try_recv()?;
-        Some(classify_file_result(&mut self.latest_open, result))
+        let event = classify_file_result(&mut self.latest_open, result);
+        if let FileEvent::ProjectOpened { project, recent_projects, .. } = &event {
+            self.project = Some(project.clone());
+            self.recent_projects.clone_from(recent_projects);
+        }
+        Some(event)
     }
 
     pub fn open_test(&mut self, changes: SceneChanges, views: Vec<View>) -> OpenId {
@@ -635,6 +686,24 @@ fn classify_file_result(latest_open: &mut Option<Ticket>, result: FileResult) ->
         }
         FileResult::Listed { ticket, result, recent } => {
             FileEvent::Listed { ticket, result, recent }
+        }
+        FileResult::ProjectOpened { ticket, result } => {
+            let current = *latest_open == Some(ticket);
+            if current {
+                *latest_open = None;
+            }
+            match result {
+                Ok(OpenedProject { project, map, recent_projects, recent_maps }) => {
+                    FileEvent::ProjectOpened {
+                        ticket,
+                        project,
+                        map: current.then_some(map),
+                        recent_projects,
+                        recent_maps,
+                    }
+                }
+                Err(error) => FileEvent::ProjectOpenFailed { ticket, error },
+            }
         }
     }
 }

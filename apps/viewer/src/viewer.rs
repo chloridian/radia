@@ -24,6 +24,7 @@ use render::{
 };
 #[cfg(debug_assertions)]
 use render::{ShaderCheck, ShaderCheckError};
+use rfd::FileDialog;
 use tracing::{debug, error, info, trace, warn};
 use winit::{
     dpi::LogicalSize,
@@ -40,6 +41,7 @@ use crate::{
     benchmark::{Benchmark, FrameAction, ReportContext, SavedState, StartError},
     captures::Captures,
     environment::EnvironmentLoader,
+    folder_picker::FolderPicker,
     frames::FrameClock,
     input::{Command, Input},
     loading::{FileEvent, Loader, MapTarget, OpenError, OpenId, OpenedMap, RequestError, Ticket},
@@ -101,6 +103,8 @@ pub struct Viewer {
     loader: Loader,
     environment: EnvironmentLoader,
     map_picker: MapPickerState,
+    folder_picker: FolderPicker,
+    wake: WakeMain,
     launch_open: Option<Ticket>,
     ui_list_ticket: Option<Ticket>,
     ui_open_ticket: Option<Ticket>,
@@ -167,6 +171,7 @@ impl Viewer {
         }
         let map_picker = MapPickerState {
             project_title: loader.project().map(|project| project.title().to_owned()),
+            recent_projects: loader.recent_projects().to_vec(),
             ..MapPickerState::default()
         };
         let navigation = initial_view(&loader.views(), &mut cvars);
@@ -182,7 +187,7 @@ impl Viewer {
         let captures = Captures::start(Arc::clone(&wake));
         let environment =
             EnvironmentLoader::start(Arc::clone(&wake)).context("starting environment loader")?;
-        let mcp = McpBridge::start(wake, launch.mcp);
+        let mcp = McpBridge::start(Arc::clone(&wake), launch.mcp);
         Ok(Self {
             ui: Ui::new(&window),
             window,
@@ -208,6 +213,8 @@ impl Viewer {
             loader,
             environment,
             map_picker,
+            folder_picker: FolderPicker::default(),
+            wake,
             launch_open,
             ui_list_ticket: None,
             ui_open_ticket: None,
@@ -404,6 +411,7 @@ impl Viewer {
         self.check_shader_check_timeouts(now);
         self.loader.pump(&mut self.world);
         self.drain_map_files();
+        self.drain_folder_picker();
         self.drain_environment()?;
         while let Some(message) = self.render.receive() {
             match message {
@@ -661,6 +669,39 @@ impl Viewer {
         overlay
     }
 
+    fn pick_project_folder(&mut self) {
+        if self.benchmark.is_running() || self.folder_picker.is_open() {
+            return;
+        }
+        let mut dialog = FileDialog::new().set_title("Open project").set_parent(&*self.window);
+        if let Some(parent) = self.loader.project().and_then(|project| project.root().parent()) {
+            dialog = dialog.set_directory(parent);
+        }
+        if let Err(error) = self.folder_picker.open(dialog, Arc::clone(&self.wake)) {
+            error!(%error, "couldn't start the folder picker");
+            self.map_picker.open_error = Some(format!("Couldn't show the folder picker: {error}"));
+        }
+        self.map_picker.picking_project = self.folder_picker.is_open();
+    }
+
+    fn drain_folder_picker(&mut self) {
+        if let Some(path) = self.folder_picker.take_picked() {
+            self.request_project(path);
+        }
+        self.map_picker.picking_project = self.folder_picker.is_open();
+    }
+
+    fn request_project(&mut self, path: PathBuf) {
+        self.map_picker.open_error = None;
+        if self.benchmark.is_running() {
+            return;
+        }
+        match self.loader.request_open_project(path) {
+            Ok(ticket) => self.ui_open_ticket = Some(ticket),
+            Err(error) => self.map_picker.open_error = Some(error.to_string()),
+        }
+    }
+
     fn handle_panel_action(&mut self, action: PanelAction) {
         match action {
             PanelAction::RefreshMaps => match self.loader.request_list() {
@@ -682,7 +723,9 @@ impl Viewer {
                     Err(error) => self.map_picker.open_error = Some(error.to_string()),
                 }
             }
-            PanelAction::OpenProjectFolder => {
+            PanelAction::PickProject => self.pick_project_folder(),
+            PanelAction::OpenProject(path) => self.request_project(path),
+            PanelAction::ShowProjectFolder => {
                 if let Some(project) = self.loader.project() {
                     open_in_file_manager(project.root());
                 }
@@ -1089,6 +1132,35 @@ impl Viewer {
                             OpenError::Invalid(message) => ToolError::InvalidMap(message),
                         };
                         pending.reply(Err(tool_error));
+                    }
+                }
+                FileEvent::ProjectOpened { ticket, project, map, recent_projects, recent_maps } => {
+                    self.map_picker.project_title = Some(project.title().to_owned());
+                    self.map_picker.recent_projects = recent_projects;
+                    self.map_picker.recent = recent_maps;
+                    self.map_picker.maps.clear();
+                    self.map_picker.list_error = None;
+                    self.map_picker.filter.clear();
+                    self.map_picker.path_input.clear();
+                    if self.map_picker.picker_open {
+                        self.handle_panel_action(PanelAction::RefreshMaps);
+                    }
+                    if self.ui_open_ticket == Some(ticket) {
+                        self.ui_open_ticket = None;
+                        self.map_picker.open_error = None;
+                    }
+                    if let Some(map) = map
+                        && !self.benchmark.is_running()
+                    {
+                        self.switch_map(map);
+                    }
+                }
+                FileEvent::ProjectOpenFailed { ticket, error } => {
+                    warn!(%error, "couldn't open the project");
+                    if self.ui_open_ticket == Some(ticket) {
+                        self.ui_open_ticket = None;
+                        self.map_picker.open_error =
+                            Some(format!("Couldn't open that project: {error}"));
                     }
                 }
                 FileEvent::Opened { ticket, map, recent } => {

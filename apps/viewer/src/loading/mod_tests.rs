@@ -9,7 +9,11 @@ use glam::Mat4;
 use render::SceneChanges;
 use world::World;
 
-use super::{FileEvent, Loader, MapTarget, OpenError, OpenedMap, files::FileResult};
+use super::{
+    FileEvent, Loader, MapTarget, OpenError, OpenedMap, OpenedProject,
+    files::FileResult,
+    test_dir::{TempDir, open_project},
+};
 
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
@@ -200,5 +204,102 @@ fn pending_open_counts_as_loading() {
         Some(FileEvent::Opened { ticket: got, map: OpenedMap::Test, .. }) if got == ticket
     ));
     assert!(!loader.is_loading());
+    loader.close(CLOSE_LIMIT);
+}
+
+fn opened_project(project: assets::Project) -> OpenedProject {
+    OpenedProject {
+        recent_projects: vec![project.root().to_owned()],
+        project,
+        map: OpenedMap::Test,
+        recent_maps: Vec::new(),
+    }
+}
+
+#[test]
+fn opened_project_replaces_the_current_project_and_delivers_its_map() {
+    let dir = TempDir::new();
+    let first = open_project(&dir.0.join("first"));
+    let second = open_project(&dir.0.join("second"));
+    let (mut loader, _requests, results) = Loader::for_test(CpuBudget::new(1 << 20));
+    loader.project = Some(first);
+
+    let ticket =
+        loader.request_open_project(second.root().to_owned()).expect("project request failed");
+    assert!(loader.is_loading());
+    results
+        .send(FileResult::ProjectOpened { ticket, result: Ok(opened_project(second.clone())) })
+        .expect("sending project result failed");
+
+    assert!(matches!(
+        loader.next_file_result(),
+        Some(FileEvent::ProjectOpened { ticket: got, map: Some(OpenedMap::Test), .. }) if got == ticket
+    ));
+    assert_eq!(loader.project(), Some(&second));
+    assert_eq!(loader.recent_projects(), [second.root()]);
+    assert!(!loader.is_loading());
+    loader.close(CLOSE_LIMIT);
+}
+
+#[test]
+fn superseded_project_open_still_replaces_the_project_without_its_map() {
+    let dir = TempDir::new();
+    let second = open_project(&dir.0.join("second"));
+    let (mut loader, _requests, results) = Loader::for_test(CpuBudget::new(1 << 20));
+
+    let project_ticket =
+        loader.request_open_project(second.root().to_owned()).expect("project request failed");
+    let map_ticket =
+        loader.request_open(MapTarget::Name("later".to_owned())).expect("map request failed");
+    results
+        .send(FileResult::ProjectOpened {
+            ticket: project_ticket,
+            result: Ok(opened_project(second.clone())),
+        })
+        .expect("sending project result failed");
+    results
+        .send(FileResult::Opened {
+            ticket: map_ticket,
+            result: Ok(OpenedMap::Test),
+            recent: Vec::new(),
+        })
+        .expect("sending map result failed");
+
+    assert!(matches!(
+        loader.next_file_result(),
+        Some(FileEvent::ProjectOpened { ticket, map: None, .. }) if ticket == project_ticket
+    ));
+    assert_eq!(loader.project(), Some(&second));
+    assert!(matches!(
+        loader.next_file_result(),
+        Some(FileEvent::Opened { ticket, .. }) if ticket == map_ticket
+    ));
+    loader.close(CLOSE_LIMIT);
+}
+
+#[test]
+fn failed_project_open_keeps_the_project_and_the_active_scene() {
+    let dir = TempDir::new();
+    let first = open_project(&dir.0.join("first"));
+    let (mut loader, _requests, results) = Loader::for_test(CpuBudget::new(1 << 20));
+    loader.project = Some(first.clone());
+    loader.open_test(SceneChanges::default(), Vec::new());
+    let before = loader.status();
+
+    let ticket = loader.request_open_project(dir.0.join("empty")).expect("project request failed");
+    results
+        .send(FileResult::ProjectOpened {
+            ticket,
+            result: Err(OpenError::Invalid("no .proj file".to_owned())),
+        })
+        .expect("sending project error failed");
+
+    assert!(matches!(
+        loader.next_file_result(),
+        Some(FileEvent::ProjectOpenFailed { ticket: got, .. }) if got == ticket
+    ));
+    assert_eq!(loader.project(), Some(&first));
+    assert_eq!(loader.status(), before);
+    assert_eq!(loader.latest_open, None);
     loader.close(CLOSE_LIMIT);
 }

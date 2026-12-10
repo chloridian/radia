@@ -32,5 +32,4 @@ rustc-ice-*.txt
 .claude
 
 plans/
-apps/viewer/lib/
 .tools/

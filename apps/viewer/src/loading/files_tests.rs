@@ -5,17 +5,33 @@ use std::{
     time::Duration,
 };
 
-use assets::MetaPolicy;
+use assets::{MetaPolicy, Project, RecentProjects};
 
 use super::{
     files::{
-        FileResult, MAX_FILE_REQUESTS, MapFiles, MapTarget, OpenError, OpenedMap, RequestError,
-        Ticket,
+        FileResult, MAX_FILE_REQUESTS, MapFiles, MapTarget, OpenError, OpenedMap, OpenedProject,
+        RequestError, Ticket,
     },
     test_dir::{TempDir, open_project},
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn start_files(
+    project: Option<Project>,
+    policy: MetaPolicy,
+    recent_maps_path: Option<PathBuf>,
+) -> MapFiles {
+    MapFiles::start(
+        project,
+        policy,
+        recent_maps_path,
+        RecentProjects::default(),
+        None,
+        Arc::new(|| {}),
+    )
+    .expect("starting map-files failed")
+}
 
 fn write_map(dir: &Path, stem: &str, contents: &str) -> PathBuf {
     fs::create_dir_all(dir.join(stem)).expect("creating map folder failed");
@@ -34,8 +50,7 @@ fn open_cases_return_expected_results() {
     let missing_path = root.join("missing.map");
     let outside = write_map(&dir.0, "outside", r#"{"version": 1, "models": []}"#);
 
-    let files = MapFiles::start(Some(project), MetaPolicy::Create, None, Arc::new(|| {}))
-        .expect("starting map-files failed");
+    let files = start_files(Some(project), MetaPolicy::Create, None);
 
     type Check = fn(&Result<OpenedMap, OpenError>) -> bool;
     let cases: [(MapTarget, Check); 8] = [
@@ -76,8 +91,7 @@ fn open_cases_return_expected_results() {
 fn without_a_project_maps_are_unavailable() {
     let dir = TempDir::new();
     let map = write_map(&dir.0, "sponza", r#"{"version": 1, "models": []}"#);
-    let files = MapFiles::start(None, MetaPolicy::Create, None, Arc::new(|| {}))
-        .expect("starting map-files failed");
+    let files = start_files(None, MetaPolicy::Create, None);
 
     files.list(Ticket::new(1)).expect("sending list request failed");
     let received = files.recv_timeout(TEST_TIMEOUT).expect("receiving list result failed");
@@ -108,13 +122,7 @@ fn opening_file_map_records_recent_and_test_scene_does_not() {
     write_map(&root, "sponza", r#"{"version": 1, "models": []}"#);
     let recent_path = dir.0.join("cache").join("recent_maps.json");
 
-    let files = MapFiles::start(
-        Some(project.clone()),
-        MetaPolicy::Create,
-        Some(recent_path.clone()),
-        Arc::new(|| {}),
-    )
-    .expect("starting map-files failed");
+    let files = start_files(Some(project.clone()), MetaPolicy::Create, Some(recent_path.clone()));
 
     files.open(Ticket::new(1), MapTarget::Name("test".to_owned())).expect("sending open failed");
     let FileResult::Opened { result, recent, .. } =
@@ -147,9 +155,7 @@ fn opening_file_map_records_recent_and_test_scene_does_not() {
     assert_eq!(listed_recent, recent);
     files.close(TEST_TIMEOUT);
 
-    let reloaded =
-        MapFiles::start(Some(project), MetaPolicy::Create, Some(recent_path), Arc::new(|| {}))
-            .expect("restarting map-files failed");
+    let reloaded = start_files(Some(project), MetaPolicy::Create, Some(recent_path));
     reloaded.list(Ticket::new(1)).expect("sending list failed");
     let FileResult::Listed { recent: persisted, .. } =
         reloaded.recv_timeout(TEST_TIMEOUT).expect("receiving list failed")
@@ -202,8 +208,7 @@ fn headless_policy_writes_no_meta_files_and_the_default_policy_creates_them() {
     let meta = root.join("place").join("a.gltf.meta");
 
     for (policy, models, unresolved) in [(MetaPolicy::ReadOnly, 0, 1), (MetaPolicy::Create, 1, 0)] {
-        let files = MapFiles::start(Some(project.clone()), policy, None, Arc::new(|| {}))
-            .expect("starting map-files failed");
+        let files = start_files(Some(project.clone()), policy, None);
         files.open(Ticket::new(1), MapTarget::Path(map.clone())).expect("sending open failed");
         let received = files.recv_timeout(TEST_TIMEOUT).expect("receiving open result failed");
         let FileResult::Opened { result: Ok(OpenedMap::File(file)), .. } = received else {
@@ -214,4 +219,103 @@ fn headless_policy_writes_no_meta_files_and_the_default_policy_creates_them() {
         assert_eq!(meta.exists(), policy == MetaPolicy::Create, "{policy:?}");
         files.close(TEST_TIMEOUT);
     }
+}
+
+const EMPTY_MAP: &str = r#"{"version": 1, "models": []}"#;
+
+fn project_with_maps(root: &Path, maps: &[&str]) -> Project {
+    let project = open_project(root);
+    for stem in ["sponza"].iter().chain(maps) {
+        write_map(root, stem, EMPTY_MAP);
+    }
+    project
+}
+
+fn open_project_at(files: &MapFiles, ticket: u64, path: &Path) -> Result<OpenedProject, OpenError> {
+    files
+        .open_project(Ticket::new(ticket), path.to_owned())
+        .expect("sending project request failed");
+    match files.recv_timeout(TEST_TIMEOUT).expect("receiving project result failed") {
+        FileResult::ProjectOpened { result, .. } => result,
+        other => panic!("expected ProjectOpened result, got {other:?}"),
+    }
+}
+
+fn open_map_named(files: &MapFiles, ticket: u64, name: &str) -> Result<OpenedMap, OpenError> {
+    files
+        .open(Ticket::new(ticket), MapTarget::Name(name.to_owned()))
+        .expect("sending open request failed");
+    match files.recv_timeout(TEST_TIMEOUT).expect("receiving open result failed") {
+        FileResult::Opened { result, .. } => result,
+        other => panic!("expected Opened result, got {other:?}"),
+    }
+}
+
+#[test]
+fn opening_a_project_switches_the_files_thread_and_records_it() {
+    let dir = TempDir::new();
+    let first = project_with_maps(&dir.0.join("first"), &["first_only"]);
+    let second = project_with_maps(&dir.0.join("second"), &["second_only"]);
+    let recent_path = dir.0.join("cache").join("recent_projects.json");
+    let mut recent = RecentProjects::default();
+    recent.record(first.root().to_owned());
+    let files = MapFiles::start(
+        Some(first.clone()),
+        MetaPolicy::Create,
+        None,
+        recent,
+        Some(recent_path.clone()),
+        Arc::new(|| {}),
+    )
+    .expect("starting map-files failed");
+
+    let opened = open_project_at(&files, 1, second.root()).expect("opening the project failed");
+
+    assert_eq!(opened.project, second);
+    let OpenedMap::File(startup) = &opened.map else {
+        panic!("expected the startup map");
+    };
+    assert_eq!(startup.path, second.root().join("sponza.map"));
+    assert_eq!(opened.recent_projects, [second.root(), first.root()]);
+    assert_eq!(opened.recent_maps.len(), 1);
+    assert!(open_map_named(&files, 2, "second_only").is_ok());
+    assert!(matches!(open_map_named(&files, 3, "first_only"), Err(OpenError::NotFound(_))));
+    assert_eq!(RecentProjects::load(&recent_path).entries(), [second.root(), first.root()]);
+    files.close(TEST_TIMEOUT);
+}
+
+#[test]
+fn failed_project_open_keeps_the_current_project_and_records_nothing() {
+    let dir = TempDir::new();
+    let current = project_with_maps(&dir.0.join("current"), &[]);
+    let empty = dir.0.join("empty");
+    fs::create_dir_all(&empty).expect("creating folder failed");
+    let no_startup = dir.0.join("no_startup");
+    open_project(&no_startup);
+    let broken_startup = dir.0.join("broken_startup");
+    open_project(&broken_startup);
+    write_map(&broken_startup, "sponza", "not json");
+    let recent_path = dir.0.join("recent_projects.json");
+    let files = MapFiles::start(
+        Some(current.clone()),
+        MetaPolicy::Create,
+        None,
+        RecentProjects::default(),
+        Some(recent_path.clone()),
+        Arc::new(|| {}),
+    )
+    .expect("starting map-files failed");
+
+    for (index, folder) in
+        [empty, no_startup, broken_startup, dir.0.join("missing")].into_iter().enumerate()
+    {
+        let result = open_project_at(&files, index as u64 + 1, &folder);
+        assert!(matches!(result, Err(OpenError::Invalid(_))), "{folder:?}: {result:?}");
+    }
+
+    assert!(
+        matches!(open_map_named(&files, 10, "sponza"), Ok(OpenedMap::File(file)) if file.root == current.root())
+    );
+    assert!(!recent_path.exists());
+    files.close(TEST_TIMEOUT);
 }

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use assets::{ProjectMap, RecentMap};
 use egui::{Button, CollapsingHeader, ComboBox, Key, Label, ProgressBar, RichText, TextEdit};
@@ -9,6 +9,7 @@ use crate::{
 };
 
 const BENCHMARK_DISABLED: &str = "Unavailable while a benchmark is running";
+const PICKER_OPEN: &str = "A folder picker is already open";
 const BUILTIN_MAPS: [(&str, &str); 3] = [
     ("test", "Built-in test scene"),
     ("shadow_test", "Built-in shadow test scene"),
@@ -19,6 +20,8 @@ const MIB: f64 = (1024 * 1024) as f64;
 #[derive(Default)]
 pub struct MapPickerState {
     pub project_title: Option<String>,
+    pub recent_projects: Vec<PathBuf>,
+    pub picking_project: bool,
     pub maps: Vec<ProjectMap>,
     pub recent: Vec<RecentMap>,
     pub list_error: Option<String>,
@@ -31,7 +34,9 @@ pub struct MapPickerState {
 pub enum PanelAction {
     RefreshMaps,
     OpenMap(MapTarget),
-    OpenProjectFolder,
+    PickProject,
+    OpenProject(PathBuf),
+    ShowProjectFolder,
     JumpToView(String),
     ClearEnvironment,
     RestoreDefaults,
@@ -46,13 +51,8 @@ pub fn show_maps(
     actions: &mut Vec<PanelAction>,
 ) {
     CollapsingHeader::new("Maps").default_open(true).show(ui, |ui| {
-        show_current_map(
-            ui,
-            map_status,
-            benchmark_running,
-            picker.project_title.as_deref(),
-            actions,
-        );
+        show_current_project(ui, benchmark_running, picker, actions);
+        show_current_map(ui, map_status, benchmark_running, actions);
         if let Some(status) = map_status {
             show_loading_status(ui, status);
         }
@@ -66,21 +66,64 @@ pub fn show_maps(
     });
 }
 
-fn show_current_map(
+fn show_current_project(
     ui: &mut egui::Ui,
-    map_status: Option<&MapStatus>,
     benchmark_running: bool,
-    project_title: Option<&str>,
+    picker: &MapPickerState,
     actions: &mut Vec<PanelAction>,
 ) {
-    match project_title {
+    match picker.project_title.as_deref() {
         Some(title) => {
             ui.add(Label::new(format!("Project: {title}")).truncate());
         }
         None => {
-            ui.label("No project open").on_hover_text("Start with --proj <folder or .proj file>");
+            ui.label("No project open");
         }
     }
+    ui.horizontal_wrapped(|ui| {
+        let can_pick = !benchmark_running && !picker.picking_project;
+        let pick_tip = if benchmark_running { BENCHMARK_DISABLED } else { PICKER_OPEN };
+        if ui
+            .add_enabled(can_pick, Button::new("Open project…"))
+            .on_disabled_hover_text(pick_tip)
+            .clicked()
+        {
+            actions.push(PanelAction::PickProject);
+        }
+        if ui
+            .add_enabled(picker.project_title.is_some(), Button::new("Show project folder"))
+            .on_disabled_hover_text("No project is open")
+            .clicked()
+        {
+            actions.push(PanelAction::ShowProjectFolder);
+        }
+    });
+    if !picker.recent_projects.is_empty() {
+        CollapsingHeader::new("Recent projects").show(ui, |ui| {
+            for root in &picker.recent_projects {
+                let button = ui
+                    .add_enabled(!benchmark_running, Button::new(folder_name(root)).truncate())
+                    .on_hover_text(root.display().to_string())
+                    .on_disabled_hover_text(BENCHMARK_DISABLED);
+                if button.clicked() {
+                    actions.push(PanelAction::OpenProject(root.clone()));
+                }
+            }
+        });
+    }
+}
+
+fn folder_name(root: &Path) -> String {
+    root.file_name()
+        .map_or_else(|| root.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
+fn show_current_map(
+    ui: &mut egui::Ui,
+    map_status: Option<&MapStatus>,
+    benchmark_running: bool,
+    actions: &mut Vec<PanelAction>,
+) {
     match map_status {
         Some(status) => {
             let label = ui.add(Label::new(&status.name).truncate());
@@ -105,14 +148,6 @@ fn show_current_map(
                 None => MapTarget::Name(status.name.clone()),
             };
             actions.push(PanelAction::OpenMap(target));
-        }
-        let has_project = project_title.is_some();
-        if ui
-            .add_enabled(has_project, Button::new("Open project folder"))
-            .on_disabled_hover_text("No project is open")
-            .clicked()
-        {
-            actions.push(PanelAction::OpenProjectFolder);
         }
     });
 }

@@ -8,10 +8,12 @@ use std::{
 
 use assets::{
     AssetRegistry, MapError, MapFile, MetaPolicy, Project, ProjectMap, ProjectMapError, RecentMap,
-    RecentMaps, Wake, find_map, list_maps,
+    RecentMaps, RecentProjects, Wake, find_map, list_maps,
 };
 use thiserror::Error;
-use tracing::{trace, warn};
+use tracing::{info, trace, warn};
+
+use super::project::save_recent;
 
 pub(super) const MAX_FILE_REQUESTS: usize = 8;
 const TEST_MAP_NAME: &str = "test";
@@ -61,6 +63,14 @@ pub enum OpenedMap {
     File(Box<MapFile>),
 }
 
+#[derive(Debug)]
+pub struct OpenedProject {
+    pub project: Project,
+    pub map: OpenedMap,
+    pub recent_projects: Vec<PathBuf>,
+    pub recent_maps: Vec<RecentMap>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum OpenError {
     #[error("{0}")]
@@ -80,6 +90,7 @@ pub enum RequestError {
 #[derive(Debug)]
 pub(super) enum FileRequest {
     Open { ticket: Ticket, target: MapTarget },
+    OpenProject { ticket: Ticket, path: PathBuf },
     List { ticket: Ticket },
 }
 
@@ -87,11 +98,19 @@ pub(super) enum FileRequest {
 pub(super) enum FileResult {
     Opened { ticket: Ticket, result: Result<OpenedMap, OpenError>, recent: Vec<RecentMap> },
     Listed { ticket: Ticket, result: Result<Vec<ProjectMap>, OpenError>, recent: Vec<RecentMap> },
+    ProjectOpened { ticket: Ticket, result: Result<OpenedProject, OpenError> },
 }
 
 struct OpenProject {
     project: Project,
     registry: AssetRegistry,
+}
+
+impl OpenProject {
+    fn scan(project: Project, meta_policy: MetaPolicy) -> Self {
+        let registry = AssetRegistry::scan(&project, meta_policy);
+        Self { project, registry }
+    }
 }
 
 pub(super) struct MapFiles {
@@ -105,22 +124,24 @@ impl MapFiles {
     pub(super) fn start(
         project: Option<Project>,
         meta_policy: MetaPolicy,
-        recent_path: Option<PathBuf>,
+        recent_maps_path: Option<PathBuf>,
+        recent_projects: RecentProjects,
+        recent_projects_path: Option<PathBuf>,
         wake: Wake,
     ) -> io::Result<Self> {
         let (request_tx, request_rx) = mpsc::sync_channel(MAX_FILE_REQUESTS);
         let (result_tx, result_rx) = mpsc::sync_channel(MAX_FILE_REQUESTS);
         let (done_tx, done_rx) = mpsc::sync_channel(1);
         let thread = thread::Builder::new().name("map-files".to_owned()).spawn(move || {
-            run_worker(
-                project,
+            let worker = Worker {
+                open: project.map(|project| OpenProject::scan(project, meta_policy)),
                 meta_policy,
-                recent_path.as_deref(),
-                &request_rx,
-                &result_tx,
-                &wake,
-                &done_tx,
-            )
+                recent_maps: recent_maps_path.as_deref().map(RecentMaps::load).unwrap_or_default(),
+                recent_maps_path,
+                recent_projects,
+                recent_projects_path,
+            };
+            run_worker(worker, &request_rx, &result_tx, &wake, &done_tx)
         })?;
         Ok(Self { requests: request_tx, results: result_rx, done: done_rx, thread: Some(thread) })
     }
@@ -139,6 +160,10 @@ impl MapFiles {
 
     pub(super) fn open(&self, ticket: Ticket, target: MapTarget) -> Result<(), RequestError> {
         self.send(FileRequest::Open { ticket, target })
+    }
+
+    pub(super) fn open_project(&self, ticket: Ticket, path: PathBuf) -> Result<(), RequestError> {
+        self.send(FileRequest::OpenProject { ticket, path })
     }
 
     pub(super) fn list(&self, ticket: Ticket) -> Result<(), RequestError> {
@@ -181,41 +206,82 @@ impl MapFiles {
     }
 }
 
-fn run_worker(
-    project: Option<Project>,
+struct Worker {
+    open: Option<OpenProject>,
     meta_policy: MetaPolicy,
-    recent_path: Option<&Path>,
+    recent_maps: RecentMaps,
+    recent_maps_path: Option<PathBuf>,
+    recent_projects: RecentProjects,
+    recent_projects_path: Option<PathBuf>,
+}
+
+impl Worker {
+    fn handle(&mut self, request: FileRequest) -> FileResult {
+        match request {
+            FileRequest::Open { ticket, target } => {
+                let result = open_target(self.open.as_ref(), &target);
+                if let Ok(map) = &result {
+                    self.record_map(map);
+                }
+                FileResult::Opened { ticket, result, recent: self.recent_maps.entries().to_vec() }
+            }
+            FileRequest::OpenProject { ticket, path } => {
+                FileResult::ProjectOpened { ticket, result: self.open_project(&path) }
+            }
+            FileRequest::List { ticket } => FileResult::Listed {
+                ticket,
+                result: list_project_maps(self.open.as_ref()),
+                recent: self.recent_maps.entries().to_vec(),
+            },
+        }
+    }
+
+    fn open_project(&mut self, path: &Path) -> Result<OpenedProject, OpenError> {
+        let project = Project::open(path).map_err(|error| OpenError::Invalid(error.to_string()))?;
+        let open = OpenProject::scan(project, self.meta_policy);
+        let startup = open.project.root().join(open.project.startup());
+        let map = read_file(&open, &startup).map_err(|error| {
+            OpenError::Invalid(format!(
+                "project \"{}\" has no usable startup map: {error}",
+                open.project.title()
+            ))
+        })?;
+        info!(title = open.project.title(), root = %open.project.root().display(), "opened project");
+        self.recent_projects.record(open.project.root().to_owned());
+        save_recent(&self.recent_projects, self.recent_projects_path.as_deref());
+        let project = open.project.clone();
+        self.open = Some(open);
+        self.record_map(&map);
+        Ok(OpenedProject {
+            project,
+            map,
+            recent_projects: self.recent_projects.entries().to_vec(),
+            recent_maps: self.recent_maps.entries().to_vec(),
+        })
+    }
+
+    fn record_map(&mut self, map: &OpenedMap) {
+        let OpenedMap::File(file) = map else {
+            return;
+        };
+        self.recent_maps.record(file.name.clone(), file.path.clone());
+        if let Some(path) = &self.recent_maps_path
+            && let Err(error) = self.recent_maps.save(path)
+        {
+            warn!(path = %path.display(), %error, "couldn't save recent maps");
+        }
+    }
+}
+
+fn run_worker(
+    mut worker: Worker,
     requests: &Receiver<FileRequest>,
     results: &SyncSender<FileResult>,
     wake: &Wake,
     done: &SyncSender<()>,
 ) {
-    let open = project.map(|project| {
-        let registry = AssetRegistry::scan(&project, meta_policy);
-        OpenProject { project, registry }
-    });
-    let mut recent = recent_path.map(RecentMaps::load).unwrap_or_default();
     while let Ok(request) = requests.recv() {
-        let result = match request {
-            FileRequest::Open { ticket, target } => {
-                let result = open_target(open.as_ref(), &target);
-                if let Ok(OpenedMap::File(ref file)) = result {
-                    recent.record(file.name.clone(), file.path.clone());
-                    if let Some(path) = recent_path
-                        && let Err(error) = recent.save(path)
-                    {
-                        warn!(path = %path.display(), %error, "couldn't save recent maps");
-                    }
-                }
-                FileResult::Opened { ticket, result, recent: recent.entries().to_vec() }
-            }
-            FileRequest::List { ticket } => FileResult::Listed {
-                ticket,
-                result: list_project_maps(open.as_ref()),
-                recent: recent.entries().to_vec(),
-            },
-        };
-        if results.send(result).is_err() {
+        if results.send(worker.handle(request)).is_err() {
             break;
         }
         wake();

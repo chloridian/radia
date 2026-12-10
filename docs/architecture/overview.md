@@ -56,14 +56,9 @@ A project is a folder with exactly one `.proj` file, a YAML manifest with a `Tit
 
 The project folder is the boundary for maps: `open_map` and the map list only reach `.map` files and models inside it. Until scenes replace maps, `StartupScene` names a `.map` file, and it opens when Radia starts without `--map`.
 
-`--proj <folder or .proj>` (short form `-p`) picks the project. Without it:
+`--proj <folder or .proj>` (short form `-p`) picks the project. Without it, every build opens the most recent entry in `recent_projects.json` in the cache folder (10 entries, 64 KiB). With no usable entry, Radia shows the built-in test scene and "No project open" in the side panel. An explicit `--proj` that fails to open is fatal; a failing recent project only logs.
 
-| Build | Project opened at start |
-| --- | --- |
-| Debug | `apps/viewer/lib/`, which is gitignored and must hold one `.proj` |
-| Release | The most recent entry in `recent_projects.json` in the cache folder (10 entries, 64 KiB) |
-
-With no project, Radia shows the built-in test scene and "No project open" in the side panel.
+The side panel's **Open project…** button picks a folder through the OS dialog, and **Recent projects** reopens an entry. The dialog runs on its own thread, so Radia keeps drawing and cancelling changes nothing. The map files thread then validates the folder, rescans the asset registry and reads the startup map, and it replaces the open project only when all three succeed. A failure shows its error in the panel and keeps the current project and map.
 
 ## Asset IDs
 
