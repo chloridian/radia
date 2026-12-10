@@ -59,7 +59,7 @@ The file uses the cfg format of the embedded files: one `name value` line per cv
 
 Whenever a saved User value changes, the viewer serializes the layer and hands the text to a saver thread. The hand-off holds one pending text, and the newest replaces it. The saver writes `settings.cfg.tmp` and renames it over `settings.cfg`. `Viewer::close` flushes the pending text within the close limit.
 
-Any command-line argument that starts with `+` sets a cvar: the name is the rest of the argument and the value is the next argument, as in `+r.vsync false` or `+env.sun.color "1 0.9 0.8"`. Entries are repeatable and write the Session layer after the user file and the initial view. A bad entry fails startup with the entry named, including a name with no value, a value that starts with `-` or `+`, and a bare `+`. Values parse like cfg values. The viewer applies the entries again after every map switch, so they hold for the whole run.
+Any command-line argument that starts with `+` sets a cvar: the name is the rest of the argument and the value is the next argument, as in `+r.vsync false` or `+env.sun.color "1 0.9 0.8"`. Entries are repeatable and write the Session layer after the user file and the initial view. A bad entry fails startup with the entry named, including a name with no value, a value that starts with `+`, and a bare `+`. A value that starts with `-` is still a value, so `+env.sun.azimuth -30` works. Values parse like cfg values. The viewer applies the entries again after every map switch, so they hold for the whole run.
 
 `--headless` neither loads nor saves `settings.cfg`, so live checks stay reproducible and `reset_cvars` with `user: true` can't wipe the owner's settings. The `+name value` arguments work headless.
 

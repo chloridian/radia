@@ -102,7 +102,7 @@ fn cvar_value(name: &str, value: Option<OsString>) -> anyhow::Result<String> {
     let Some(value) = value.to_str() else {
         bail!("the value of `{CVAR_PREFIX}{name}` isn't valid UTF-8");
     };
-    if value.starts_with(['-', CVAR_PREFIX]) {
+    if value.starts_with(CVAR_PREFIX) {
         bail!("`{CVAR_PREFIX}{name}` needs a value, and the next argument is `{value}`");
     }
     Ok(value.to_owned())
@@ -187,12 +187,22 @@ mod tests {
     }
 
     #[test]
+    fn cvar_values_may_start_with_a_dash() {
+        let launch =
+            parse(&["+env.sun.azimuth", "-30", "+camera.fov", "--5"]).expect("parsing failed");
+        let expected = [
+            ("env.sun.azimuth".to_owned(), "-30".to_owned()),
+            ("camera.fov".to_owned(), "--5".to_owned()),
+        ];
+        assert_eq!(launch.cvars, expected);
+    }
+
+    #[test]
     fn bad_cvar_entries_fail_and_name_the_entry() {
-        let cases: [(&[&str], &str); 5] = [
+        let cases: [(&[&str], &str); 4] = [
             (&["+r.vsync"], "+r.vsync"),
-            (&["+r.vsync", "--map", "a"], "+r.vsync"),
-            (&["+r.vsync", "-5"], "+r.vsync"),
-            (&["+r.vsync", "+camera.fov", "90"], "+r.vsync"),
+            (&["+a", "+b", "1"], "+a"),
+            (&["--map", "x", "+a"], "+a"),
             (&["+"], "cvar name"),
         ];
         for (args, detail) in cases {
