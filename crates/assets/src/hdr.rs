@@ -359,6 +359,8 @@ fn write_rgba16f(dst: &mut [u8], r: f32, g: f32, b: f32) {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use exr::prelude::{Image, SpecificChannels, Vec2, WritableImage};
 
     use super::*;
@@ -465,26 +467,26 @@ mod tests {
 
     #[test]
     fn decode_rejects_corrupt_oversized_and_unknown_magic() {
-        assert!(matches!(decode_environment_map(b"not an hdr"), Err(HdrError::UnsupportedFormat)));
+        assert_matches!(decode_environment_map(b"not an hdr"), Err(HdrError::UnsupportedFormat));
 
         let oversized = vec![0u8; MAX_HDR_BYTES + 1];
-        assert!(matches!(decode_environment_map(&oversized), Err(HdrError::TooLarge { .. })));
+        assert_matches!(decode_environment_map(&oversized), Err(HdrError::TooLarge { .. }));
 
         let missing_format = b"#?RADIANCE\n\n-Y 1 +X 1\n\x80\x80\x80\x81";
-        assert!(matches!(decode_environment_map(missing_format), Err(HdrError::InvalidHeader(_))));
+        assert_matches!(decode_environment_map(missing_format), Err(HdrError::InvalidHeader(_)));
 
         let bad_dims = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4097 +X 8192\n";
-        assert!(matches!(
+        assert_matches!(
             decode_environment_map(bad_dims),
             Err(HdrError::InvalidDimensions { width: 8192, height: 4097 })
-        ));
+        );
 
         let truncated = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 2\n\x80\x80\x80\x81";
-        assert!(matches!(decode_environment_map(truncated), Err(HdrError::Decode(_))));
+        assert_matches!(decode_environment_map(truncated), Err(HdrError::Decode(_)));
 
         let mut corrupt_exr = EXR_MAGIC.to_vec();
         corrupt_exr.extend_from_slice(&[0xFF; 32]);
-        assert!(matches!(decode_environment_map(&corrupt_exr), Err(HdrError::InvalidHeader(_))));
+        assert_matches!(decode_environment_map(&corrupt_exr), Err(HdrError::InvalidHeader(_)));
     }
 
     #[test]

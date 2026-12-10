@@ -29,6 +29,7 @@ pub const SHADER_CHECK_LIMIT: Duration = Duration::from_secs(10);
 const GPU_DRAIN_FRAMES: u32 = 4;
 const MAX_PITCH: f32 = 89f32.to_radians();
 
+#[derive(Debug)]
 pub struct SavedState {
     pub navigation: Navigation,
     pub session: LayerValues,
@@ -52,6 +53,7 @@ pub enum StartError {
     SettingsRejected,
 }
 
+#[derive(Debug)]
 pub enum FrameAction {
     None,
     StartRecording,
@@ -506,7 +508,7 @@ fn build_report(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{assert_matches, time::Duration};
 
     use profiler::{
         GpuCategory, GpuEntry, GpuEntryKind, GpuPass, GpuTimes, PassStats, RecordedFrame, Vram,
@@ -656,7 +658,7 @@ mod tests {
         );
         assert_eq!(result, Err(StartError::WindowHidden));
         assert!(!benchmark.is_running());
-        assert!(matches!(benchmark.status(), BenchmarkStatus::Failed { .. }));
+        assert_matches!(benchmark.status(), BenchmarkStatus::Failed { .. });
         assert_eq!(navigation, original_nav);
         assert_eq!(*cvars.settings(), original_settings);
         assert_eq!(cvars.entries(), original_entries);
@@ -755,7 +757,7 @@ mod tests {
             let saved = benchmark.check_timeout(start + SHADER_CHECK_LIMIT).unwrap();
             assert_eq!(saved.navigation, original_nav);
             assert!(!saved.recording);
-            assert!(matches!(benchmark.status(), BenchmarkStatus::Failed { .. }));
+            assert_matches!(benchmark.status(), BenchmarkStatus::Failed { .. });
             navigation = saved.navigation;
             cvars.restore(Layer::Session, saved.session).unwrap();
             assert_eq!(*cvars.settings(), original_settings);
@@ -780,9 +782,7 @@ mod tests {
         cvars.restore(Layer::Session, saved.session).unwrap();
         assert_eq!(*cvars.settings(), original_settings);
         assert_eq!(cvars.entries(), original_entries);
-        assert!(
-            matches!(benchmark.status(), BenchmarkStatus::Failed { error } if error == "device lost")
-        );
+        assert_matches!(benchmark.status(), BenchmarkStatus::Failed { error } if error == "device lost");
     }
 
     #[test]
@@ -821,9 +821,9 @@ mod tests {
             assert_eq!(camera, camera_at(&path, 0, MEASURED_FRAMES, fov_y));
             let action = benchmark.frame_presented(frame, None, &ctx);
             if step + 1 == WARMUP_FRAMES {
-                assert!(matches!(action, FrameAction::StartRecording));
+                assert_matches!(action, FrameAction::StartRecording);
             } else {
-                assert!(matches!(action, FrameAction::None));
+                assert_matches!(action, FrameAction::None);
             }
             frame = frame.next();
         }
@@ -835,10 +835,10 @@ mod tests {
             let gpu = if step + 1 == MEASURED_FRAMES { GpuFrame::Pending } else { measured_gpu() };
             let action = benchmark.frame_presented(frame, Some(record(frame, gpu)), &ctx);
             if step + 1 == MEASURED_FRAMES {
-                assert!(matches!(action, FrameAction::StopRecording));
+                assert_matches!(action, FrameAction::StopRecording);
                 last_measured = frame;
             } else {
-                assert!(matches!(action, FrameAction::None));
+                assert_matches!(action, FrameAction::None);
             }
             frame = frame.next();
         }

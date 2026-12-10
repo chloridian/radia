@@ -57,6 +57,7 @@ impl SavedCapture {
     }
 }
 
+#[derive(Debug)]
 struct PreparedCompare {
     a: McpCaptureId,
     b: McpCaptureId,
@@ -1400,6 +1401,8 @@ fn map_capture_error(error: CaptureError) -> ToolError {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     fn save_capture(
@@ -1433,7 +1436,7 @@ mod tests {
             }
             other => panic!("expected InvalidArguments, got {other:?}"),
         }
-        assert!(matches!(parse_view_mode(Some("ao")), Ok(Some(ViewMode::AmbientOcclusion))));
+        assert_matches!(parse_view_mode(Some("ao")), Ok(Some(ViewMode::AmbientOcclusion)));
     }
 
     #[test]
@@ -1494,7 +1497,7 @@ mod tests {
             ]
         );
         let oob = store.read_pixels(&ReadPixelsArgs { capture: rgba8_id, pixels: vec![[2, 0]] });
-        assert!(matches!(oob, Err(ToolError::InvalidArguments(_))));
+        assert_matches!(oob, Err(ToolError::InvalidArguments(_)));
 
         let mut f16_bytes = Vec::new();
         for bits in [0x3c00u16, 0x7c00, 0xfc00, 0x7e00] {
@@ -1566,11 +1569,11 @@ mod tests {
             save_capture(&mut store, 2, 1, CaptureFormat::Depth32Float, a_depth, Vec::new());
 
         let size_err = store.begin_compare(CompareCapturesArgs { a, b: wrong_size, gain: None });
-        assert!(matches!(size_err, Err(ToolError::InvalidArguments(_))));
+        assert_matches!(size_err, Err(ToolError::InvalidArguments(_)));
 
         let format_err =
             store.begin_compare(CompareCapturesArgs { a, b: wrong_format, gain: None });
-        assert!(matches!(format_err, Err(ToolError::InvalidArguments(_))));
+        assert_matches!(format_err, Err(ToolError::InvalidArguments(_)));
     }
 
     #[test]
@@ -1606,7 +1609,7 @@ mod tests {
         }
         let saved_before = store.saved.len();
         let oom = store.reserve(900, false);
-        assert!(matches!(oom, Err(ToolError::OutOfMemory(_))));
+        assert_matches!(oom, Err(ToolError::OutOfMemory(_)));
         assert_eq!(store.saved.len(), saved_before);
     }
 }

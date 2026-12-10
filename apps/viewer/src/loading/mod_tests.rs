@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Duration};
+use std::{assert_matches, path::PathBuf, time::Duration};
 
 use assets::{
     AlphaMode, AssetId, CancelToken, CompiledMesh, CompiledModel, CompiledPrimitive, CpuBudget,
@@ -113,13 +113,8 @@ fn older_open_result_is_superseded() {
         .send(FileResult::Opened { ticket: second, result: Ok(OpenedScene::Test) })
         .expect("sending second result failed");
 
-    assert!(
-        matches!(loader.next_file_result(), Some(FileEvent::Superseded { ticket }) if ticket == first)
-    );
-    assert!(matches!(
-        loader.next_file_result(),
-        Some(FileEvent::Opened { ticket, scene: OpenedScene::Test, .. }) if ticket == second
-    ));
+    assert_matches!(loader.next_file_result(), Some(FileEvent::Superseded { ticket }) if ticket == first);
+    assert_matches!(loader.next_file_result(), Some(FileEvent::Opened { ticket, scene: OpenedScene::Test, .. }) if ticket == second);
     loader.close(CLOSE_LIMIT);
 }
 
@@ -138,10 +133,7 @@ fn failed_open_keeps_active_scene() {
         })
         .expect("sending error result failed");
 
-    assert!(matches!(
-        loader.next_file_result(),
-        Some(FileEvent::OpenFailed { ticket: got, error: OpenError::NotFound(_) }) if got == ticket
-    ));
+    assert_matches!(loader.next_file_result(), Some(FileEvent::OpenFailed { ticket: got, error: OpenError::NotFound(_) }) if got == ticket);
     assert_eq!(loader.status(), before);
     loader.close(CLOSE_LIMIT);
 }
@@ -204,10 +196,7 @@ fn pending_open_counts_as_loading() {
     results
         .send(FileResult::Opened { ticket, result: Ok(OpenedScene::Test) })
         .expect("sending opened result failed");
-    assert!(matches!(
-        loader.next_file_result(),
-        Some(FileEvent::Opened { ticket: got, scene: OpenedScene::Test, .. }) if got == ticket
-    ));
+    assert_matches!(loader.next_file_result(), Some(FileEvent::Opened { ticket: got, scene: OpenedScene::Test, .. }) if got == ticket);
     assert!(!loader.is_loading());
     loader.close(CLOSE_LIMIT);
 }
@@ -235,10 +224,7 @@ fn opened_project_replaces_the_current_project_and_delivers_its_scene() {
         .send(FileResult::ProjectOpened { ticket, result: Ok(opened_project(second.clone())) })
         .expect("sending project result failed");
 
-    assert!(matches!(
-        loader.next_file_result(),
-        Some(FileEvent::ProjectOpened { ticket: got, scene: Some(OpenedScene::Test), .. }) if got == ticket
-    ));
+    assert_matches!(loader.next_file_result(), Some(FileEvent::ProjectOpened { ticket: got, scene: Some(OpenedScene::Test), .. }) if got == ticket);
     assert_eq!(loader.project(), Some(&second));
     assert_eq!(loader.recent_projects(), [second.root()]);
     assert!(!loader.is_loading());
@@ -265,15 +251,9 @@ fn superseded_project_open_still_replaces_the_project_without_its_scene() {
         .send(FileResult::Opened { ticket: scene_ticket, result: Ok(OpenedScene::Test) })
         .expect("sending scene result failed");
 
-    assert!(matches!(
-        loader.next_file_result(),
-        Some(FileEvent::ProjectOpened { ticket, scene: None, .. }) if ticket == project_ticket
-    ));
+    assert_matches!(loader.next_file_result(), Some(FileEvent::ProjectOpened { ticket, scene: None, .. }) if ticket == project_ticket);
     assert_eq!(loader.project(), Some(&second));
-    assert!(matches!(
-        loader.next_file_result(),
-        Some(FileEvent::Opened { ticket, .. }) if ticket == scene_ticket
-    ));
+    assert_matches!(loader.next_file_result(), Some(FileEvent::Opened { ticket, .. }) if ticket == scene_ticket);
     loader.close(CLOSE_LIMIT);
 }
 
@@ -294,10 +274,7 @@ fn failed_project_open_keeps_the_project_and_the_active_scene() {
         })
         .expect("sending project error failed");
 
-    assert!(matches!(
-        loader.next_file_result(),
-        Some(FileEvent::ProjectOpenFailed { ticket: got, .. }) if got == ticket
-    ));
+    assert_matches!(loader.next_file_result(), Some(FileEvent::ProjectOpenFailed { ticket: got, .. }) if got == ticket);
     assert_eq!(loader.project(), Some(&first));
     assert_eq!(loader.status(), before);
     assert_eq!(loader.latest_open, None);

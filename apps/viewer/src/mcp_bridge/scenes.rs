@@ -168,7 +168,10 @@ impl<P> Default for SceneRequests<P> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::{self, Receiver, SyncSender};
+    use std::{
+        assert_matches,
+        sync::mpsc::{self, Receiver, SyncSender},
+    };
 
     use mcp::SceneLoadStatus;
 
@@ -239,10 +242,7 @@ mod tests {
         let loaded = scene_status_for(1, LoadPhase::Loaded);
         requests.finish_loads(Some(&loaded));
         let reply = reply_rx.try_recv().expect("expected loaded reply");
-        assert!(matches!(
-            reply,
-            Ok(Reply::Scene(state)) if state.name == "sponza" && state.status == SceneLoadStatus::Loaded
-        ));
+        assert_matches!(reply, Ok(Reply::Scene(state)) if state.name == "sponza" && state.status == SceneLoadStatus::Loaded);
     }
 
     #[test]

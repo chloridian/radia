@@ -286,6 +286,7 @@ fn job_label(job: &Job) -> String {
 #[cfg(test)]
 mod tests {
     use std::{
+        assert_matches,
         fs::File,
         io::BufWriter,
         path::{Path, PathBuf},
@@ -380,7 +381,7 @@ mod tests {
             Loaded::Model { .. } => panic!("expected texture result"),
         }
         assert_eq!(workers.close(Duration::from_secs(3)), CloseOutcome::Stopped);
-        assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected | TryRecvError::Empty)));
+        assert_matches!(rx.try_recv(), Err(TryRecvError::Disconnected | TryRecvError::Empty));
     }
 
     #[test]
@@ -458,6 +459,6 @@ mod tests {
         let importer = Importer::new(None, CpuBudget::new(1 << 30));
         let (workers, rx) = AssetWorkers::start(importer, 2, wake).unwrap();
         drop(workers);
-        assert!(matches!(rx.recv(), Err(RecvError)));
+        assert_matches!(rx.recv(), Err(RecvError));
     }
 }

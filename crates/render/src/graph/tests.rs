@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use super::*;
 
 const LIMITS: GraphLimits = GraphLimits { max_dimension: 8192, max_array_layers: 256 };
@@ -496,5 +498,5 @@ fn render_pass_can_read_depth_array_but_rejects_multisampled_reads() {
     let out = invalid.texture("out", color(64));
     write(&mut invalid, profiler::marker!("write_msaa", other), msaa, &[]);
     write(&mut invalid, profiler::marker!("read_msaa", other), out, &[msaa]);
-    assert!(matches!(invalid.plan(), Err(GraphError::WrongUse { texture: "msaa", .. })));
+    assert_matches!(invalid.plan(), Err(GraphError::WrongUse { texture: "msaa", .. }));
 }

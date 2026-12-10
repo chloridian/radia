@@ -98,6 +98,8 @@ fn collect(
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::test_dir::TempDir;
 
@@ -164,8 +166,8 @@ mod tests {
         touch(&dir, "a/hall.scn");
         touch(&dir, "b/hall.scn");
         let project = dir.open_project();
-        assert!(matches!(find_scene(&project, "hall"), Err(ProjectSceneError::Ambiguous { .. })));
-        assert!(matches!(find_scene(&project, "nope"), Err(ProjectSceneError::NotFound { .. })));
-        assert!(matches!(find_scene(&project, "../hall"), Err(ProjectSceneError::NotFound { .. })));
+        assert_matches!(find_scene(&project, "hall"), Err(ProjectSceneError::Ambiguous { .. }));
+        assert_matches!(find_scene(&project, "nope"), Err(ProjectSceneError::NotFound { .. }));
+        assert_matches!(find_scene(&project, "../hall"), Err(ProjectSceneError::NotFound { .. }));
     }
 }

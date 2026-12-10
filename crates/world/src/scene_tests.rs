@@ -1,4 +1,4 @@
-use std::f32::consts::FRAC_PI_2;
+use std::{assert_matches, f32::consts::FRAC_PI_2};
 
 use assets::{
     AssetId, SceneFile,
@@ -107,13 +107,11 @@ fn bad_scenes_are_refused_before_anything_is_spawned() {
     ];
     for (name, entities) in cases {
         let error = PreparedScene::new(&scene(entities)).expect_err("a bad scene was prepared");
-        assert!(
-            matches!(
-                error,
-                SceneEntityError::Transform { .. }
-                    | SceneEntityError::NotPlaceable { .. }
-                    | SceneEntityError::Invalid(_)
-            ),
+        assert_matches!(
+            error,
+            SceneEntityError::Transform { .. }
+                | SceneEntityError::NotPlaceable { .. }
+                | SceneEntityError::Invalid(_),
             "{name}: {error:?}"
         );
     }

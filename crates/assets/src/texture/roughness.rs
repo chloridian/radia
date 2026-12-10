@@ -159,6 +159,8 @@ fn to_u8(v: f32) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use png::{BitDepth, ColorType, Encoder};
 
     use super::{
@@ -300,9 +302,9 @@ mod tests {
             None,
         )
         .expect_err("mismatched channel sizes must fail");
-        assert!(matches!(
+        assert_matches!(
             err,
             TextureError::ChannelSizes { roughness: (64, 64), metallic: (32, 32) }
-        ));
+        );
     }
 }

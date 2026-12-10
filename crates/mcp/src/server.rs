@@ -427,6 +427,8 @@ async fn drain_connections(connections: &mut JoinSet<()>) {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         sync::Notify,
@@ -671,10 +673,7 @@ mod tests {
             let mut stream = TcpStream::connect(server.address).await.expect("connect failed");
             stream.write_all(request.as_bytes()).await.expect("write failed");
             let pending = server.next_pending().await;
-            assert!(matches!(
-                pending.request(),
-                McpRequest::Capture(args) if args.check_shaders == expected
-            ));
+            assert_matches!(pending.request(), McpRequest::Capture(args) if args.check_shaders == expected);
             drop(pending);
             drop(stream);
         }

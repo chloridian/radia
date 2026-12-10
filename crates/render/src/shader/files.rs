@@ -63,7 +63,7 @@ fn read_limited(path: &Path, name: &str) -> Result<String, ShaderError> {
 #[cfg(test)]
 mod tests {
     use std::{
-        env, fs,
+        assert_matches, env, fs,
         path::PathBuf,
         process,
         sync::atomic::{AtomicU64, Ordering},
@@ -126,10 +126,7 @@ mod tests {
             read_limited(&non_utf8, "bad.slang"),
             Err(ShaderError::NotUtf8 { file: "bad.slang".to_owned() })
         );
-        assert!(matches!(
-            read_limited(&missing, "missing.slang"),
-            Err(ShaderError::Unreadable { file, .. }) if file == "missing.slang"
-        ));
+        assert_matches!(read_limited(&missing, "missing.slang"), Err(ShaderError::Unreadable { file, .. }) if file == "missing.slang");
     }
 
     #[test]

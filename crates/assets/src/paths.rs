@@ -100,6 +100,7 @@ pub(crate) fn resolve_inside(folder: &Path, relative: &str) -> Result<PathBuf, R
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
@@ -176,7 +177,7 @@ mod tests {
     fn resolve_inside_rejects_missing_file() {
         let dir = TempDir::new();
         let folder = canonical(&dir.0).expect("canonicalizing failed");
-        assert!(matches!(resolve_inside(&folder, "missing.bin"), Err(ResolveError::Io(_))));
+        assert_matches!(resolve_inside(&folder, "missing.bin"), Err(ResolveError::Io(_)));
     }
 
     #[cfg(unix)]
@@ -188,9 +189,9 @@ mod tests {
         fs::create_dir_all(&folder).expect("creating the folder failed");
         fs::write(root.join("outside.bin"), b"a").expect("writing the file failed");
         symlink(root.join("outside.bin"), folder.join("link.bin")).expect("linking failed");
-        assert!(matches!(
+        assert_matches!(
             resolve_inside(&folder, "link.bin"),
             Err(ResolveError::Rule(PathRule::Outside))
-        ));
+        );
     }
 }

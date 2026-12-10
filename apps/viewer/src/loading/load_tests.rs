@@ -1,4 +1,4 @@
-use std::{collections::HashSet, path::PathBuf};
+use std::{assert_matches, collections::HashSet, path::PathBuf};
 
 use assets::{
     AlphaMode, Asset, AssetId, BlockFormat, CancelToken, CompiledLevel, CompiledMesh,
@@ -210,7 +210,7 @@ fn only_one_add_is_in_flight() {
     };
     load.handle(first_model, &mut world, accept_submit);
     let frame1 = FrameId::FIRST;
-    assert!(matches!(load.send(frame1, UploadProgress::default()), Some(SceneUpdate::Add(_))));
+    assert_matches!(load.send(frame1, UploadProgress::default()), Some(SceneUpdate::Add(_)));
 
     let second_model = Loaded::Model {
         scene: SceneId(1),
@@ -227,7 +227,7 @@ fn only_one_add_is_in_flight() {
         Some(&Ok(())),
         UploadProgress { pending_bytes: 0, uploaded_through: Some(frame1) },
     );
-    assert!(matches!(load.send(frame2, UploadProgress::default()), Some(SceneUpdate::Add(_))));
+    assert_matches!(load.send(frame2, UploadProgress::default()), Some(SceneUpdate::Add(_)));
 }
 
 #[test]
@@ -353,7 +353,7 @@ fn merge_stops_at_pending_limit() {
     let frame3 = frame2.next();
     assert!(load.send(frame3, near_full).is_none());
     let zero_pending = UploadProgress { pending_bytes: 0, uploaded_through: Some(frame2) };
-    assert!(matches!(load.send(frame3, zero_pending), Some(SceneUpdate::Add(_))));
+    assert_matches!(load.send(frame3, zero_pending), Some(SceneUpdate::Add(_)));
 }
 
 #[test]

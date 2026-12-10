@@ -97,7 +97,7 @@ fn encode_component(v: f32) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use std::f32::consts::TAU;
+    use std::{assert_matches, f32::consts::TAU};
 
     use png::{BitDepth, ColorType, Encoder};
 
@@ -184,6 +184,6 @@ mod tests {
         let png = encode_png(4, 4, ColorType::Grayscale, &[128; 16]);
         let image = decode_png(&png, 1024).expect("gray PNG decodes");
         let err = process_normal(&image).expect_err("gray normal map must fail");
-        assert!(matches!(err, TextureError::NormalChannels { channels: 1 }));
+        assert_matches!(err, TextureError::NormalChannels { channels: 1 });
     }
 }

@@ -188,6 +188,7 @@ fn decode_pixel(slice: &[u8], channels: u8, depth: SampleDepth) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use std::{
+        assert_matches,
         fs::{self, File},
         io::BufReader,
     };
@@ -237,7 +238,7 @@ mod tests {
         let crc = crc32(&png[12..29]);
         png[29..33].copy_from_slice(&crc.to_be_bytes());
         let err = decode_png(&png, 1024 * 1024).expect_err("oversized header must fail");
-        assert!(matches!(err, TextureError::TooLarge { width: 20_000, height: 1 }));
+        assert_matches!(err, TextureError::TooLarge { width: 20_000, height: 1 });
     }
 
     #[test]
@@ -245,14 +246,14 @@ mod tests {
         let png = encode_png(8, 8, ColorType::Rgba, BitDepth::Eight, &vec![128; 8 * 8 * 4]);
         let truncated = &png[..png.len() / 2];
         let err = decode_png(truncated, 1024 * 1024).expect_err("truncated PNG must fail");
-        assert!(matches!(err, TextureError::Decode(_)));
+        assert_matches!(err, TextureError::Decode(_));
     }
 
     #[test]
     fn decode_png_rejects_over_limit() {
         let png = encode_png(64, 64, ColorType::Rgba, BitDepth::Eight, &vec![0; 64 * 64 * 4]);
         let err = decode_png(&png, 1000).expect_err("over-limit PNG must fail");
-        assert!(matches!(err, TextureError::OverLimit { needed: 16_384, limit: 1000 }));
+        assert_matches!(err, TextureError::OverLimit { needed: 16_384, limit: 1000 });
     }
 
     #[test]

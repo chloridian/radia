@@ -99,6 +99,8 @@ fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::test_dir::TempDir;
 
@@ -186,7 +188,7 @@ Import: {{}}
             let meta = dir.0.join("a.gltf.meta");
             fs::write(&meta, contents).expect("writing failed");
             let error = read(&meta).expect_err("a damaged file was accepted");
-            assert!(matches!(error, MetaError::Damaged { .. }), "{name}: {error:?}");
+            assert_matches!(error, MetaError::Damaged { .. }, "{name}: {error:?}");
             assert!(error.to_string().contains("a.gltf.meta"), "{name}: {error}");
         }
     }

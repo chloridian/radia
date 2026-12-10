@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    assert_matches, fs,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -226,7 +226,7 @@ fn opening_a_project_switches_the_files_thread_and_records_it() {
     assert_eq!(scene.path, second.root().join("scenes").join("sponza.scn"));
     assert_eq!(opened.recent_projects, [second.root(), first.root()]);
     assert!(open_scene_named(&files, 2, "second_only").is_ok());
-    assert!(matches!(open_scene_named(&files, 3, "first_only"), Err(OpenError::NotFound(_))));
+    assert_matches!(open_scene_named(&files, 3, "first_only"), Err(OpenError::NotFound(_)));
     assert_eq!(RecentProjects::load(&recent_path).entries(), [second.root(), first.root()]);
     files.close(TEST_TIMEOUT);
 }
@@ -254,12 +254,10 @@ fn failed_project_open_keeps_the_current_project_and_records_nothing() {
         .enumerate()
     {
         let result = open_project_at(&files, index as u64 + 1, &folder);
-        assert!(matches!(result, Err(OpenError::Invalid(_))), "{folder:?}: {result:?}");
+        assert_matches!(result, Err(OpenError::Invalid(_)), "{folder:?}: {result:?}");
     }
 
-    assert!(
-        matches!(open_scene_named(&files, 10, "sponza"), Ok(OpenedScene::File { scene, .. }) if scene.root == current.root())
-    );
+    assert_matches!(open_scene_named(&files, 10, "sponza"), Ok(OpenedScene::File { scene, .. }) if scene.root == current.root());
     assert!(!recent_path.exists());
     files.close(TEST_TIMEOUT);
 }

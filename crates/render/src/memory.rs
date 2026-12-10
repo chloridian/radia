@@ -188,6 +188,8 @@ impl GpuMemory {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -195,9 +197,9 @@ mod tests {
         let mut memory = GpuMemory::default();
         let kept = memory.reserve("kept", MemoryCategory::Scene, 60 * MIB).unwrap();
         let error = memory.reserve("too big", MemoryCategory::Scene, 8 * MIB).unwrap_err();
-        assert!(matches!(error, MemoryError::CategoryFull { .. }));
+        assert_matches!(error, MemoryError::CategoryFull { .. });
         let error = memory.reserve("overflow", MemoryCategory::Scene, u64::MAX).unwrap_err();
-        assert!(matches!(error, MemoryError::CategoryFull { .. }));
+        assert_matches!(error, MemoryError::CategoryFull { .. });
         assert_eq!(memory.used(MemoryCategory::Scene), 60 * MIB);
         assert_eq!(memory.total(), 60 * MIB);
         memory.release_unused(kept);
@@ -226,7 +228,7 @@ mod tests {
             memory.reserve("existing", MemoryCategory::RenderTargets, 512 * MIB).unwrap();
         memory.set_device_limit(Some(256 * MIB));
         let error = memory.reserve("new", MemoryCategory::Scene, MIB).unwrap_err();
-        assert!(matches!(error, MemoryError::TotalFull { .. }));
+        assert_matches!(error, MemoryError::TotalFull { .. });
         assert_eq!(memory.total(), 512 * MIB);
         memory.release_unused(existing);
         assert!(memory.reserve("new", MemoryCategory::Scene, MIB).is_ok());
