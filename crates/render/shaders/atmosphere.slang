@@ -18,10 +18,9 @@ static const float3 ozoneAbsorption = float3(0.650e-3, 1.881e-3, 0.085e-3);
 static const float ozoneCenterKm = 25.0;
 static const float ozoneHalfWidthKm = 15.0;
 
-public static const float2 transmittanceDims = float2(256.0, 64.0);
-public static const float2 multiscatterDims = float2(32.0, 32.0);
+static const float2 transmittanceDims = float2(256.0, 64.0);
+static const float2 multiscatterDims = float2(32.0, 32.0);
 public static const float2 skyViewDims = float2(192.0, 108.0);
-public static const float3 aerialDims = float3(32.0, 32.0, 32.0);
 public static const float maxRadiance = 65000.0;
 public static const float3 groundAlbedo = float3(0.3);
 
@@ -87,7 +86,7 @@ public float2 fromUnitToSubUvs(float2 uv, float2 resolution)
     return (uv * (resolution - 1.0) + 0.5) / resolution;
 }
 
-public float2 raySphereIntersect(float3 origin, float3 dir, float radius)
+float2 raySphereIntersect(float3 origin, float3 dir, float radius)
 {
     let r = length(origin);
     let b = dot(origin, dir);
@@ -129,7 +128,7 @@ public float2 uvToTransmittanceParams(float2 uv)
     return float2(r, clamp(cosTheta, -1.0, 1.0));
 }
 
-public float2 transmittanceParamsToUv(float rIn, float cosThetaIn)
+float2 transmittanceParamsToUv(float rIn, float cosThetaIn)
 {
     let r = clampAtmosphereRadius(rIn);
     let mu = clamp(cosThetaIn, -1.0, 1.0);

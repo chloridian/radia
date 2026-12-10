@@ -16,24 +16,11 @@ struct ShadowCullParams
 [[vk::binding(3, 0)]] RWStructuredBuffer<DrawIndexedIndirectArgs> indirectDraws;
 [[vk::binding(4, 0)]] RWStructuredBuffer<Atomic<uint>> drawCounts;
 
-void emitCounted(uint list, DrawIndexedIndirectArgs draw)
-{
-    let slot = drawCounts[list].add(1u);
-    if (slot < params.listStride)
-    {
-        indirectDraws[list * params.listStride + slot] = draw;
-    }
-}
-
-void writeSlot(uint list, uint id, DrawIndexedIndirectArgs draw)
-{
-    indirectDraws[list * params.listStride + id] = draw;
-}
-
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void computeMain(uint3 id : SV_DispatchThreadID)
 {
+    let lists = DrawLists(indirectDraws, drawCounts, params.listStride);
     if (id.x >= params.objectCount)
     {
         return;
@@ -65,7 +52,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         {
             if (visible)
             {
-                emitCounted(mirrored ? mirroredList : normalList, draw);
+                lists.emitCounted(mirrored ? mirroredList : normalList, draw);
             }
         }
         else
@@ -83,8 +70,8 @@ void computeMain(uint3 id : SV_DispatchThreadID)
                     normalDraw = draw;
                 }
             }
-            writeSlot(normalList, id.x, normalDraw);
-            writeSlot(mirroredList, id.x, mirroredDraw);
+            lists.writeSlot(normalList, id.x, normalDraw);
+            lists.writeSlot(mirroredList, id.x, mirroredDraw);
         }
     }
 }
