@@ -153,6 +153,11 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     let maxDistance = shadowUniforms.cascadeSplits[3];
     let toLight = safeNormalize(frame.toLight, float3(0.0, 1.0, 0.0));
     let normal = safeNormalize(depthNormals.Load(int3(coord, 0)).rgb * 2.0 - 1.0, toLight);
+    if (dot(normal, toLight) <= 0.0)
+    {
+        destinationShadow.Store(id.xy, 0.0);
+        return;
+    }
 
     var shadow = 1.0;
     if (viewDepth > 0.0 && viewDepth < maxDistance)
@@ -160,12 +165,9 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         let firstDirection = stbnUnitVec2(stbnScalarTex, coord, shadowUniforms.temporalFrame);
         let cascade = shadowUniforms.selectCascade(viewDepth);
         let blend = shadowUniforms.cascadeBlendWeight(viewDepth, cascade);
-        var cascadeShadow = sampleCascadePcss(worldPosition, normal, toLight, cascade, firstDirection);
-        if (blend > 0.0)
-        {
-            let nextShadow = sampleCascadePcss(worldPosition, normal, toLight, cascade + 1u, firstDirection);
-            cascadeShadow = lerp(cascadeShadow, nextShadow, blend);
-        }
+        let cascadeDither = stbnScalar(stbnScalarTex, coord, shadowUniforms.temporalFrame ^ 0x517cc1b7u);
+        let activeCascade = (blend > 0.0 && cascadeDither < blend) ? (cascade + 1u) : cascade;
+        let cascadeShadow = sampleCascadePcss(worldPosition, normal, toLight, activeCascade, firstDirection);
         let distanceFade = smoothstep(maxDistance * (1.0 - maskParams.fadeFraction), maxDistance, viewDepth);
         shadow = lerp(cascadeShadow, 1.0, distanceFade);
     }

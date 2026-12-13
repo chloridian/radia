@@ -20,8 +20,8 @@ use crate::{
         gtao::GtaoUniforms,
         ibl::{CaptureSkyParams, IRRADIANCE_SH_BYTES, PrefilterParams},
         shadows::{
-            ContactShadowParams, ShadowCascadeUniform, ShadowCullParams, ShadowMaskParams,
-            ShadowUniforms,
+            ContactShadowParams, ShadowCascadeUniform, ShadowCullParams, ShadowDenoiseParams,
+            ShadowMaskParams, ShadowUniforms,
         },
         sky::AtmosphereUniforms,
         taa::ScalarTaaParams,
@@ -174,6 +174,7 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
                 fade_fraction
             }),
         ),
+        ("ShadowDenoiseParams", layout!(ShadowDenoiseParams { width, height, near })),
         (
             "ShadowUniforms",
             layout!(ShadowUniforms {

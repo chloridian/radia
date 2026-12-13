@@ -83,6 +83,22 @@ impl ShadowMaskParams {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct ShadowDenoiseParams {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) near: f32,
+    pub(crate) _pad: u32,
+}
+
+impl ShadowDenoiseParams {
+    #[must_use]
+    pub(crate) fn new(width: u32, height: u32) -> Self {
+        Self { width, height, near: Camera::NEAR, _pad: 0 }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct ShadowUniforms {
     pub(crate) view_projections: [[[f32; 4]; 4]; MAX_SHADOW_CASCADES],
     pub(crate) cascade_splits: [f32; MAX_SHADOW_CASCADES],
@@ -882,6 +898,8 @@ mod tests {
         assert_eq!(size_of::<ContactShadowParams>(), 80);
         assert_eq!(size_of::<ShadowMaskParams>() % 16, 0);
         assert_eq!(size_of::<ShadowMaskParams>(), 144);
+        assert_eq!(size_of::<ShadowDenoiseParams>() % 16, 0);
+        assert_eq!(size_of::<ShadowDenoiseParams>(), 16);
     }
 
     #[test]
