@@ -2,6 +2,7 @@ import common;
 import brdf;
 import shadows;
 import atmosphere;
+import clouds;
 
 struct Material
 {
@@ -75,6 +76,8 @@ static const float3 upDirection = float3(0.0, 1.0, 0.0);
 [[vk::binding(7, 3)]] SamplerState environmentSampler;
 [[vk::binding(8, 3)]] ConstantBuffer<AtmosphereUniforms> atmosphereUniforms;
 [[vk::binding(9, 3)]] Texture2D<float4> gtaoMap;
+[[vk::binding(10, 3)]] ConstantBuffer<CloudUniforms> cloudUniforms;
+[[vk::binding(11, 3)]] Texture2D<float4> cloudShadowMap;
 
 InstanceVertex transformVertex(Instance instance, float3 position, uint frameBits)
 {
@@ -188,9 +191,29 @@ float sunShadowAt(float2 pixel)
     return sunShadowMask.Load(int3(int2(pixel), 0)).r;
 }
 
+float cloudShadowAt(float3 world)
+{
+    if (cloudUniforms.enabled == 0u || cloudUniforms.shadowStrength <= 0.001)
+    {
+        return 1.0;
+    }
+    let clip = mul(cloudUniforms.shadowViewProjection, float4(world, 1.0));
+    let uv = float2(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
+    let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+    if (edge <= 0.0)
+    {
+        return 1.0;
+    }
+    let fade = smoothstep(0.0, 0.1, edge);
+    let shadowSample = cloudShadowMap.SampleLevel(environmentSampler, saturate(uv), 0.0).r;
+    return lerp(1.0, shadowSample, fade);
+}
+
 float litShadow(VertexOutput input, float3 geometric)
 {
-    return dot(geometric, sunDirection()) > 0.0 ? sunShadowAt(input.clip.xy) : 0.0;
+    return dot(geometric, sunDirection()) > 0.0
+        ? sunShadowAt(input.clip.xy) * cloudShadowAt(input.world)
+        : 0.0;
 }
 
 float3 shadeSurface(Surface surface, float3 toView, float shadow)

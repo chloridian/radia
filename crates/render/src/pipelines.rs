@@ -5,6 +5,7 @@ use crate::{
     pass::Pipeline,
     passes::{
         bloom::BLOOM_FORMAT,
+        clouds::{CLOUD_NOISE_FORMAT, CLOUD_SHADOW_FORMAT, CLOUD_TARGET_FORMAT},
         gtao::{GTAO_AO_FORMAT, GTAO_DEPTH_FORMAT, GTAO_EDGES_FORMAT},
         ibl::IBL_LUT_FORMAT,
         shadows::ContactShadowParams,
@@ -77,6 +78,11 @@ pub(crate) struct Layouts {
     pub(crate) ibl_env_capture_equirect: wgpu::BindGroupLayout,
     pub(crate) ibl_prefilter: wgpu::BindGroupLayout,
     pub(crate) ibl_irradiance_sh: wgpu::BindGroupLayout,
+    pub(crate) cloud_noise_3d: wgpu::BindGroupLayout,
+    pub(crate) cloud_noise_2d: wgpu::BindGroupLayout,
+    pub(crate) cloud_shadow: wgpu::BindGroupLayout,
+    pub(crate) cloud_trace: wgpu::BindGroupLayout,
+    pub(crate) cloud_reproject: wgpu::BindGroupLayout,
 }
 
 impl Layouts {
@@ -162,6 +168,16 @@ impl Layouts {
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let compute_filterable_texture_3d = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
                 view_dimension: wgpu::TextureViewDimension::D3,
                 multisampled: false,
             },
@@ -364,6 +380,8 @@ impl Layouts {
                     fragment_filtering_sampler(7),
                     fragment_uniform(8),
                     fragment_unfilterable_texture(9),
+                    fragment_uniform(10),
+                    fragment_filterable_texture(11),
                 ],
             ),
             shadow_cascade: layout("shadow cascade", &[vertex_uniform]),
@@ -560,6 +578,8 @@ impl Layouts {
                     fragment_filtering_sampler(3),
                     fragment_filterable_texture(4),
                     fragment_filtering_sampler(5),
+                    fragment_filterable_texture(6),
+                    fragment_filtering_sampler(7),
                 ],
             ),
             ibl_brdf_lut: layout("ibl brdf lut", &[compute_storage_texture(0, IBL_LUT_FORMAT)]),
@@ -571,6 +591,11 @@ impl Layouts {
                     compute_filtering_sampler(2),
                     compute_storage_texture_2d_array(3, IBL_LUT_FORMAT),
                     compute_uniform(4),
+                    compute_uniform(5),
+                    compute_filterable_texture_3d(6),
+                    compute_texture(7, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_texture(8, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_filtering_sampler(9),
                 ],
             ),
             ibl_env_capture_equirect: layout(
@@ -594,6 +619,52 @@ impl Layouts {
             ibl_irradiance_sh: layout(
                 "ibl irradiance sh",
                 &[compute_texture_2d_array(0), compute_storage(1, false)],
+            ),
+            cloud_noise_3d: layout(
+                "cloud noise 3d",
+                &[compute_storage_texture_3d(0, CLOUD_NOISE_FORMAT)],
+            ),
+            cloud_noise_2d: layout(
+                "cloud noise 2d",
+                &[compute_storage_texture(0, CLOUD_NOISE_FORMAT)],
+            ),
+            cloud_shadow: layout(
+                "cloud shadow",
+                &[
+                    compute_uniform(0),
+                    compute_filterable_texture_3d(1),
+                    compute_filterable_texture_3d(2),
+                    compute_texture(3, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_filtering_sampler(4),
+                    compute_storage_texture(5, CLOUD_SHADOW_FORMAT),
+                ],
+            ),
+            cloud_trace: layout(
+                "cloud trace",
+                &[
+                    compute_uniform(0),
+                    compute_filterable_texture_3d(1),
+                    compute_filterable_texture_3d(2),
+                    compute_texture(3, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_texture(4, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_texture(5, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_uniform(6),
+                    compute_texture(7, wgpu::TextureSampleType::Depth),
+                    compute_unfilterable_texture_3d(8),
+                    compute_filtering_sampler(9),
+                    compute_filtering_sampler(10),
+                    compute_storage_texture(11, CLOUD_TARGET_FORMAT),
+                ],
+            ),
+            cloud_reproject: layout(
+                "cloud reproject",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_texture(2, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_filtering_sampler(3),
+                    compute_storage_texture(4, CLOUD_TARGET_FORMAT),
+                ],
             ),
         }
     }
@@ -657,6 +728,12 @@ pub(crate) struct Pipelines {
     pub(crate) ibl_env_capture_equirect: wgpu::ComputePipeline,
     pub(crate) ibl_prefilter: wgpu::ComputePipeline,
     pub(crate) ibl_irradiance_sh: wgpu::ComputePipeline,
+    pub(crate) cloud_noise_shape: wgpu::ComputePipeline,
+    pub(crate) cloud_noise_detail: wgpu::ComputePipeline,
+    pub(crate) cloud_noise_weather: wgpu::ComputePipeline,
+    pub(crate) cloud_shadow: wgpu::ComputePipeline,
+    pub(crate) cloud_trace: wgpu::ComputePipeline,
+    pub(crate) cloud_reproject: wgpu::ComputePipeline,
 }
 
 impl Pipelines {
@@ -690,6 +767,12 @@ impl Pipelines {
             "ibl_env_capture_equirect",
             "ibl_prefilter",
             "ibl_irradiance_sh",
+            "cloud_noise_shape",
+            "cloud_noise_detail",
+            "cloud_noise_weather",
+            "cloud_shadow",
+            "cloud_trace",
+            "cloud_reproject",
             "depth_prepass",
             "depth_prepass_mirrored",
             "shadow_depth",
@@ -750,6 +833,12 @@ pub(crate) fn build(
     let ibl_env_capture_equirect_module = compile(device, sources, &shader::IBL_CAPTURE_EQUIRECT)?;
     let ibl_prefilter_module = compile(device, sources, &shader::IBL_PREFILTER)?;
     let ibl_irradiance_sh_module = compile(device, sources, &shader::IBL_IRRADIANCE_SH)?;
+    let cloud_noise_shape_module = compile(device, sources, &shader::CLOUDS_NOISE_SHAPE)?;
+    let cloud_noise_detail_module = compile(device, sources, &shader::CLOUDS_NOISE_DETAIL)?;
+    let cloud_noise_weather_module = compile(device, sources, &shader::CLOUDS_NOISE_WEATHER)?;
+    let cloud_shadow_module = compile(device, sources, &shader::CLOUDS_SHADOW)?;
+    let cloud_trace_module = compile(device, sources, &shader::CLOUDS_TRACE)?;
+    let cloud_reproject_module = compile(device, sources, &shader::CLOUDS_REPROJECT)?;
     let scope = ErrorScope::push(device);
     let depth_layout =
         pipeline_layout(device, "depth", &[Some(&layouts.frame), Some(&layouts.scene)]);
@@ -816,6 +905,15 @@ pub(crate) fn build(
         pipeline_layout(device, "ibl prefilter", &[Some(&layouts.ibl_prefilter)]);
     let ibl_irradiance_sh_layout =
         pipeline_layout(device, "ibl irradiance sh", &[Some(&layouts.ibl_irradiance_sh)]);
+    let cloud_noise_3d_layout =
+        pipeline_layout(device, "cloud noise 3d", &[Some(&layouts.cloud_noise_3d)]);
+    let cloud_noise_2d_layout =
+        pipeline_layout(device, "cloud noise 2d", &[Some(&layouts.cloud_noise_2d)]);
+    let cloud_shadow_layout =
+        pipeline_layout(device, "cloud shadow", &[Some(&layouts.cloud_shadow)]);
+    let cloud_trace_layout = pipeline_layout(device, "cloud trace", &[Some(&layouts.cloud_trace)]);
+    let cloud_reproject_layout =
+        pipeline_layout(device, "cloud reproject", &[Some(&layouts.cloud_reproject)]);
     let depth = |label, front_face| {
         Pipeline::new(
             device,
@@ -1196,6 +1294,42 @@ pub(crate) fn build(
             "ibl irradiance sh",
             &ibl_irradiance_sh_layout,
             &ibl_irradiance_sh_module,
+            "computeMain",
+        ),
+        cloud_noise_shape: compute(
+            "cloud noise shape",
+            &cloud_noise_3d_layout,
+            &cloud_noise_shape_module,
+            "computeMain",
+        ),
+        cloud_noise_detail: compute(
+            "cloud noise detail",
+            &cloud_noise_3d_layout,
+            &cloud_noise_detail_module,
+            "computeMain",
+        ),
+        cloud_noise_weather: compute(
+            "cloud noise weather",
+            &cloud_noise_2d_layout,
+            &cloud_noise_weather_module,
+            "computeMain",
+        ),
+        cloud_shadow: compute(
+            "cloud shadow",
+            &cloud_shadow_layout,
+            &cloud_shadow_module,
+            "computeMain",
+        ),
+        cloud_trace: compute(
+            "cloud trace",
+            &cloud_trace_layout,
+            &cloud_trace_module,
+            "computeMain",
+        ),
+        cloud_reproject: compute(
+            "cloud reproject",
+            &cloud_reproject_layout,
+            &cloud_reproject_module,
             "computeMain",
         ),
     };

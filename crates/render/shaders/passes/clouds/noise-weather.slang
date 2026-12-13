@@ -1,11 +1,10 @@
 import clouds;
 
-[[vk::binding(0, 0)]]
-RWTexture2D<float4> weatherOut;
+[[vk::binding(0, 0)]] [format("rgba8")] WTexture2D<float4> weatherOut;
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void csMain(uint3 id : SV_DispatchThreadID)
+void computeMain(uint3 id : SV_DispatchThreadID)
 {
     uint width;
     uint height;
@@ -43,5 +42,5 @@ void csMain(uint3 id : SV_DispatchThreadID)
         tileablePerlin2D(uv, 4, uint2(409u, 617u)) * 0.5
         + tileableWorley2D(uv, 6, uint2(821u, 977u)) * 0.5);
 
-    weatherOut[id.xy] = float4(coverage, cloudType, densityMod, 1.0);
+    weatherOut.Store(id.xy, float4(coverage, cloudType, densityMod, 1.0));
 }

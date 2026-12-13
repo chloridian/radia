@@ -1,11 +1,10 @@
 import clouds;
 
-[[vk::binding(0, 0)]]
-RWTexture3D<float4> detailOut;
+[[vk::binding(0, 0)]] [format("rgba8")] WTexture3D<float4> detailOut;
 
 [shader("compute")]
 [numthreads(4, 4, 4)]
-void csMain(uint3 id : SV_DispatchThreadID)
+void computeMain(uint3 id : SV_DispatchThreadID)
 {
     uint width;
     uint height;
@@ -21,5 +20,5 @@ void csMain(uint3 id : SV_DispatchThreadID)
     let w1 = tileableWorley3D(uvw, 8);
     let w2 = tileableWorley3D(uvw, 16);
 
-    detailOut[id] = float4(w0, w1, w2, 1.0);
+    detailOut.Store(id, float4(w0, w1, w2, 1.0));
 }

@@ -8,10 +8,10 @@ public static const float cloudTopKm = 4.5;
 public static const float cloudBottomRadius = bottomRadius + cloudBottomKm;
 public static const float cloudTopRadius = bottomRadius + cloudTopKm;
 public static const float cloudThicknessKm = cloudTopKm - cloudBottomKm;
-public static const float cloudShapeScaleKm = 0.16;
-public static const float cloudDetailScaleKm = 1.2;
-public static const float cloudWeatherScaleKm = 0.024;
-public static const float cloudExtinctionPerKm = 32.0;
+public static const float cloudShapeScaleKm = 0.11;
+public static const float cloudDetailScaleKm = 0.95;
+public static const float cloudWeatherScaleKm = 0.03;
+public static const float cloudExtinctionPerKm = 18.0;
 
 public struct CloudUniforms
 {
@@ -133,6 +133,48 @@ float heightGradient(float heightFraction, float cloudType)
     return lerp(lerp(stratus, stratocumulus, lowBlend), cumulus, highBlend);
 }
 
+public float sampleCloudDensityCoarse(
+    float3 planetPosKm,
+    float3 windKm,
+    float coverage,
+    float densityScale,
+    Texture3D<float4> shapeTex,
+    Texture2D<float4> weatherTex,
+    SamplerState repeatSampler,
+    out float heightFraction)
+{
+    let altitudeKm = length(planetPosKm) - bottomRadius;
+    heightFraction = saturate((altitudeKm - cloudBottomKm) / cloudThicknessKm);
+    if (altitudeKm <= cloudBottomKm || altitudeKm >= cloudTopKm || coverage <= 0.001 || densityScale <= 0.001)
+    {
+        return 0.0;
+    }
+
+    let weatherUv = (planetPosKm.xz + windKm.xz * 0.35) * cloudWeatherScaleKm;
+    let weather = weatherTex.SampleLevel(repeatSampler, weatherUv, 0.0);
+
+    let shapePos = float3(
+        planetPosKm.x + windKm.x,
+        altitudeKm - cloudBottomKm + heightFraction * 0.25,
+        planetPosKm.z + windKm.z);
+    let shape = shapeTex.SampleLevel(repeatSampler, shapePos * cloudShapeScaleKm, 0.0);
+
+    let shapeFbm = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
+    let baseShape = saturate(remap(shape.r, (1.0 - shapeFbm) * 0.35, 1.0, 0.0, 1.0));
+    let gradient = heightGradient(heightFraction, weather.g);
+    let shaped = baseShape * gradient;
+
+    let localCoverage = saturate(coverage * lerp(0.55, 1.75, weather.r));
+    let cloud = saturate(remap(shaped, 1.0 - localCoverage, 1.0, 0.0, 1.0));
+    if (cloud <= 0.001)
+    {
+        return 0.0;
+    }
+
+    let densityProfile = lerp(0.7, 1.3, weather.b);
+    return cloud * densityScale * cloudExtinctionPerKm * densityProfile;
+}
+
 public float sampleCloudDensity(
     float3 planetPosKm,
     float3 windKm,
@@ -162,11 +204,11 @@ public float sampleCloudDensity(
     let shape = shapeTex.SampleLevel(repeatSampler, shapePos * cloudShapeScaleKm, 0.0);
 
     let shapeFbm = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
-    let baseShape = remap(shape.r, -(1.0 - shapeFbm), 1.0, 0.0, 1.0);
+    let baseShape = saturate(remap(shape.r, (1.0 - shapeFbm) * 0.35, 1.0, 0.0, 1.0));
     let gradient = heightGradient(heightFraction, weather.g);
     let shaped = baseShape * gradient;
 
-    let localCoverage = saturate(coverage * lerp(0.55, 1.35, weather.r));
+    let localCoverage = saturate(coverage * lerp(0.55, 1.75, weather.r));
     var cloud = saturate(remap(shaped, 1.0 - localCoverage, 1.0, 0.0, 1.0));
     if (cloud <= 0.001)
     {

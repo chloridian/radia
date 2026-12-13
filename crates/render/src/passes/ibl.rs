@@ -8,6 +8,7 @@ use crate::{
     device::{ErrorScope, Gpu},
     memory::{GpuMemory, GpuSerial, MemoryCategory, MemoryError, Reservation},
     pipelines::Layouts,
+    settings::Clouds,
 };
 
 pub const MAX_ENVIRONMENT_WIDTH: u32 = 8192;
@@ -197,6 +198,14 @@ pub(crate) struct IblEnsureOutcome {
     pub(crate) equirect_changed: bool,
 }
 
+pub(crate) struct IblCloudBindings<'a> {
+    pub(crate) uniforms: &'a wgpu::Buffer,
+    pub(crate) shape_view: &'a wgpu::TextureView,
+    pub(crate) weather_view: &'a wgpu::TextureView,
+    pub(crate) transmittance_view: &'a wgpu::TextureView,
+    pub(crate) repeat_sampler: &'a wgpu::Sampler,
+}
+
 pub(crate) struct IblOpaqueBindings<'a> {
     pub(crate) irradiance_sh: &'a wgpu::Buffer,
     pub(crate) env_cube_view: &'a wgpu::TextureView,
@@ -243,7 +252,12 @@ pub(crate) struct SkyIblResources {
     last_solar_irradiance: Option<Vec3>,
     last_hdri_intensity: Option<f32>,
     last_hdri_rotation_degrees: Option<f32>,
+    last_clouds: Option<Clouds>,
+    last_cloud_wind: Vec3,
 }
+
+const CLOUD_PARAM_EPSILON: f32 = 0.01;
+const CLOUD_WIND_DRIFT_SQ: f32 = 400.0 * 400.0;
 
 impl SkyIblResources {
     pub(crate) fn set_environment(&mut self, environment: Option<Arc<EnvironmentMap>>) {
@@ -261,6 +275,7 @@ impl SkyIblResources {
         atmosphere_uniforms: &wgpu::Buffer,
         sky_view_view: &wgpu::TextureView,
         sky_view_recreated: bool,
+        clouds: &IblCloudBindings<'_>,
     ) -> Result<IblEnsureOutcome, IblError> {
         let mut targets_created = false;
         if let Some(targets) = &mut self.targets {
@@ -274,6 +289,7 @@ impl SkyIblResources {
                     &targets.mip_storage_views[0],
                     &targets.capture_params,
                     targets.capture_param_stride,
+                    clouds,
                 );
                 targets.groups.env_capture_full = env_capture_full;
                 targets.groups.env_capture_slices = env_capture_slices;
@@ -497,6 +513,7 @@ impl SkyIblResources {
                 &mip_storage_views[0],
                 &capture_params,
                 capture_param_stride,
+                clouds,
             );
             let env_capture_equirect_group = create_equirect_capture_group(
                 &gpu.device,
@@ -625,6 +642,8 @@ impl SkyIblResources {
         solar_irradiance: Vec3,
         hdri_intensity: f32,
         hdri_rotation_degrees: f32,
+        clouds: Option<Clouds>,
+        cloud_wind_offset: Vec3,
         cadence: IblCadence,
     ) -> IblDirty {
         let brdf_lut = self.brdf_dirty;
@@ -662,29 +681,46 @@ impl SkyIblResources {
             let irradiance_changed = self.last_solar_irradiance.is_none_or(|prev| {
                 (solar_irradiance - prev).length_squared() > IRRADIANCE_EPSILON_SQ
             });
+            let clouds_toggled = self.last_clouds.is_some() != clouds.is_some();
+            let clouds_changed = match (self.last_clouds, clouds) {
+                (Some(prev), Some(curr)) => {
+                    (prev.coverage - curr.coverage).abs() > CLOUD_PARAM_EPSILON
+                        || (prev.density - curr.density).abs() > CLOUD_PARAM_EPSILON
+                }
+                _ => false,
+            };
+            let wind_drifted = clouds.is_some()
+                && (cloud_wind_offset - self.last_cloud_wind).length_squared()
+                    >= CLOUD_WIND_DRIFT_SQ;
             self.last_seen_sun_dir = Some(sun);
 
             let dist_sq =
                 self.last_env_sun_dir.map_or(f32::MAX, |prev| (sun - prev).length_squared());
-            let immediate_flush = cadence == IblCadence::Immediate
-                && (self.pending_slice.is_some() || dist_sq >= slice_eps_sq);
+            let needs_slice = dist_sq >= slice_eps_sq || clouds_changed || wind_drifted;
+            let immediate_flush =
+                cadence == IblCadence::Immediate && (self.pending_slice.is_some() || needs_slice);
             if self.env_dirty
                 || jumped_from_prev
                 || jumped_from_env
                 || irradiance_changed
+                || clouds_toggled
                 || immediate_flush
             {
                 self.pending_slice = None;
                 self.last_env_sun_dir = Some(sun);
                 self.last_solar_irradiance = Some(solar_irradiance);
+                self.last_clouds = clouds;
+                self.last_cloud_wind = cloud_wind_offset;
                 IblEnvUpdate::Full
             } else if let Some(slice) = self.pending_slice {
                 self.pending_slice = slice.next();
                 IblEnvUpdate::Step(slice)
-            } else if dist_sq >= slice_eps_sq {
+            } else if needs_slice {
                 let slice = IblSlice::first();
                 self.pending_slice = slice.next();
                 self.last_env_sun_dir = Some(sun);
+                self.last_clouds = clouds;
+                self.last_cloud_wind = cloud_wind_offset;
                 IblEnvUpdate::Step(slice)
             } else {
                 IblEnvUpdate::None
@@ -734,6 +770,8 @@ impl SkyIblResources {
         self.last_solar_irradiance = None;
         self.last_hdri_intensity = None;
         self.last_hdri_rotation_degrees = None;
+        self.last_clouds = None;
+        self.last_cloud_wind = Vec3::ZERO;
         self.invalidate_all();
     }
 
@@ -768,6 +806,8 @@ impl Default for SkyIblResources {
             last_solar_irradiance: None,
             last_hdri_intensity: None,
             last_hdri_rotation_degrees: None,
+            last_clouds: None,
+            last_cloud_wind: Vec3::ZERO,
         }
     }
 }
@@ -835,6 +875,7 @@ fn create_sky_capture_groups(
     mip0_storage_view: &wgpu::TextureView,
     capture_params: &wgpu::Buffer,
     capture_param_stride: u64,
+    clouds: &IblCloudBindings<'_>,
 ) -> (wgpu::BindGroup, [wgpu::BindGroup; CAPTURE_SLICE_COUNT]) {
     let make = |slot: usize| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -864,6 +905,23 @@ fn create_sky_capture_groups(
                         offset: capture_param_stride * slot as u64,
                         size: NonZeroU64::new(size_of::<CaptureSkyParams>() as u64),
                     }),
+                },
+                wgpu::BindGroupEntry { binding: 5, resource: clouds.uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(clouds.shape_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(clouds.weather_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(clouds.transmittance_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::Sampler(clouds.repeat_sampler),
                 },
             ],
         })
@@ -1026,25 +1084,49 @@ mod tests {
         let sun = sun_at(45.0);
         let irradiance = Vec3::splat(100_000.0);
         assert_eq!(
-            ibl.prepare(sun, irradiance, 1.0, 0.0, IblCadence::TimeSliced),
+            ibl.prepare(sun, irradiance, 1.0, 0.0, None, Vec3::ZERO, IblCadence::TimeSliced),
             IblDirty { brdf_lut: true, env: IblEnvUpdate::Full }
         );
         assert_eq!(
-            ibl.prepare(sun, irradiance, 1.0, 0.0, IblCadence::TimeSliced),
+            ibl.prepare(sun, irradiance, 1.0, 0.0, None, Vec3::ZERO, IblCadence::TimeSliced),
             IblDirty { brdf_lut: false, env: IblEnvUpdate::None }
         );
         assert_eq!(
-            ibl.prepare(sun, Vec3::splat(50_000.0), 1.0, 0.0, IblCadence::TimeSliced),
+            ibl.prepare(
+                sun,
+                Vec3::splat(50_000.0),
+                1.0,
+                0.0,
+                None,
+                Vec3::ZERO,
+                IblCadence::TimeSliced,
+            ),
             IblDirty { brdf_lut: false, env: IblEnvUpdate::Full }
         );
         ibl.invalidate_env();
         assert_eq!(
-            ibl.prepare(sun, Vec3::splat(50_000.0), 1.0, 0.0, IblCadence::TimeSliced),
+            ibl.prepare(
+                sun,
+                Vec3::splat(50_000.0),
+                1.0,
+                0.0,
+                None,
+                Vec3::ZERO,
+                IblCadence::TimeSliced,
+            ),
             IblDirty { brdf_lut: false, env: IblEnvUpdate::Full }
         );
         ibl.invalidate_all();
         assert_eq!(
-            ibl.prepare(sun, Vec3::splat(50_000.0), 1.0, 0.0, IblCadence::TimeSliced),
+            ibl.prepare(
+                sun,
+                Vec3::splat(50_000.0),
+                1.0,
+                0.0,
+                None,
+                Vec3::ZERO,
+                IblCadence::TimeSliced,
+            ),
             IblDirty { brdf_lut: true, env: IblEnvUpdate::Full }
         );
     }
@@ -1055,7 +1137,8 @@ mod tests {
         let initial = sun_at(45.0);
         let irradiance = Vec3::splat(100_000.0);
         assert_eq!(
-            ibl.prepare(initial, irradiance, 1.0, 0.0, IblCadence::TimeSliced).env,
+            ibl.prepare(initial, irradiance, 1.0, 0.0, None, Vec3::ZERO, IblCadence::TimeSliced)
+                .env,
             IblEnvUpdate::Full
         );
 
@@ -1073,12 +1156,13 @@ mod tests {
         ];
         for slice in expected {
             assert_eq!(
-                ibl.prepare(moved, irradiance, 1.0, 0.0, IblCadence::TimeSliced).env,
+                ibl.prepare(moved, irradiance, 1.0, 0.0, None, Vec3::ZERO, IblCadence::TimeSliced)
+                    .env,
                 IblEnvUpdate::Step(slice)
             );
         }
         assert_eq!(
-            ibl.prepare(moved, irradiance, 1.0, 0.0, IblCadence::TimeSliced).env,
+            ibl.prepare(moved, irradiance, 1.0, 0.0, None, Vec3::ZERO, IblCadence::TimeSliced).env,
             IblEnvUpdate::None
         );
     }
@@ -1089,28 +1173,73 @@ mod tests {
         let start = sun_at(45.0);
         let irradiance = Vec3::splat(100_000.0);
         assert_eq!(
-            ibl.prepare(start, irradiance, 1.0, 0.0, IblCadence::TimeSliced).env,
+            ibl.prepare(start, irradiance, 1.0, 0.0, None, Vec3::ZERO, IblCadence::TimeSliced).env,
             IblEnvUpdate::Full
         );
 
         assert_eq!(
-            ibl.prepare(sun_at(45.01), irradiance, 1.0, 0.0, IblCadence::TimeSliced).env,
+            ibl.prepare(
+                sun_at(45.01),
+                irradiance,
+                1.0,
+                0.0,
+                None,
+                Vec3::ZERO,
+                IblCadence::TimeSliced,
+            )
+            .env,
             IblEnvUpdate::None
         );
         assert_eq!(
-            ibl.prepare(sun_at(45.2), irradiance, 1.0, 0.0, IblCadence::TimeSliced).env,
+            ibl.prepare(
+                sun_at(45.2),
+                irradiance,
+                1.0,
+                0.0,
+                None,
+                Vec3::ZERO,
+                IblCadence::TimeSliced
+            )
+            .env,
             IblEnvUpdate::Step(IblSlice::CaptureFaces { first: 0, count: 3 })
         );
         assert_eq!(
-            ibl.prepare(sun_at(45.4), irradiance, 1.0, 0.0, IblCadence::TimeSliced).env,
+            ibl.prepare(
+                sun_at(45.4),
+                irradiance,
+                1.0,
+                0.0,
+                None,
+                Vec3::ZERO,
+                IblCadence::TimeSliced
+            )
+            .env,
             IblEnvUpdate::Step(IblSlice::CaptureFaces { first: 3, count: 3 })
         );
         assert_eq!(
-            ibl.prepare(sun_at(60.0), irradiance, 1.0, 0.0, IblCadence::TimeSliced).env,
+            ibl.prepare(
+                sun_at(60.0),
+                irradiance,
+                1.0,
+                0.0,
+                None,
+                Vec3::ZERO,
+                IblCadence::TimeSliced
+            )
+            .env,
             IblEnvUpdate::Full
         );
         assert_eq!(
-            ibl.prepare(sun_at(60.0), irradiance, 1.0, 0.0, IblCadence::TimeSliced).env,
+            ibl.prepare(
+                sun_at(60.0),
+                irradiance,
+                1.0,
+                0.0,
+                None,
+                Vec3::ZERO,
+                IblCadence::TimeSliced
+            )
+            .env,
             IblEnvUpdate::None
         );
     }
@@ -1120,20 +1249,108 @@ mod tests {
         let mut ibl = SkyIblResources::default();
         let irradiance = Vec3::splat(100_000.0);
         assert_eq!(
-            ibl.prepare(sun_at(45.0), irradiance, 1.0, 0.0, IblCadence::TimeSliced).env,
+            ibl.prepare(
+                sun_at(45.0),
+                irradiance,
+                1.0,
+                0.0,
+                None,
+                Vec3::ZERO,
+                IblCadence::TimeSliced
+            )
+            .env,
             IblEnvUpdate::Full
         );
         assert_eq!(
-            ibl.prepare(sun_at(45.5), irradiance, 1.0, 0.0, IblCadence::TimeSliced).env,
+            ibl.prepare(
+                sun_at(45.5),
+                irradiance,
+                1.0,
+                0.0,
+                None,
+                Vec3::ZERO,
+                IblCadence::TimeSliced
+            )
+            .env,
             IblEnvUpdate::Step(IblSlice::CaptureFaces { first: 0, count: 3 })
         );
         assert_eq!(
-            ibl.prepare(sun_at(45.5), irradiance, 1.0, 0.0, IblCadence::Immediate).env,
+            ibl.prepare(
+                sun_at(45.5),
+                irradiance,
+                1.0,
+                0.0,
+                None,
+                Vec3::ZERO,
+                IblCadence::Immediate
+            )
+            .env,
             IblEnvUpdate::Full
         );
         assert_eq!(
-            ibl.prepare(sun_at(45.5), irradiance, 1.0, 0.0, IblCadence::Immediate).env,
+            ibl.prepare(
+                sun_at(45.5),
+                irradiance,
+                1.0,
+                0.0,
+                None,
+                Vec3::ZERO,
+                IblCadence::Immediate
+            )
+            .env,
             IblEnvUpdate::None
+        );
+    }
+
+    #[test]
+    fn cloud_changes_and_wind_drift_trigger_ibl_updates() {
+        let mut ibl = SkyIblResources::default();
+        let sun = sun_at(45.0);
+        let irradiance = Vec3::splat(100_000.0);
+        let clouds =
+            Clouds { coverage: 0.48, density: 1.0, wind_speed: 15.0, shadow_strength: 0.85 };
+        assert_eq!(
+            ibl.prepare(sun, irradiance, 1.0, 0.0, None, Vec3::ZERO, IblCadence::TimeSliced).env,
+            IblEnvUpdate::Full
+        );
+        assert_eq!(
+            ibl.prepare(
+                sun,
+                irradiance,
+                1.0,
+                0.0,
+                Some(clouds),
+                Vec3::ZERO,
+                IblCadence::TimeSliced,
+            )
+            .env,
+            IblEnvUpdate::Full
+        );
+        assert_eq!(
+            ibl.prepare(
+                sun,
+                irradiance,
+                1.0,
+                0.0,
+                Some(clouds),
+                Vec3::new(100.0, 0.0, 0.0),
+                IblCadence::TimeSliced,
+            )
+            .env,
+            IblEnvUpdate::None
+        );
+        assert_eq!(
+            ibl.prepare(
+                sun,
+                irradiance,
+                1.0,
+                0.0,
+                Some(clouds),
+                Vec3::new(500.0, 0.0, 0.0),
+                IblCadence::TimeSliced,
+            )
+            .env,
+            IblEnvUpdate::Step(IblSlice::CaptureFaces { first: 0, count: 3 })
         );
     }
 

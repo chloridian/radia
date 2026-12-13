@@ -1,5 +1,3 @@
-#![expect(dead_code)]
-
 use std::array;
 
 use bytemuck::{Pod, Zeroable};
@@ -7,8 +5,10 @@ use glam::{Mat4, Vec3, Vec4};
 use thiserror::Error;
 
 use crate::{
+    camera::Camera,
     device::{ErrorScope, Gpu},
     memory::{GpuMemory, GpuSerial, MemoryCategory, MemoryError, Reservation},
+    settings::Clouds,
 };
 
 pub(crate) const SHAPE_SIZE: u32 = 128;
@@ -20,7 +20,7 @@ pub(crate) const NOISE_WORKGROUP_3D: u32 = 4;
 pub(crate) const NOISE_WORKGROUP_2D: u32 = 8;
 pub(crate) const CLOUD_WORKGROUP_SIZE: u32 = 8;
 pub(crate) const CLOUD_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-pub(crate) const CLOUD_SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
+pub(crate) const CLOUD_SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub(crate) const CLOUD_NOISE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 const CLOUD_NOISE_LABEL: &str = "cloud noise textures";
@@ -28,6 +28,10 @@ const CLOUD_TARGETS_LABEL: &str = "cloud targets";
 const MIN_SUN_SHADOW_ELEVATION: f32 = 0.02;
 const SHADOW_DEPTH_DISTANCE_M: f32 = 20_000.0;
 const HALF_ONE_BITS: u16 = 0x3C00;
+const CAMERA_JUMP_DISTANCE_SQ: f32 = 25.0;
+const CAMERA_JUMP_ROTATION_DOT: f32 = 0.90;
+const CLOUD_PARAM_JUMP_EPSILON: f32 = 0.05;
+const SUN_JUMP_DOT: f32 = 0.995;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -176,13 +180,13 @@ impl CloudResources {
             usage: fallback_usage,
             view_formats: &[],
         });
-        let shadow_pixel = HALF_ONE_BITS.to_le_bytes();
+        let shadow_pixel: [u8; 4] = [255, 255, 255, 255];
         gpu.queue.write_texture(
             fallback_shadow.as_image_copy(),
             &shadow_pixel,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(2),
+                bytes_per_row: Some(4),
                 rows_per_image: Some(1),
             },
             wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
@@ -361,7 +365,7 @@ pub(crate) fn noise_bytes() -> u64 {
     let shape = u64::from(SHAPE_SIZE).pow(3) * 4;
     let detail = u64::from(DETAIL_SIZE).pow(3) * 4;
     let weather = u64::from(WEATHER_SIZE).pow(2) * 4;
-    let fallbacks = 2 + 8;
+    let fallbacks = 4 + 8;
     shape + detail + weather + fallbacks
 }
 
@@ -369,8 +373,45 @@ pub(crate) fn noise_bytes() -> u64 {
 pub(crate) fn targets_bytes(half_size: [u32; 2], trace_size: [u32; 2]) -> u64 {
     let history = u64::from(half_size[0]) * u64::from(half_size[1]) * 8 * 2;
     let trace = u64::from(trace_size[0]) * u64::from(trace_size[1]) * 8;
-    let shadow = u64::from(SHADOW_SIZE) * u64::from(SHADOW_SIZE) * 2;
+    let shadow = u64::from(SHADOW_SIZE) * u64::from(SHADOW_SIZE) * 4;
     history + trace + shadow
+}
+
+#[must_use]
+pub(crate) fn should_reset_cloud_history(
+    history_needs_reset: bool,
+    prev_active: bool,
+    prev_camera: Option<&Camera>,
+    camera: &Camera,
+    prev_clouds: Option<Clouds>,
+    clouds: Clouds,
+    prev_sun: Option<Vec3>,
+    sun: Vec3,
+) -> bool {
+    if history_needs_reset || !prev_active {
+        return true;
+    }
+    let Some(prev_cam) = prev_camera else {
+        return true;
+    };
+    if (camera.position - prev_cam.position).length_squared() > CAMERA_JUMP_DISTANCE_SQ {
+        return true;
+    }
+    if camera.rotation.dot(prev_cam.rotation).abs() < CAMERA_JUMP_ROTATION_DOT {
+        return true;
+    }
+    if let Some(prev) = prev_clouds
+        && ((clouds.coverage - prev.coverage).abs() > CLOUD_PARAM_JUMP_EPSILON
+            || (clouds.density - prev.density).abs() > CLOUD_PARAM_JUMP_EPSILON)
+    {
+        return true;
+    }
+    if let Some(prev) = prev_sun
+        && prev.normalize_or(Vec3::Y).dot(sun.normalize_or(Vec3::Y)) < SUN_JUMP_DOT
+    {
+        return true;
+    }
+    false
 }
 
 #[must_use]
@@ -425,7 +466,7 @@ mod tests {
 
     #[test]
     fn noise_budget_is_about_8_4_mib() {
-        assert_eq!(noise_bytes(), 8_781_834);
+        assert_eq!(noise_bytes(), 8_781_836);
     }
 
     #[test]
