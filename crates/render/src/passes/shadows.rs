@@ -11,8 +11,6 @@ use crate::{
 };
 
 pub(crate) const MAX_SHADOW_CASCADES: usize = 4;
-pub(crate) const CACHED_CASCADE_START: usize = 2;
-pub(crate) const CACHED_CASCADE_COUNT: usize = MAX_SHADOW_CASCADES - CACHED_CASCADE_START;
 pub(crate) const SHADOW_INDIRECT_LIST_COUNT: usize = MAX_SHADOW_CASCADES * 2;
 pub(crate) const SHADOW_DRAW_COUNTS_BYTES: u64 =
     (SHADOW_INDIRECT_LIST_COUNT * size_of::<u32>()) as u64;
@@ -20,7 +18,6 @@ pub(crate) const CONTACT_SHADOW_WORKGROUP_SIZE: u32 = 64;
 pub(crate) const MAX_BEND_DISPATCHES: usize = 8;
 
 const VERTICAL_SUN_THRESHOLD: f32 = 0.99;
-const SUN_DIR_EPSILON_SQ: f32 = 1e-8;
 const BEND_WAVE_SIZE: i32 = CONTACT_SHADOW_WORKGROUP_SIZE as i32;
 const CONTACT_NEAR_DEPTH: f32 = 1.0;
 const CONTACT_FAR_DEPTH: f32 = 0.0;
@@ -173,8 +170,6 @@ pub(crate) enum CascadeCullMode {
     #[default]
     Skip = 0,
     All = 1,
-    StaticOnly = 2,
-    DynamicOnly = 3,
 }
 
 #[repr(C)]
@@ -196,8 +191,6 @@ pub(crate) struct ShadowFrameInput<'a> {
     pub(crate) enabled: bool,
     pub(crate) contact_enabled: bool,
     pub(crate) temporal_frame: u32,
-    pub(crate) static_revision: u64,
-    pub(crate) has_dynamic: bool,
     pub(crate) csm: CascadeSettings,
 }
 
@@ -205,220 +198,110 @@ pub(crate) struct ShadowFrame {
     pub(crate) uniforms: ShadowUniforms,
     pub(crate) cascades: [ShadowCascadeUniform; MAX_SHADOW_CASCADES],
     pub(crate) planes: [[[f32; 4]; 6]; MAX_SHADOW_CASCADES],
-    pub(crate) primary_modes: [CascadeCullMode; MAX_SHADOW_CASCADES],
-    pub(crate) dynamic_modes: [CascadeCullMode; MAX_SHADOW_CASCADES],
-    pub(crate) static_rebuild: [bool; CACHED_CASCADE_COUNT],
-    pub(crate) copy_static: [bool; CACHED_CASCADE_COUNT],
-}
-
-impl ShadowFrame {
-    #[must_use]
-    pub(crate) fn has_dynamic_overlay(&self) -> bool {
-        self.dynamic_modes.iter().any(|&mode| mode != CascadeCullMode::Skip)
-    }
+    pub(crate) cascade_modes: [CascadeCullMode; MAX_SHADOW_CASCADES],
 }
 
 #[derive(Debug, Clone, Copy)]
-struct CachedCascade {
-    snapped_center: Vec3,
-    padded_radius: f32,
+struct BuiltCascade {
     view_projection: [[f32; 4]; 4],
     texel_size: f32,
     depth_range: f32,
     planes: [[f32; 4]; 6],
 }
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ShadowCache {
-    cascades: [Option<CachedCascade>; CACHED_CASCADE_COUNT],
-    last_static_revision: u64,
-    last_sun_dir: Vec3,
-    last_csm: CascadeSettings,
-    prev_had_dynamic: [bool; CACHED_CASCADE_COUNT],
-}
-
-impl ShadowCache {
-    pub(crate) fn invalidate(&mut self) {
-        self.cascades = [None; CACHED_CASCADE_COUNT];
-        self.prev_had_dynamic = [false; CACHED_CASCADE_COUNT];
-    }
-
-    #[must_use]
-    pub(crate) fn compute(&mut self, input: &ShadowFrameInput<'_>) -> ShadowFrame {
-        let forward = (input.camera.rotation * Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
-        let csm = input.csm;
-        let cascade_count = csm.max_cascades.clamp(1, MAX_SHADOW_CASCADES as u32);
-        let splits = compute_split_distances(cascade_count, csm.distance, csm.split_lambda);
-        if !input.enabled {
-            let identity = Mat4::IDENTITY.to_cols_array_2d();
-            return ShadowFrame {
-                uniforms: ShadowUniforms {
-                    view_projections: [identity; MAX_SHADOW_CASCADES],
-                    cascade_splits: splits,
-                    texel_sizes: [1.0; MAX_SHADOW_CASCADES],
-                    depth_ranges: [1.0; MAX_SHADOW_CASCADES],
-                    camera_forward: forward.to_array(),
-                    enabled: 0,
-                    resolution: csm.resolution,
-                    sun_angular_radius: input.sun_angular_radius.max(0.0),
-                    blend_fraction: csm.blend_fraction,
-                    contact_enabled: 0,
-                    temporal_frame: input.temporal_frame,
-                    max_cascades: cascade_count,
-                    _pad: [0; 2],
-                },
-                cascades: [ShadowCascadeUniform { view_projection: identity }; MAX_SHADOW_CASCADES],
-                planes: [[[0.0; 4]; 6]; MAX_SHADOW_CASCADES],
-                primary_modes: [CascadeCullMode::Skip; MAX_SHADOW_CASCADES],
-                dynamic_modes: [CascadeCullMode::Skip; MAX_SHADOW_CASCADES],
-                static_rebuild: [false; CACHED_CASCADE_COUNT],
-                copy_static: [false; CACHED_CASCADE_COUNT],
-            };
-        }
-
-        let sun_dir = input.to_sun.normalize_or(Vec3::Y);
-        let up = if sun_dir.y.abs() > VERTICAL_SUN_THRESHOLD { Vec3::Z } else { Vec3::Y };
-        let light_right = up.cross(sun_dir).normalize();
-        let light_up = sun_dir.cross(light_right);
-        let tan_half_fov = (input.camera.fov_y * 0.5).tan();
-
-        let cache_margin = if csm.cache { csm.cache_margin } else { 1.0 };
-        let global_invalid = input.static_revision != self.last_static_revision
-            || (sun_dir - self.last_sun_dir).length_squared() > SUN_DIR_EPSILON_SQ
-            || csm != self.last_csm;
-
-        let mut view_projections = [[[0.0; 4]; 4]; MAX_SHADOW_CASCADES];
-        let mut texel_sizes = [0.0; MAX_SHADOW_CASCADES];
-        let mut depth_ranges = [0.0; MAX_SHADOW_CASCADES];
-        let mut cascades =
-            [ShadowCascadeUniform { view_projection: [[0.0; 4]; 4] }; MAX_SHADOW_CASCADES];
-        let mut planes = [[[0.0; 4]; 6]; MAX_SHADOW_CASCADES];
-        let mut primary_modes = [CascadeCullMode::Skip; MAX_SHADOW_CASCADES];
-        let mut dynamic_modes = [CascadeCullMode::Skip; MAX_SHADOW_CASCADES];
-        let mut static_rebuild = [false; CACHED_CASCADE_COUNT];
-        let mut copy_static = [false; CACHED_CASCADE_COUNT];
-
-        for c in 0..cascade_count as usize {
-            let split_near = if c == 0 { Camera::NEAR } else { splits[c - 1] };
-            let split_far = splits[c];
-
-            let z_mid = 0.5 * (split_near + split_far);
-            let dz = 0.5 * (split_far - split_near);
-            let half_h_far = split_far * tan_half_fov;
-            let half_w_far = half_h_far * input.aspect;
-            let fresh_radius = (half_w_far * half_w_far + half_h_far * half_h_far + dz * dz).sqrt();
-            let world_center = input.camera.position + forward * z_mid;
-
-            let built = if c < CACHED_CASCADE_START {
-                primary_modes[c] = CascadeCullMode::All;
-                build_cascade(
-                    world_center,
-                    fresh_radius,
-                    light_right,
-                    light_up,
-                    sun_dir,
-                    up,
-                    csm.resolution,
-                    csm.caster_padding,
-                )
-            } else {
-                let slot = c - CACHED_CASCADE_START;
-                let existing = self.cascades[slot];
-                let invalid = global_invalid
-                    || !csm.cache
-                    || match existing {
-                        None => true,
-                        Some(cached) => {
-                            let delta = world_center - cached.snapped_center;
-                            let ls_center_delta = Vec3::new(
-                                light_right.dot(delta),
-                                light_up.dot(delta),
-                                sun_dir.dot(delta),
-                            );
-                            ls_center_delta.abs().max_element() + fresh_radius
-                                > cached.padded_radius
-                        }
-                    };
-                let dynamic_mode = if input.has_dynamic {
-                    CascadeCullMode::DynamicOnly
-                } else {
-                    CascadeCullMode::Skip
-                };
-                if invalid {
-                    let padded_radius = fresh_radius * cache_margin;
-                    let rebuilt = build_cascade(
-                        world_center,
-                        padded_radius,
-                        light_right,
-                        light_up,
-                        sun_dir,
-                        up,
-                        csm.resolution,
-                        csm.caster_padding,
-                    );
-                    self.cascades[slot] = Some(rebuilt);
-                    primary_modes[c] = CascadeCullMode::StaticOnly;
-                    static_rebuild[slot] = true;
-                    copy_static[slot] = true;
-                    dynamic_modes[c] = dynamic_mode;
-                    self.prev_had_dynamic[slot] = input.has_dynamic;
-                    rebuilt
-                } else {
-                    let cached = existing.unwrap_or_else(|| {
-                        build_cascade(
-                            world_center,
-                            fresh_radius * cache_margin,
-                            light_right,
-                            light_up,
-                            sun_dir,
-                            up,
-                            csm.resolution,
-                            csm.caster_padding,
-                        )
-                    });
-                    if input.has_dynamic || self.prev_had_dynamic[slot] {
-                        copy_static[slot] = true;
-                        dynamic_modes[c] = dynamic_mode;
-                        self.prev_had_dynamic[slot] = input.has_dynamic;
-                    }
-                    cached
-                }
-            };
-
-            view_projections[c] = built.view_projection;
-            texel_sizes[c] = built.texel_size;
-            depth_ranges[c] = built.depth_range;
-            cascades[c] = ShadowCascadeUniform { view_projection: built.view_projection };
-            planes[c] = built.planes;
-        }
-
-        self.last_static_revision = input.static_revision;
-        self.last_sun_dir = sun_dir;
-        self.last_csm = csm;
-
-        ShadowFrame {
+#[must_use]
+pub(crate) fn compute_shadow_frame(input: &ShadowFrameInput<'_>) -> ShadowFrame {
+    let forward = (input.camera.rotation * Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
+    let csm = input.csm;
+    let cascade_count = csm.max_cascades.clamp(1, MAX_SHADOW_CASCADES as u32);
+    let splits = compute_split_distances(cascade_count, csm.distance, csm.split_lambda);
+    if !input.enabled {
+        let identity = Mat4::IDENTITY.to_cols_array_2d();
+        return ShadowFrame {
             uniforms: ShadowUniforms {
-                view_projections,
+                view_projections: [identity; MAX_SHADOW_CASCADES],
                 cascade_splits: splits,
-                texel_sizes,
-                depth_ranges,
+                texel_sizes: [1.0; MAX_SHADOW_CASCADES],
+                depth_ranges: [1.0; MAX_SHADOW_CASCADES],
                 camera_forward: forward.to_array(),
-                enabled: 1,
+                enabled: 0,
                 resolution: csm.resolution,
                 sun_angular_radius: input.sun_angular_radius.max(0.0),
                 blend_fraction: csm.blend_fraction,
-                contact_enabled: u32::from(input.contact_enabled),
+                contact_enabled: 0,
                 temporal_frame: input.temporal_frame,
                 max_cascades: cascade_count,
                 _pad: [0; 2],
             },
-            cascades,
-            planes,
-            primary_modes,
-            dynamic_modes,
-            static_rebuild,
-            copy_static,
-        }
+            cascades: [ShadowCascadeUniform { view_projection: identity }; MAX_SHADOW_CASCADES],
+            planes: [[[0.0; 4]; 6]; MAX_SHADOW_CASCADES],
+            cascade_modes: [CascadeCullMode::Skip; MAX_SHADOW_CASCADES],
+        };
+    }
+
+    let sun_dir = input.to_sun.normalize_or(Vec3::Y);
+    let up = if sun_dir.y.abs() > VERTICAL_SUN_THRESHOLD { Vec3::Z } else { Vec3::Y };
+    let light_right = up.cross(sun_dir).normalize();
+    let light_up = sun_dir.cross(light_right);
+    let tan_half_fov = (input.camera.fov_y * 0.5).tan();
+
+    let mut view_projections = [[[0.0; 4]; 4]; MAX_SHADOW_CASCADES];
+    let mut texel_sizes = [0.0; MAX_SHADOW_CASCADES];
+    let mut depth_ranges = [0.0; MAX_SHADOW_CASCADES];
+    let mut cascades =
+        [ShadowCascadeUniform { view_projection: [[0.0; 4]; 4] }; MAX_SHADOW_CASCADES];
+    let mut planes = [[[0.0; 4]; 6]; MAX_SHADOW_CASCADES];
+    let mut cascade_modes = [CascadeCullMode::Skip; MAX_SHADOW_CASCADES];
+
+    for c in 0..cascade_count as usize {
+        let split_near = if c == 0 { Camera::NEAR } else { splits[c - 1] };
+        let split_far = splits[c];
+
+        let z_mid = 0.5 * (split_near + split_far);
+        let dz = 0.5 * (split_far - split_near);
+        let half_h_far = split_far * tan_half_fov;
+        let half_w_far = half_h_far * input.aspect;
+        let radius = (half_w_far * half_w_far + half_h_far * half_h_far + dz * dz).sqrt();
+        let world_center = input.camera.position + forward * z_mid;
+
+        let built = build_cascade(
+            world_center,
+            radius,
+            light_right,
+            light_up,
+            sun_dir,
+            up,
+            csm.resolution,
+            csm.caster_padding,
+        );
+
+        cascade_modes[c] = CascadeCullMode::All;
+        view_projections[c] = built.view_projection;
+        texel_sizes[c] = built.texel_size;
+        depth_ranges[c] = built.depth_range;
+        cascades[c] = ShadowCascadeUniform { view_projection: built.view_projection };
+        planes[c] = built.planes;
+    }
+
+    ShadowFrame {
+        uniforms: ShadowUniforms {
+            view_projections,
+            cascade_splits: splits,
+            texel_sizes,
+            depth_ranges,
+            camera_forward: forward.to_array(),
+            enabled: 1,
+            resolution: csm.resolution,
+            sun_angular_radius: input.sun_angular_radius.max(0.0),
+            blend_fraction: csm.blend_fraction,
+            contact_enabled: u32::from(input.contact_enabled),
+            temporal_frame: input.temporal_frame,
+            max_cascades: cascade_count,
+            _pad: [0; 2],
+        },
+        cascades,
+        planes,
+        cascade_modes,
     }
 }
 
@@ -458,7 +341,7 @@ fn build_cascade(
     up: Vec3,
     resolution: u32,
     caster_padding: f32,
-) -> CachedCascade {
+) -> BuiltCascade {
     let texel_size = (2.0 * radius) / resolution as f32;
     let ls_x = light_right.dot(world_center);
     let ls_y = light_up.dot(world_center);
@@ -472,9 +355,7 @@ fn build_cascade(
     let light_view = view::look_to_mat4(eye, -sun_dir, up);
     let light_proj = directx::orthographic(-radius, radius, -radius, radius, 0.0, depth_range);
     let view_proj = light_proj * light_view;
-    CachedCascade {
-        snapped_center,
-        padded_radius: radius,
+    BuiltCascade {
         view_projection: view_proj.to_cols_array_2d(),
         texel_size,
         depth_range,
@@ -655,8 +536,6 @@ mod tests {
         split_lambda: 0.85,
         blend_fraction: 0.15,
         fade_fraction: 0.15,
-        cache: true,
-        cache_margin: 1.2,
         caster_padding: 150.0,
     };
 
@@ -668,8 +547,7 @@ mod tests {
         contact_enabled: bool,
         temporal_frame: u32,
     ) -> ShadowFrame {
-        let mut cache = ShadowCache::default();
-        cache.compute(&ShadowFrameInput {
+        compute_shadow_frame(&ShadowFrameInput {
             camera,
             aspect,
             to_sun,
@@ -677,8 +555,6 @@ mod tests {
             enabled,
             contact_enabled,
             temporal_frame,
-            static_revision: 1,
-            has_dynamic: false,
             csm: CSM,
         })
     }
@@ -962,7 +838,7 @@ mod tests {
         }
     }
 
-    fn cache_input(camera: &Camera) -> ShadowFrameInput<'_> {
+    fn shadow_input(camera: &Camera) -> ShadowFrameInput<'_> {
         ShadowFrameInput {
             camera,
             aspect: 16.0 / 9.0,
@@ -971,221 +847,24 @@ mod tests {
             enabled: true,
             contact_enabled: true,
             temporal_frame: 0,
-            static_revision: 1,
-            has_dynamic: false,
             csm: CSM,
         }
     }
 
     #[test]
-    fn shadow_cache_initial_frame_builds_all_cascades_and_copies_static() {
+    fn active_cascades_cull_all_and_unused_cascades_skip() {
         let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
-        let mut cache = ShadowCache::default();
-        let frame = cache.compute(&cache_input(&camera));
+        let full = compute_shadow_frame(&shadow_input(&camera));
+        assert_eq!(full.uniforms.max_cascades, 4);
+        assert_eq!(full.cascade_modes, [CascadeCullMode::All; MAX_SHADOW_CASCADES]);
 
-        assert_eq!(
-            frame.primary_modes,
-            [
-                CascadeCullMode::All,
-                CascadeCullMode::All,
-                CascadeCullMode::StaticOnly,
-                CascadeCullMode::StaticOnly,
-            ]
-        );
-        assert_eq!(frame.dynamic_modes, [CascadeCullMode::Skip; MAX_SHADOW_CASCADES]);
-        assert_eq!(frame.static_rebuild, [true, true]);
-        assert_eq!(frame.copy_static, [true, true]);
-        assert!(!frame.has_dynamic_overlay());
-    }
-
-    #[test]
-    fn unused_cascades_skip_culling() {
-        let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
-        let mut cache = ShadowCache::default();
-        let input = ShadowFrameInput {
+        let two = compute_shadow_frame(&ShadowFrameInput {
             csm: CascadeSettings { max_cascades: 2, ..CSM },
-            has_dynamic: true,
-            ..cache_input(&camera)
-        };
-        let frame = cache.compute(&input);
-
-        assert_eq!(frame.uniforms.max_cascades, 2);
-        assert_eq!(frame.primary_modes[..2], [CascadeCullMode::All; 2]);
-        assert_eq!(frame.primary_modes[2..], [CascadeCullMode::Skip; 2]);
-        assert_eq!(frame.dynamic_modes, [CascadeCullMode::Skip; MAX_SHADOW_CASCADES]);
-        assert_eq!(frame.static_rebuild, [false; CACHED_CASCADE_COUNT]);
-        assert_eq!(frame.copy_static, [false; CACHED_CASCADE_COUNT]);
-    }
-
-    #[test]
-    fn shadow_cache_rebuilds_cached_cascades_when_cascade_settings_change() {
-        let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
-        let cases = [
-            ("distance", CascadeSettings { distance: 80.0, ..CSM }),
-            ("cache_margin", CascadeSettings { cache_margin: 1.5, ..CSM }),
-            ("caster_padding", CascadeSettings { caster_padding: 300.0, ..CSM }),
-        ];
-        for (field, changed_csm) in cases {
-            let mut cache = ShadowCache::default();
-            let base = cache_input(&camera);
-            assert_eq!(cache.compute(&base).static_rebuild, [true, true], "{field}");
-            let steady = cache.compute(&base);
-            assert_eq!(steady.static_rebuild, [false, false], "{field}");
-
-            let changed = cache.compute(&ShadowFrameInput { csm: changed_csm, ..base });
-            assert_eq!(changed.static_rebuild, [true, true], "{field}");
-        }
-    }
-
-    #[test]
-    fn disabled_cache_rebuilds_cached_cascades_every_frame() {
-        let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
-        let mut cache = ShadowCache::default();
-        let input = ShadowFrameInput {
-            csm: CascadeSettings { cache: false, ..CSM },
-            ..cache_input(&camera)
-        };
-        for frame in 0..2 {
-            let computed = cache.compute(&input);
-            assert_eq!(computed.static_rebuild, [true, true], "frame {frame}");
-            assert_eq!(computed.copy_static, [true, true], "frame {frame}");
-            assert_eq!(
-                computed.primary_modes[CACHED_CASCADE_START..],
-                [CascadeCullMode::StaticOnly; CACHED_CASCADE_COUNT],
-                "frame {frame}"
-            );
-        }
-    }
-
-    #[test]
-    fn shadow_cache_stationary_and_small_moves_stay_cached() {
-        let base_camera =
-            Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
-        let mut cache = ShadowCache::default();
-        let first = cache.compute(&cache_input(&base_camera));
-
-        let stationary = cache.compute(&cache_input(&base_camera));
-        assert_eq!(
-            stationary.primary_modes,
-            [
-                CascadeCullMode::All,
-                CascadeCullMode::All,
-                CascadeCullMode::Skip,
-                CascadeCullMode::Skip,
-            ]
-        );
-        assert_eq!(stationary.static_rebuild, [false, false]);
-        assert_eq!(stationary.copy_static, [false, false]);
-        assert_eq!(stationary.dynamic_modes, [CascadeCullMode::Skip; MAX_SHADOW_CASCADES]);
-        assert_eq!(stationary.uniforms.view_projections[2], first.uniforms.view_projections[2]);
-        assert_eq!(stationary.uniforms.view_projections[3], first.uniforms.view_projections[3]);
-
-        let small_move = Camera { position: Vec3::new(1.5, 0.5, -1.0), ..base_camera };
-        let moved = cache.compute(&cache_input(&small_move));
-        assert_eq!(moved.static_rebuild, [false, false]);
-        assert_eq!(moved.copy_static, [false, false]);
-        assert_eq!(moved.uniforms.view_projections[2], first.uniforms.view_projections[2]);
-        assert_eq!(moved.uniforms.view_projections[3], first.uniforms.view_projections[3]);
-    }
-
-    #[test]
-    fn shadow_cache_camera_exit_rebuilds_only_exited_cascade() {
-        let base_camera =
-            Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
-        let mut cache = ShadowCache::default();
-        let first = cache.compute(&cache_input(&base_camera));
-
-        let exited_c2_inside_c3_margin =
-            Camera { position: Vec3::new(20.0, 0.0, 0.0), ..base_camera };
-        let frame = cache.compute(&cache_input(&exited_c2_inside_c3_margin));
-
-        assert_eq!(frame.static_rebuild, [true, false]);
-        assert_eq!(frame.copy_static, [true, false]);
-        assert_eq!(
-            frame.primary_modes,
-            [
-                CascadeCullMode::All,
-                CascadeCullMode::All,
-                CascadeCullMode::StaticOnly,
-                CascadeCullMode::Skip,
-            ]
-        );
-        assert_ne!(frame.uniforms.view_projections[2], first.uniforms.view_projections[2]);
-        assert_eq!(frame.uniforms.view_projections[3], first.uniforms.view_projections[3]);
-    }
-
-    #[test]
-    fn shadow_cache_invalidates_on_revision_and_sun_changes() {
-        let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
-        let mut cache = ShadowCache::default();
-        let base = cache_input(&camera);
-        let initial = cache.compute(&base);
-        assert_eq!(initial.static_rebuild, [true, true]);
-
-        let rev_bumped = ShadowFrameInput { static_revision: 2, ..base };
-        let frame = cache.compute(&rev_bumped);
-        assert_eq!(frame.static_rebuild, [true, true]);
-        assert_eq!(frame.copy_static, [true, true]);
-
-        let sun_moved =
-            ShadowFrameInput { to_sun: Vec3::new(0.5, 1.0, 0.2).normalize(), ..rev_bumped };
-        let frame = cache.compute(&sun_moved);
-        assert_eq!(frame.static_rebuild, [true, true]);
-        assert_eq!(frame.copy_static, [true, true]);
-
-        let steady = cache.compute(&sun_moved);
-        assert_eq!(steady.static_rebuild, [false, false]);
-        assert_eq!(steady.copy_static, [false, false]);
-    }
-
-    #[test]
-    fn shadow_cache_dynamic_overlay_copies_and_clears_after_removal() {
-        let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
-        let mut cache = ShadowCache::default();
-        let static_input = cache_input(&camera);
-        let initial = cache.compute(&static_input);
-        assert_eq!(initial.static_rebuild, [true, true]);
-
-        let dynamic_input = ShadowFrameInput { has_dynamic: true, ..static_input };
-        let with_dynamic = cache.compute(&dynamic_input);
-        assert_eq!(with_dynamic.static_rebuild, [false, false]);
-        assert_eq!(with_dynamic.copy_static, [true, true]);
-        assert_eq!(
-            with_dynamic.primary_modes,
-            [
-                CascadeCullMode::All,
-                CascadeCullMode::All,
-                CascadeCullMode::Skip,
-                CascadeCullMode::Skip,
-            ]
-        );
-        assert_eq!(
-            with_dynamic.dynamic_modes,
-            [
-                CascadeCullMode::Skip,
-                CascadeCullMode::Skip,
-                CascadeCullMode::DynamicOnly,
-                CascadeCullMode::DynamicOnly,
-            ]
-        );
-        assert!(with_dynamic.has_dynamic_overlay());
-
-        let final_static_copy_frame = cache.compute(&static_input);
-        assert_eq!(final_static_copy_frame.static_rebuild, [false, false]);
-        assert_eq!(final_static_copy_frame.copy_static, [true, true]);
-        assert_eq!(
-            final_static_copy_frame.dynamic_modes,
-            [CascadeCullMode::Skip; MAX_SHADOW_CASCADES]
-        );
-        assert!(!final_static_copy_frame.has_dynamic_overlay());
-
-        let frame_without_copy_or_dynamic_draw = cache.compute(&static_input);
-        assert_eq!(frame_without_copy_or_dynamic_draw.static_rebuild, [false, false]);
-        assert_eq!(frame_without_copy_or_dynamic_draw.copy_static, [false, false]);
-        assert_eq!(
-            frame_without_copy_or_dynamic_draw.dynamic_modes,
-            [CascadeCullMode::Skip; MAX_SHADOW_CASCADES]
-        );
+            ..shadow_input(&camera)
+        });
+        assert_eq!(two.uniforms.max_cascades, 2);
+        assert_eq!(two.cascade_modes[..2], [CascadeCullMode::All; 2]);
+        assert_eq!(two.cascade_modes[2..], [CascadeCullMode::Skip; 2]);
     }
 
     #[test]
@@ -1193,13 +872,13 @@ mod tests {
         let packed = pack_cascade_modes([
             CascadeCullMode::All,
             CascadeCullMode::Skip,
-            CascadeCullMode::StaticOnly,
-            CascadeCullMode::DynamicOnly,
+            CascadeCullMode::All,
+            CascadeCullMode::Skip,
         ]);
         assert_eq!(packed & 3, 1);
         assert_eq!((packed >> 2) & 3, 0);
-        assert_eq!((packed >> 4) & 3, 2);
-        assert_eq!((packed >> 6) & 3, 3);
+        assert_eq!((packed >> 4) & 3, 1);
+        assert_eq!((packed >> 6) & 3, 0);
     }
 
     #[test]
@@ -1246,9 +925,10 @@ mod tests {
         }]);
         let penumbra_scale = 1.5;
         let expected = bodies.lit_angular_radius_radians() * penumbra_scale;
-        let mut cache = ShadowCache::default();
-        let frame = cache
-            .compute(&ShadowFrameInput { sun_angular_radius: expected, ..cache_input(&camera) });
+        let frame = compute_shadow_frame(&ShadowFrameInput {
+            sun_angular_radius: expected,
+            ..shadow_input(&camera)
+        });
         assert!((frame.uniforms.sun_angular_radius - expected).abs() < 1e-7);
     }
 

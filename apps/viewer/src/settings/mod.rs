@@ -247,8 +247,6 @@ mod tests {
             ShadowTemporalSettings { alpha: 0.12, variance_gamma: 1.25 }
         );
         assert_eq!(defaults.shadow.csm.fade_fraction, 0.15);
-        assert!(defaults.shadow.csm.cache);
-        assert_eq!(defaults.shadow.csm.cache_margin, 1.2);
         assert_eq!(defaults.shadow.csm.caster_padding, 150.0);
         assert_eq!(defaults.shadow.contact.step_count, 60);
         assert!(defaults.shadow.contact.enabled);

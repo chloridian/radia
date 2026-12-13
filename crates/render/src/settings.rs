@@ -229,8 +229,6 @@ pub struct CascadeSettings {
     pub split_lambda: f32,
     pub blend_fraction: f32,
     pub fade_fraction: f32,
-    pub cache: bool,
-    pub cache_margin: f32,
     pub caster_padding: f32,
 }
 
@@ -463,17 +461,6 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
             "Fraction of the shadow distance over which cascade shadows fade out.",
             0.0..=0.5,
             |s| &mut s.shadow.csm.fade_fraction,
-        ),
-        CVar::bool(
-            "r.shadow.csm.cache",
-            "Reuse the static shadow casters of the far cascades across frames.",
-            |s| &mut s.shadow.csm.cache,
-        ),
-        CVar::float(
-            "r.shadow.csm.cache_margin",
-            "Radius scale of cached cascades; larger values rebuild less often at lower texel density.",
-            1.0..=2.0,
-            |s| &mut s.shadow.csm.cache_margin,
         ),
         CVar::float(
             "r.shadow.csm.caster_padding",

@@ -113,7 +113,6 @@ struct CullBuffers {
     params_p1: wgpu::Buffer,
     params_p2: wgpu::Buffer,
     shadow_params: wgpu::Buffer,
-    shadow_dynamic_params: wgpu::Buffer,
     reservation: Reservation,
     parity: bool,
 }
@@ -127,7 +126,7 @@ impl CullBuffers {
             .saturating_add(DRAW_COUNTS_BYTES)
             .saturating_add(SHADOW_DRAW_COUNTS_BYTES)
             .saturating_add(params_size.saturating_mul(2))
-            .saturating_add(shadow_params_size.saturating_mul(2));
+            .saturating_add(shadow_params_size);
         let reservation = memory.reserve("scene culling", MemoryCategory::Scene, total_bytes)?;
         let scope = ErrorScope::push(&gpu.device);
         let visible_a = create_buffer(
@@ -172,12 +171,6 @@ impl CullBuffers {
             shadow_params_size,
             wgpu::BufferUsages::UNIFORM,
         );
-        let shadow_dynamic_params = create_buffer(
-            &gpu.device,
-            "shadow dynamic cull params",
-            shadow_params_size,
-            wgpu::BufferUsages::UNIFORM,
-        );
         let scope_error = scope.pop();
         if gpu.lost.is_lost() {
             memory.release_unused(reservation);
@@ -195,7 +188,6 @@ impl CullBuffers {
             params_p1,
             params_p2,
             shadow_params,
-            shadow_dynamic_params,
             reservation,
             parity: false,
         })
@@ -228,7 +220,6 @@ struct ObjectBuffers {
     cull_p1_groups: [wgpu::BindGroup; 2],
     cull_p2_groups: [wgpu::BindGroup; 2],
     shadow_cull_group: wgpu::BindGroup,
-    shadow_dynamic_cull_group: wgpu::BindGroup,
     reservation: Reservation,
 }
 
@@ -297,7 +288,6 @@ struct StagedObjectBuffers {
     cull_p1_groups: [wgpu::BindGroup; 2],
     cull_p2_groups: [wgpu::BindGroup; 2],
     shadow_cull_group: wgpu::BindGroup,
-    shadow_dynamic_cull_group: wgpu::BindGroup,
 }
 
 struct StagedResources {
@@ -354,9 +344,6 @@ pub(crate) struct GpuScene {
     buffers: ObjectBuffers,
     grown: Option<ObjectBuffers>,
     objects_dirty: bool,
-    static_shadow_revision: u64,
-    static_shadow_dirty: bool,
-    dynamic_count: u32,
     textures_group: wgpu::BindGroup,
     uploads: UploadQueue,
     pending_meshes: HashMap<usize, PendingMesh>,
@@ -448,7 +435,7 @@ impl GpuScene {
             &mesh_spans,
             &indirect_draws,
         );
-        let (shadow_cull_group, shadow_dynamic_cull_group) = create_shadow_cull_bind_groups(
+        let shadow_cull_group = create_shadow_cull_bind_group(
             &gpu.device,
             layouts,
             &cull,
@@ -497,14 +484,10 @@ impl GpuScene {
                 cull_p1_groups,
                 cull_p2_groups,
                 shadow_cull_group,
-                shadow_dynamic_cull_group,
                 reservation,
             },
             grown: None,
             objects_dirty: false,
-            static_shadow_revision: 1,
-            static_shadow_dirty: false,
-            dynamic_count: 0,
             textures_group,
             uploads: UploadQueue::default(),
             pending_meshes: HashMap::new(),
@@ -739,11 +722,6 @@ impl GpuScene {
                 reservation,
             });
         }
-        let has_static_changes = !changes.meshes.is_empty()
-            || changes.objects.iter().any(|object| object.mobility == Mobility::Static);
-        if has_static_changes {
-            self.static_shadow_dirty = true;
-        }
         if let Some(data) = object_contents {
             self.materials = data.materials;
             self.instances = data.instances;
@@ -767,7 +745,6 @@ impl GpuScene {
                     cull_p1_groups: buffers.cull_p1_groups,
                     cull_p2_groups: buffers.cull_p2_groups,
                     shadow_cull_group: buffers.shadow_cull_group,
-                    shadow_dynamic_cull_group: buffers.shadow_dynamic_cull_group,
                     reservation,
                 })
             {
@@ -928,20 +905,6 @@ impl GpuScene {
                 }
                 self.written_instances = self.instances.len();
                 self.objects_dirty = false;
-                if mem::take(&mut self.static_shadow_dirty) {
-                    self.static_shadow_revision = self.static_shadow_revision.wrapping_add(1);
-                }
-                self.dynamic_count = u32::try_from(
-                    self.cull_objects
-                        .iter()
-                        .take(self.written_instances)
-                        .filter(|object| {
-                            object.flags & (FLAG_DYNAMIC | FLAG_RESIDENT)
-                                == (FLAG_DYNAMIC | FLAG_RESIDENT)
-                        })
-                        .count(),
-                )
-                .unwrap_or(u32::MAX);
             }
         }
 
@@ -968,14 +931,6 @@ impl GpuScene {
 
     pub(crate) fn object_count(&self) -> u32 {
         u32::try_from(self.written_instances).unwrap_or(0)
-    }
-
-    pub(crate) fn static_shadow_revision(&self) -> u64 {
-        self.static_shadow_revision
-    }
-
-    pub(crate) fn has_dynamic_objects(&self) -> bool {
-        self.dynamic_count > 0
     }
 
     pub(crate) fn prepare_cull(
@@ -1047,30 +1002,25 @@ impl GpuScene {
         texel_sizes: [f32; MAX_SHADOW_CASCADES],
         cascade_modes: [CascadeCullMode; MAX_SHADOW_CASCADES],
     ) {
-        self.write_shadow_cull_params(
-            gpu,
-            encoder,
-            (&self.cull.shadow_params, cascade_modes),
-            planes,
+        let count = self.object_count();
+        if count == 0 {
+            return;
+        }
+        let list_stride = u32::try_from(self.buffers.instance_capacity).unwrap_or(1);
+        let mut flags = 0u32;
+        if gpu.capabilities.multi_draw_indirect_count {
+            flags |= CULL_MULTI_DRAW_COUNT;
+        }
+        let params = ShadowCullParams {
+            planes: *planes,
             texel_sizes,
-        );
-    }
-
-    pub(crate) fn prepare_shadow_dynamic_cull(
-        &self,
-        gpu: &Gpu,
-        encoder: &mut wgpu::CommandEncoder,
-        planes: &[[[f32; 4]; 6]; MAX_SHADOW_CASCADES],
-        texel_sizes: [f32; MAX_SHADOW_CASCADES],
-        cascade_modes: [CascadeCullMode; MAX_SHADOW_CASCADES],
-    ) {
-        self.write_shadow_cull_params(
-            gpu,
-            encoder,
-            (&self.cull.shadow_dynamic_params, cascade_modes),
-            planes,
-            texel_sizes,
-        );
+            object_count: count,
+            list_stride,
+            flags,
+            cascade_modes: pack_cascade_modes(cascade_modes),
+        };
+        gpu.queue.write_buffer(&self.cull.shadow_params, 0, bytemuck::bytes_of(&params));
+        encoder.clear_buffer(&self.cull.shadow_draw_counts, 0, None);
     }
 
     pub(crate) fn encode_shadow_cull(
@@ -1084,20 +1034,6 @@ impl GpuScene {
         }
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.buffers.shadow_cull_group, &[]);
-        pass.dispatch_workgroups(count.div_ceil(CULL_WORKGROUP_SIZE), 1, 1);
-    }
-
-    pub(crate) fn encode_shadow_dynamic_cull(
-        &self,
-        pass: &mut wgpu::ComputePass<'_>,
-        pipeline: &wgpu::ComputePipeline,
-    ) {
-        let count = self.object_count();
-        if count == 0 {
-            return;
-        }
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &self.buffers.shadow_dynamic_cull_group, &[]);
         pass.dispatch_workgroups(count.div_ceil(CULL_WORKGROUP_SIZE), 1, 1);
     }
 
@@ -1205,35 +1141,6 @@ impl GpuScene {
         pass.set_vertex_buffer(1, self.geometry.attributes.slice(..));
         pass.set_index_buffer(self.geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
         self.draw_groups(pass, pipelines);
-    }
-
-    fn write_shadow_cull_params(
-        &self,
-        gpu: &Gpu,
-        encoder: &mut wgpu::CommandEncoder,
-        (buffer, cascade_modes): (&wgpu::Buffer, [CascadeCullMode; MAX_SHADOW_CASCADES]),
-        planes: &[[[f32; 4]; 6]; MAX_SHADOW_CASCADES],
-        texel_sizes: [f32; MAX_SHADOW_CASCADES],
-    ) {
-        let count = self.object_count();
-        if count == 0 {
-            return;
-        }
-        let list_stride = u32::try_from(self.buffers.instance_capacity).unwrap_or(1);
-        let mut flags = 0u32;
-        if gpu.capabilities.multi_draw_indirect_count {
-            flags |= CULL_MULTI_DRAW_COUNT;
-        }
-        let params = ShadowCullParams {
-            planes: *planes,
-            texel_sizes,
-            object_count: count,
-            list_stride,
-            flags,
-            cascade_modes: pack_cascade_modes(cascade_modes),
-        };
-        gpu.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&params));
-        encoder.clear_buffer(&self.cull.shadow_draw_counts, 0, None);
     }
 
     fn draw_indirect_groups(
@@ -1407,7 +1314,6 @@ impl GpuScene {
                     }
                 }
                 self.objects_dirty = true;
-                self.static_shadow_dirty = true;
                 self.pending_meshes.remove(&position).map(|pending| pending.frame)
             }
             UploadTarget::Texture(position) => {
@@ -1627,7 +1533,7 @@ fn create_resources(
             &mesh_spans,
             &indirect_draws,
         );
-        let (shadow_cull_group, shadow_dynamic_cull_group) = create_shadow_cull_bind_groups(
+        let shadow_cull_group = create_shadow_cull_bind_group(
             &gpu.device,
             layouts,
             cull,
@@ -1646,7 +1552,6 @@ fn create_resources(
             cull_p1_groups,
             cull_p2_groups,
             shadow_cull_group,
-            shadow_dynamic_cull_group,
         }
     });
     let scope_error = scope.pop();
@@ -1723,37 +1628,31 @@ fn create_cull_bind_groups(
     (p1, p2)
 }
 
-fn create_shadow_cull_bind_groups(
+fn create_shadow_cull_bind_group(
     device: &wgpu::Device,
     layouts: &Layouts,
     cull: &CullBuffers,
     cull_objects: &wgpu::Buffer,
     mesh_spans: &wgpu::Buffer,
     shadow_indirect_draws: &wgpu::Buffer,
-) -> (wgpu::BindGroup, wgpu::BindGroup) {
-    let make = |label, params: &wgpu::Buffer| {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(label),
-            layout: &layouts.shadow_cull,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: cull_objects.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: mesh_spans.as_entire_binding() },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: shadow_indirect_draws.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: cull.shadow_draw_counts.as_entire_binding(),
-                },
-            ],
-        })
-    };
-    (
-        make("shadow cull", &cull.shadow_params),
-        make("shadow dynamic cull", &cull.shadow_dynamic_params),
-    )
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("shadow cull"),
+        layout: &layouts.shadow_cull,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: cull.shadow_params.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: cull_objects.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: mesh_spans.as_entire_binding() },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: shadow_indirect_draws.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: cull.shadow_draw_counts.as_entire_binding(),
+            },
+        ],
+    })
 }
 
 fn decrement_update(updates: &mut VecDeque<(FrameId, usize)>, frame: FrameId) {
