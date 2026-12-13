@@ -8,8 +8,9 @@ public static const float cloudTopKm = 4.5;
 public static const float cloudBottomRadius = bottomRadius + cloudBottomKm;
 public static const float cloudTopRadius = bottomRadius + cloudTopKm;
 public static const float cloudThicknessKm = cloudTopKm - cloudBottomKm;
-public static const float cloudShapeScaleKm = 0.055;
-public static const float cloudDetailScaleKm = 0.55;
+public static const float cloudShapeScaleXZ = 0.068;
+public static const float cloudShapeScaleY = 0.24;
+public static const float cloudDetailScaleKm = 0.65;
 public static const float cloudWeatherScaleKm = 0.006;
 public static const float cloudExtinctionPerKm = 22.0;
 static const float2 cloudWindDir = float2(0.85, 0.5267827);
@@ -122,10 +123,12 @@ public bool intersectCloudShell(float3 origin, float3 dir, out float tStart, out
 
 float heightGradient(float heightFraction, float cloudType)
 {
-    let baseRamp = smoothstep(0.0, 0.12, heightFraction);
-    let stratus = baseRamp * saturate(remap(heightFraction, 0.25, 0.48, 1.0, 0.0));
-    let stratocumulus = baseRamp * saturate(remap(heightFraction, 0.55, 0.82, 1.0, 0.0));
-    let cumulus = baseRamp * saturate(remap(heightFraction, 0.72, 0.95, 1.0, 0.0));
+    let stratus = smoothstep(0.0, 0.15, heightFraction)
+        * smoothstep(0.55, 0.25, heightFraction);
+    let stratocumulus = smoothstep(0.0, 0.18, heightFraction)
+        * smoothstep(0.82, 0.45, heightFraction);
+    let cumulus = smoothstep(0.0, 0.20, heightFraction)
+        * smoothstep(0.98, 0.50, heightFraction);
 
     let lowBlend = saturate(cloudType * 2.0);
     let highBlend = saturate(cloudType * 2.0 - 1.0);
@@ -162,7 +165,10 @@ public float sampleCloudDensityCoarse(
         planetPosKm.x + windKm.x + shear.x,
         altitudeKm - cloudBottomKm + heightFraction * 0.25,
         planetPosKm.z + windKm.z + shear.y);
-    let shape = shapeTex.SampleLevel(repeatSampler, shapePos * cloudShapeScaleKm, 0.0);
+    let shape = shapeTex.SampleLevel(
+        repeatSampler,
+        shapePos * float3(cloudShapeScaleXZ, cloudShapeScaleY, cloudShapeScaleXZ),
+        0.0);
 
     let shapeFbm = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
     let baseShape = saturate(remap(shape.r, (1.0 - shapeFbm) * 0.35, 1.0, 0.0, 1.0));
@@ -212,7 +218,10 @@ public float sampleCloudDensity(
         planetPosKm.x + windKm.x + shear.x,
         altitudeKm - cloudBottomKm + heightFraction * 0.25,
         planetPosKm.z + windKm.z + shear.y);
-    let shape = shapeTex.SampleLevel(repeatSampler, shapePos * cloudShapeScaleKm, 0.0);
+    let shape = shapeTex.SampleLevel(
+        repeatSampler,
+        shapePos * float3(cloudShapeScaleXZ, cloudShapeScaleY, cloudShapeScaleXZ),
+        0.0);
 
     let shapeFbm = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
     let baseShape = saturate(remap(shape.r, (1.0 - shapeFbm) * 0.35, 1.0, 0.0, 1.0));
@@ -236,7 +245,7 @@ public float sampleCloudDensity(
         let detail = detailTex.SampleLevel(repeatSampler, detailPos * cloudDetailScaleKm, 0.0);
         let detailFbm = detail.r * 0.625 + detail.g * 0.25 + detail.b * 0.125;
         let detailModifier = lerp(detailFbm, 1.0 - detailFbm, saturate(heightFraction * 8.0));
-        cloud = saturate(remap(cloud, detailModifier * 0.38, 1.0, 0.0, 1.0));
+        cloud = saturate(remap(cloud, detailModifier * 0.32, 1.0, 0.0, 1.0));
     }
 
     let densityProfile = lerp(0.7, 1.3, weather.b);
@@ -285,17 +294,11 @@ public float3 evaluateCloudSunScatter(
 
 public float3 evaluateCloudAmbient(
     float heightFraction,
-    float sunElevation,
-    float3 sunLight)
+    float3 ambientTop,
+    float3 ambientBottom)
 {
-    let dayFactor = smoothstep(-0.08, 0.22, sunElevation);
-    let sunsetFactor = smoothstep(0.28, 0.02, sunElevation) * smoothstep(-0.06, 0.04, sunElevation);
-    let zenithTint = lerp(float3(0.42, 0.62, 0.95), float3(0.62, 0.44, 0.62), sunsetFactor);
-    let horizonTint = lerp(float3(0.74, 0.78, 0.86), float3(0.95, 0.58, 0.42), sunsetFactor);
-    let skyLuminance = max(dot(sunLight, float3(0.2126, 0.7152, 0.0722)), 0.0) * 0.28;
-    let ambientAo = lerp(0.42, 1.0, pow(saturate(heightFraction), 0.65));
-    let heightTint = lerp(horizonTint, zenithTint, pow(saturate(heightFraction), 0.75));
-    return heightTint * ambientAo * (skyLuminance * dayFactor + 0.004);
+    let heightAo = lerp(0.38, 1.0, pow(saturate(heightFraction), 0.7));
+    return lerp(ambientBottom * 0.45, ambientTop * 0.85, saturate(heightFraction)) * heightAo;
 }
 
 public float3 sampleCloudSunLight(

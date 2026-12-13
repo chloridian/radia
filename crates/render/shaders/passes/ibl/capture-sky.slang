@@ -66,6 +66,10 @@ void computeMain(uint3 id : SV_DispatchThreadID)
                 bottomRadius + 0.5 * (cloudBottomKm + cloudTopKm),
                 sunDir,
                 cloudUniforms.solarIrradiance);
+            let zenithUv = fromUnitToSubUvs(skyViewDirToUv(r, float3(0.0, 1.0, 0.0)), skyViewDims);
+            let horizonUv = fromUnitToSubUvs(skyViewDirToUv(r, float3(0.995, 0.1, 0.0)), skyViewDims);
+            let ambientTop = skyViewLut.SampleLevel(lutSampler, zenithUv, 0.0).rgb;
+            let ambientBottom = skyViewLut.SampleLevel(lutSampler, horizonUv, 0.0).rgb;
 
             var inScatter = float3(0.0);
             var transmittance = 1.0;
@@ -110,7 +114,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
                         lightDepth += lightSigma * stepLen;
                     }
                     let direct = evaluateCloudSunScatter(lightDepth, cosTheta, sunLight);
-                    let ambient = evaluateCloudAmbient(heightFraction, sunDir.y, sunLight);
+                    let ambient = evaluateCloudAmbient(heightFraction, ambientTop, ambientBottom);
                     let stepTransmittance = exp(-sigma * dt);
                     inScatter += transmittance * (1.0 - stepTransmittance) * (direct + ambient);
                     transmittance *= stepTransmittance;

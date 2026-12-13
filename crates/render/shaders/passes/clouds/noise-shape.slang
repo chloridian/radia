@@ -31,7 +31,8 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     let worley0 = tileableWorley3D(uvw, 4) * 0.625
         + tileableWorley3D(uvw, 8) * 0.25
         + tileableWorley3D(uvw, 16) * 0.125;
-    let perlinWorley = saturate(lerp(worley0, perlinFbm, 0.55));
+    let worleyContrast = saturate(pow(worley0, 1.35));
+    let perlinWorley = saturate(lerp(perlinFbm, worleyContrast, 0.55));
 
     let worley1 = tileableWorley3D(uvw, 4);
     let worley2 = tileableWorley3D(uvw, 8);
