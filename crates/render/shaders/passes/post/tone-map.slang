@@ -125,7 +125,8 @@ float4 fragmentMain(FullscreenOutput input) : SV_Target
         var hdr = texel.rgb;
         if (toneMapParams.bloomIntensity > 0.0)
         {
-            hdr += bloom.SampleLevel(postSampler, input.uv, 0.0).rgb * toneMapParams.bloomIntensity;
+            let bloomColor = bloom.SampleLevel(postSampler, input.uv, 0.0).rgb;
+            hdr = lerp(hdr, bloomColor, saturate(toneMapParams.bloomIntensity));
         }
         if (toneMapParams.lensFlareIntensity > 0.0)
         {

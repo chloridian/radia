@@ -1,7 +1,7 @@
 use assets::Scene;
 use cvars::{Registry, SetError, Value};
 use glam::Vec3;
-use render::SUN_ANGULAR_DIAMETER_DEGREES;
+use render::{CelestialBody, SkyBodies};
 use tracing::warn;
 use world::PreparedScene;
 
@@ -13,12 +13,9 @@ pub fn values(scene: &Scene, entities: &PreparedScene) -> Vec<(&'static str, Val
         values.push(("env.hdri.intensity", Value::Float(f64::from(sky.intensity))));
         values.push(("env.hdri.rotation", Value::Float(f64::from(sky.rotation))));
     }
-    let sun = scene
-        .file
-        .entities
-        .iter()
-        .find_map(|entity| Some((entity.id, entity.directional_light?, entity.celestial_body)));
-    if let Some((id, light, celestial_body)) = sun
+    let sun =
+        scene.file.entities.iter().find_map(|entity| Some((entity.id, entity.directional_light?)));
+    if let Some((id, light)) = sun
         && let Some(matrix) = entities.world_matrix(id)
     {
         let travel = matrix.transform_vector3(Vec3::NEG_Z);
@@ -29,18 +26,35 @@ pub fn values(scene: &Scene, entities: &PreparedScene) -> Vec<(&'static str, Val
             values.push(("env.sun.azimuth", Value::Float(f64::from(azimuth))));
             values.push(("env.sun.color", Value::Vec3(light.color.map(f64::from))));
             values.push(("env.sun.illuminance", Value::Float(f64::from(light.illuminance))));
-            if let Some(body) = celestial_body {
-                let diameter = f64::from(body.angular_diameter).clamp(
-                    *SUN_ANGULAR_DIAMETER_DEGREES.start(),
-                    *SUN_ANGULAR_DIAMETER_DEGREES.end(),
-                );
-                values.push(("env.sun.angular_diameter", Value::Float(diameter)));
-            }
         } else {
             warn!(scene = %scene.name, "skipped the sun with a zero or non-finite direction");
         }
     }
     values
+}
+
+#[must_use]
+pub fn celestial_bodies(scene: &Scene, entities: &PreparedScene) -> SkyBodies {
+    let mut list = Vec::new();
+    for entity in &scene.file.entities {
+        let Some(body) = entity.celestial_body else {
+            continue;
+        };
+        let Some(matrix) = entities.world_matrix(entity.id) else {
+            continue;
+        };
+        let travel = matrix.transform_vector3(Vec3::NEG_Z);
+        let Some(direction) = (-travel).try_normalize() else {
+            warn!(scene = %scene.name, entity = %entity.id, "skipped celestial body with invalid direction");
+            continue;
+        };
+        list.push(CelestialBody {
+            direction,
+            angular_diameter_degrees: body.angular_diameter,
+            lit: entity.directional_light.is_some(),
+        });
+    }
+    SkyBodies::from_scene(list)
 }
 
 pub fn open(
@@ -57,10 +71,13 @@ mod tests {
 
     use assets::{
         AssetId, SceneFile,
-        scene::{CelestialBody, DirectionalLight, Entity, HdriSky, Id, Transform},
+        scene::{
+            CelestialBody as SceneCelestialBody, DirectionalLight, Entity, HdriSky, Id, Transform,
+        },
     };
     use cvars::{Layer, Source};
     use glam::Quat;
+    use render::DEFAULT_SUN_ANGULAR_DIAMETER_DEGREES;
 
     use super::*;
     use crate::settings;
@@ -162,12 +179,31 @@ mod tests {
     }
 
     #[test]
-    fn celestial_body_on_sun_sets_angular_diameter_cvar() {
+    fn celestial_bodies_extract_lit_unlit_and_light_only_semantics() {
         let mut sun = sun_looking_along(Vec3::NEG_Y);
-        sun.celestial_body = Some(CelestialBody { angular_diameter: 1.25 });
-        let (scene, prepared) = scene(vec![sun]);
-        let values = values(&scene, &prepared);
-        assert_eq!(float(&values, "env.sun.angular_diameter"), 1.25);
+        sun.celestial_body = Some(SceneCelestialBody { angular_diameter: 1.25 });
+        let mut moon = Entity::new(Id::generate());
+        moon.transform = Some(Transform {
+            translation: [0.0; 3],
+            rotation: Quat::from_rotation_arc(Vec3::NEG_Z, Vec3::NEG_X).to_array(),
+            scale: [1.0; 3],
+        });
+        moon.celestial_body = Some(SceneCelestialBody { angular_diameter: 2.0 });
+        let (both_scene, both_prepared) = scene(vec![sun, moon]);
+        let bodies = celestial_bodies(&both_scene, &both_prepared);
+        assert!(bodies.has_lit_body());
+        assert!((bodies.lit_angular_radius_radians() - 1.25_f32.to_radians() * 0.5).abs() < 1e-6);
+
+        let light_only = sun_looking_along(Vec3::NEG_Y);
+        let (light_scene, light_prepared) = scene(vec![light_only]);
+        let no_disc = celestial_bodies(&light_scene, &light_prepared);
+        assert!(!no_disc.has_lit_body());
+        assert!(
+            (no_disc.lit_angular_radius_radians()
+                - DEFAULT_SUN_ANGULAR_DIAMETER_DEGREES.to_radians() * 0.5)
+                .abs()
+                < 1e-6
+        );
     }
 
     #[test]

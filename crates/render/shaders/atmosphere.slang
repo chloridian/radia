@@ -24,6 +24,14 @@ public static const float2 skyViewDims = float2(192.0, 108.0);
 public static const float maxRadiance = 65000.0;
 public static const float3 groundAlbedo = float3(0.3);
 
+public struct GpuCelestialBody
+{
+    public float3 direction;
+    public float angularRadius;
+    public float3 irradiance;
+    public uint lit;
+}
+
 public struct AtmosphereUniforms
 {
     public float4x4 invViewProjection;
@@ -40,6 +48,8 @@ public struct AtmosphereUniforms
     public float hdriRotationRadians;
     public float aureoleIntensity;
     public float aureoleG;
+    public uint celestialBodyCount;
+    public GpuCelestialBody celestialBodies[4];
 
     public float3 reconstructViewRay(float2 uv)
     {

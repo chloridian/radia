@@ -1007,13 +1007,13 @@ impl Renderer {
             equirect,
         );
         gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
-        let sun_angular_radius = environment.sun.angular_radius_radians();
+        let sun_angular_radius = environment.celestial_bodies.lit_angular_radius_radians();
         let atmosphere_uniforms = AtmosphereUniforms::new(
             inv_view_projection,
             target.camera.position,
             sun_dir,
-            sun_angular_radius,
             solar_irradiance,
+            environment.celestial_bodies,
             SkyParams {
                 mode: if equirect { SKY_MODE_EQUIRECTANGULAR } else { SKY_MODE_PROCEDURAL },
                 intensity: environment.hdri_intensity,
@@ -1214,17 +1214,33 @@ impl Renderer {
             Vec::new()
         };
         let bloom_active = !bloom_sizes.is_empty();
-        let lens_flare_active = bloom_active && settings.lens_flare.enabled;
-        let lens_flare_src_mip = bloom_sizes.len().saturating_sub(1).min(2);
+        let flare_sun_color = if equirect
+            || environment.sun.illuminance <= 0.0
+            || !environment.celestial_bodies.has_lit_body()
+        {
+            Vec3::ZERO
+        } else {
+            sun_transmittance(altitude_km, sun_dir.y) * environment.sun.color.max(Vec3::ZERO)
+        };
+        let lens_flare_params = LensFlareParams::project(
+            view_projection,
+            sun_dir,
+            flare_sun_color,
+            width,
+            height,
+            settings.lens_flare.intensity,
+        );
+        let lens_flare_active = view_mode == ViewMode::Lit
+            && settings.lens_flare.enabled
+            && lens_flare_params.sun_visibility > 0.0
+            && settings.lens_flare.intensity > 0.0;
         for (mip, _) in bloom_sizes.iter().enumerate() {
             let source_size = if mip == 0 { [width, height] } else { bloom_sizes[mip - 1] };
             let params = BloomParams::downsample(source_size, &settings.bloom, mip == 0);
             self.bloom.write_bloom_pass(&gpu.queue, mip, &params);
         }
         if lens_flare_active {
-            let flare_params =
-                LensFlareParams::new(bloom_sizes[lens_flare_src_mip], &settings.lens_flare);
-            self.bloom.write_lens_flare_params(&gpu.queue, &flare_params);
+            self.bloom.write_lens_flare_params(&gpu.queue, &lens_flare_params);
         }
         for step in 0..bloom_sizes.len().saturating_sub(1) {
             let src_mip = bloom_sizes.len() - 1 - step;
@@ -1236,11 +1252,7 @@ impl Renderer {
             &gpu.queue,
             &ToneMapParams {
                 bloom_intensity: if bloom_active { settings.bloom.intensity.max(0.0) } else { 0.0 },
-                lens_flare_intensity: if lens_flare_active {
-                    settings.lens_flare.intensity.max(0.0)
-                } else {
-                    0.0
-                },
+                lens_flare_intensity: if lens_flare_active { 1.0 } else { 0.0 },
                 _pad: [0.0; 2],
             },
         );
@@ -1653,7 +1665,6 @@ impl Renderer {
                 );
             }
             if let Some(lens_flare_target) = lens_flare {
-                let source = bloom_mips[lens_flare_src_mip];
                 graph.render(
                     RenderPassDesc {
                         marker: profiler::marker!("LensFlarePass", post_processing),
@@ -1662,7 +1673,7 @@ impl Renderer {
                             load: ColorLoad::Clear(wgpu::Color::BLACK),
                         }],
                         depth: None,
-                        reads: &[source],
+                        reads: &[depth],
                     },
                     move |pass, _| {
                         let Some(group) = lens_flare_cell.get() else {
@@ -1981,14 +1992,11 @@ impl Renderer {
                 bloom_pass_groups[slot].get_or_init(|| group);
             }
         }
-        if lens_flare_active
-            && let Some(pooled) =
-                plan.slot(bloom_mips[lens_flare_src_mip]).and_then(|slot| views.get(slot))
-        {
+        if lens_flare_active && let Some(pooled) = depth_pooled {
             let group = cached_lens_flare_group(
                 &mut self.lens_flare_groups,
                 &gpu.device,
-                &self.layouts.bloom,
+                &self.layouts.lens_flare,
                 &self.bloom,
                 pooled,
             );
@@ -2810,10 +2818,10 @@ fn cached_lens_flare_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     bloom: &BloomResources,
-    source: &PooledView,
+    depth: &PooledView,
 ) -> wgpu::BindGroup {
     groups
-        .entry(source.id)
+        .entry(depth.id)
         .or_insert_with(|| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("lens flare"),
@@ -2825,11 +2833,7 @@ fn cached_lens_flare_group(
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&source.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(bloom.sampler()),
+                        resource: wgpu::BindingResource::TextureView(&depth.view),
                     },
                 ],
             })

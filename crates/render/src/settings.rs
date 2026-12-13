@@ -10,7 +10,8 @@ pub const RENDER_SCALE: RangeInclusive<f64> = 0.5..=2.0;
 pub const EV100: RangeInclusive<f64> = -10.0..=24.0;
 pub const SUN_ELEVATION_DEGREES: RangeInclusive<f64> = -90.0..=90.0;
 pub const SUN_AZIMUTH_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
-pub const SUN_ANGULAR_DIAMETER_DEGREES: RangeInclusive<f64> = 0.05..=20.0;
+pub const DEFAULT_SUN_ANGULAR_DIAMETER_DEGREES: f32 = 0.533;
+pub const MAX_CELESTIAL_BODIES: usize = 4;
 pub const ILLUMINANCE: RangeInclusive<f64> = 0.0..=200_000.0;
 pub const HDRI_INTENSITY: RangeInclusive<f64> = 0.0..=100_000.0;
 pub const HDRI_ROTATION_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
@@ -111,7 +112,6 @@ impl RenderSize {
 pub struct Sun {
     pub elevation_degrees: f32,
     pub azimuth_degrees: f32,
-    pub angular_diameter_degrees: f32,
     pub color: Vec3,
     pub illuminance: f32,
 }
@@ -123,7 +123,16 @@ impl Sun {
             (self.elevation_degrees.to_radians(), self.azimuth_degrees.to_radians());
         Vec3::new(elevation.cos() * azimuth.sin(), elevation.sin(), elevation.cos() * azimuth.cos())
     }
+}
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CelestialBody {
+    pub direction: Vec3,
+    pub angular_diameter_degrees: f32,
+    pub lit: bool,
+}
+
+impl CelestialBody {
     #[must_use]
     pub fn angular_radius_radians(&self) -> f32 {
         (self.angular_diameter_degrees.to_radians() * 0.5).max(0.0)
@@ -131,8 +140,53 @@ impl Sun {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum SkyBodies {
+    #[default]
+    DefaultSun,
+    Scene {
+        bodies: [Option<CelestialBody>; MAX_CELESTIAL_BODIES],
+        count: usize,
+    },
+}
+
+impl SkyBodies {
+    #[must_use]
+    pub fn from_scene(iter: impl IntoIterator<Item = CelestialBody>) -> Self {
+        let mut bodies = [None; MAX_CELESTIAL_BODIES];
+        let mut count = 0;
+        for body in iter.into_iter().take(MAX_CELESTIAL_BODIES) {
+            bodies[count] = Some(body);
+            count += 1;
+        }
+        Self::Scene { bodies, count }
+    }
+
+    #[must_use]
+    pub fn lit_angular_radius_radians(&self) -> f32 {
+        let default_radius = DEFAULT_SUN_ANGULAR_DIAMETER_DEGREES.to_radians() * 0.5;
+        match self {
+            Self::DefaultSun => default_radius,
+            Self::Scene { bodies, count } => bodies[..*count]
+                .iter()
+                .flatten()
+                .find(|body| body.lit)
+                .map_or(default_radius, CelestialBody::angular_radius_radians),
+        }
+    }
+
+    #[must_use]
+    pub fn has_lit_body(&self) -> bool {
+        match self {
+            Self::DefaultSun => true,
+            Self::Scene { bodies, count } => bodies[..*count].iter().flatten().any(|body| body.lit),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Environment {
     pub sun: Sun,
+    pub celestial_bodies: SkyBodies,
     pub hdri_intensity: f32,
     pub hdri_rotation_degrees: f32,
 }
@@ -230,10 +284,6 @@ pub struct BloomSettings {
 pub struct LensFlareSettings {
     pub enabled: bool,
     pub intensity: f32,
-    pub ghost_count: u32,
-    pub ghost_dispersal: f32,
-    pub halo_width: f32,
-    pub chromatic_distortion: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -292,38 +342,14 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
             1..=6,
             |s| &mut s.bloom.mip_count,
         ),
-        CVar::bool("r.post_process.lens_flare.enabled", "Screen-space lens flare.", |s| {
+        CVar::bool("r.post_process.lens_flare.enabled", "Analytic sun lens flare.", |s| {
             &mut s.lens_flare.enabled
         }),
         CVar::float(
             "r.post_process.lens_flare.intensity",
-            "Additive screen-space lens flare strength before tone mapping.",
+            "Strength of the analytic sun lens flare.",
             0.0..=1.0,
             |s| &mut s.lens_flare.intensity,
-        ),
-        CVar::int(
-            "r.post_process.lens_flare.ghost_count",
-            "Number of lens flare ghost reflections.",
-            0..=8,
-            |s| &mut s.lens_flare.ghost_count,
-        ),
-        CVar::float(
-            "r.post_process.lens_flare.ghost_dispersal",
-            "Spacing between lens flare ghost reflections.",
-            0.05..=1.0,
-            |s| &mut s.lens_flare.ghost_dispersal,
-        ),
-        CVar::float(
-            "r.post_process.lens_flare.halo_width",
-            "Radial offset of the lens flare halo ring.",
-            0.05..=1.0,
-            |s| &mut s.lens_flare.halo_width,
-        ),
-        CVar::float(
-            "r.post_process.lens_flare.chromatic_distortion",
-            "Chromatic RGB offset of lens flare ghosts and halo in texels.",
-            0.0..=10.0,
-            |s| &mut s.lens_flare.chromatic_distortion,
         ),
         CVar::float("r.exposure.ev100", "Exposure as EV100.", EV100, |s| &mut s.ev100),
         CVar::enumeration(
@@ -586,13 +612,6 @@ pub fn environment_cvars() -> Vec<CVar<Environment>> {
             |s: &mut Environment| &mut s.sun.azimuth_degrees,
         )
         .scene(),
-        CVar::float(
-            "env.sun.angular_diameter",
-            "Sun apparent angular diameter in degrees.",
-            SUN_ANGULAR_DIAMETER_DEGREES,
-            |s: &mut Environment| &mut s.sun.angular_diameter_degrees,
-        )
-        .scene(),
         CVar::color("env.sun.color", "Sun color, 0 to 1 per channel.", |s: &mut Environment| {
             &mut s.sun.color
         })
@@ -650,13 +669,8 @@ mod tests {
     fn sun_angles_point_toward_the_sun() {
         let cases = [(90.0, 0.0, Vec3::Y), (0.0, 0.0, Vec3::Z), (0.0, 90.0, Vec3::X)];
         for (elevation_degrees, azimuth_degrees, expected) in cases {
-            let sun = Sun {
-                elevation_degrees,
-                azimuth_degrees,
-                angular_diameter_degrees: 0.533,
-                color: Vec3::ONE,
-                illuminance: 1.0,
-            };
+            let sun =
+                Sun { elevation_degrees, azimuth_degrees, color: Vec3::ONE, illuminance: 1.0 };
             let to_light = sun.to_light();
             assert!(
                 to_light.abs_diff_eq(expected, 1e-5),

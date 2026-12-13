@@ -645,7 +645,7 @@ mod tests {
     use glam::{Quat, Vec4};
 
     use super::*;
-    use crate::settings::{ShadowBiasSettings, ShadowFilterSettings, Sun};
+    use crate::settings::{CelestialBody, ShadowBiasSettings, ShadowFilterSettings, SkyBodies};
 
     const RESOLUTION: u32 = 2048;
     const CSM: CascadeSettings = CascadeSettings {
@@ -1239,9 +1239,13 @@ mod tests {
     #[test]
     fn shadow_sun_angular_radius_tracks_sun_diameter_and_penumbra_scale() {
         let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
-        let sun = Sun { angular_diameter_degrees: 2.0, ..Default::default() };
+        let bodies = SkyBodies::from_scene([CelestialBody {
+            direction: Vec3::Y,
+            angular_diameter_degrees: 2.0,
+            lit: true,
+        }]);
         let penumbra_scale = 1.5;
-        let expected = sun.angular_radius_radians() * penumbra_scale;
+        let expected = bodies.lit_angular_radius_radians() * penumbra_scale;
         let mut cache = ShadowCache::default();
         let frame = cache
             .compute(&ShadowFrameInput { sun_angular_radius: expected, ..cache_input(&camera) });

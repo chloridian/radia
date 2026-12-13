@@ -53,6 +53,7 @@ pub(crate) struct Layouts {
     pub(crate) contact_shadows: wgpu::BindGroupLayout,
     pub(crate) shadow_mask: wgpu::BindGroupLayout,
     pub(crate) bloom: wgpu::BindGroupLayout,
+    pub(crate) lens_flare: wgpu::BindGroupLayout,
     pub(crate) tone_map: wgpu::BindGroupLayout,
     pub(crate) copy: wgpu::BindGroupLayout,
     pub(crate) cull: wgpu::BindGroupLayout,
@@ -297,6 +298,16 @@ impl Layouts {
             },
             count: None,
         };
+        let fragment_depth_texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some(label),
@@ -363,6 +374,7 @@ impl Layouts {
                     fragment_filtering_sampler(2),
                 ],
             ),
+            lens_flare: layout("lens flare", &[fragment_uniform(0), fragment_depth_texture(1)]),
             tone_map: layout(
                 "tone map",
                 &[
@@ -691,6 +703,7 @@ pub(crate) fn build(
         ],
     );
     let bloom_layout = pipeline_layout(device, "bloom", &[Some(&layouts.bloom)]);
+    let lens_flare_layout = pipeline_layout(device, "lens flare", &[Some(&layouts.lens_flare)]);
     let tone_map_layout =
         pipeline_layout(device, "tone map", &[Some(&layouts.frame), Some(&layouts.tone_map)]);
     let copy_layout = pipeline_layout(device, "copy", &[Some(&layouts.copy)]);
@@ -961,20 +974,20 @@ pub(crate) fn build(
             BLOOM_FORMAT,
             Some(wgpu::BlendState {
                 color: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::One,
-                    dst_factor: wgpu::BlendFactor::One,
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
                     operation: wgpu::BlendOperation::Add,
                 },
                 alpha: wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::One,
-                    dst_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::Zero,
                     operation: wgpu::BlendOperation::Add,
                 },
             }),
         ),
         lens_flare: fullscreen(
             "lens flare",
-            &bloom_layout,
+            &lens_flare_layout,
             &lens_flare,
             "fragmentMain",
             BLOOM_FORMAT,

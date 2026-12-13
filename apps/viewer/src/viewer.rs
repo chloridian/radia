@@ -20,7 +20,7 @@ use render::{
     AdapterSummary, Begin, Camera, Capabilities, CloseOutcome, DeviceGeneration, EnvironmentMap,
     Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output, ProfilerWindowUpdate,
     RENDER_SIDE, Ready, RenderSize, RenderStart, RenderThread, ResourcesSnapshot, SendFailure,
-    SurfaceReply, SurfaceSize, ThreadExit, ToRender, WakeMain,
+    SkyBodies, SurfaceReply, SurfaceSize, ThreadExit, ToRender, WakeMain,
 };
 #[cfg(debug_assertions)]
 use render::{ShaderCheck, ShaderCheckError};
@@ -104,6 +104,7 @@ pub struct Viewer {
     world: World,
     loader: Loader,
     environment: EnvironmentLoader,
+    scene_celestial_bodies: SkyBodies,
     scene_picker: ScenePickerState,
     folder_picker: FolderPicker,
     wake: WakeMain,
@@ -216,6 +217,7 @@ impl Viewer {
             world,
             loader,
             environment,
+            scene_celestial_bodies: SkyBodies::DefaultSun,
             scene_picker,
             folder_picker: FolderPicker::default(),
             wake,
@@ -612,6 +614,8 @@ impl Viewer {
         };
         let scene = self.loader.next_update(ready.frame);
         self.needs_device_frame = false;
+        let mut environment = self.cvars.settings().environment;
+        environment.celestial_bodies = self.scene_celestial_bodies;
         let frame = Frame {
             frame: ready.frame,
             generation: ready.generation,
@@ -620,7 +624,7 @@ impl Viewer {
             camera,
             settings: self.cvars.settings().render,
             render_size: self.render_size,
-            environment: self.cvars.settings().environment,
+            environment,
             scene,
             overlay,
             profiler_window,
@@ -1263,6 +1267,8 @@ impl Viewer {
             OpenedScene::File { scene, entities } => {
                 scene_environment::open(&mut self.cvars, Some((&scene, &entities)))
                     .map_err(|error| format!("the scene's environment isn't valid: {error}"))?;
+                self.scene_celestial_bodies =
+                    scene_environment::celestial_bodies(&scene, &entities);
                 hdri_path = scene.sky.as_ref().map(|asset| asset.path.clone());
                 self.loader.open_scene(*scene, entities, &mut self.world)
             }
@@ -1270,6 +1276,7 @@ impl Viewer {
                 let test_scene = default::build()
                     .map_err(|error| format!("failed to build the test scene: {error}"))?;
                 self.reset_environment();
+                self.scene_celestial_bodies = SkyBodies::DefaultSun;
                 let scene_changes = scene::scene_changes(&test_scene.world, test_scene.assets);
                 self.world = test_scene.world;
                 self.loader.open_test(scene_changes, default::views())
@@ -1278,6 +1285,7 @@ impl Viewer {
                 let shadows = shadows::build()
                     .map_err(|error| format!("failed to build the shadow test scene: {error}"))?;
                 self.reset_environment();
+                self.scene_celestial_bodies = SkyBodies::DefaultSun;
                 let scene_changes = scene::scene_changes(&shadows.world, shadows.assets);
                 self.world = shadows.world;
                 self.loader.open_procedural("shadow_test", scene_changes, shadows::views())
@@ -1287,6 +1295,7 @@ impl Viewer {
                     format!("failed to build the culling stress scene: {error}")
                 })?;
                 self.reset_environment();
+                self.scene_celestial_bodies = SkyBodies::DefaultSun;
                 let scene_changes = scene::scene_changes(&stress.world, stress.assets);
                 self.world = stress.world;
                 self.loader.open_procedural("culling_stress", scene_changes, culling::views())

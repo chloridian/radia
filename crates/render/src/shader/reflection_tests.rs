@@ -221,11 +221,12 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
         (
             "LensFlareParams",
             layout!(LensFlareParams {
-                texel_size,
-                ghost_dispersal,
-                halo_width,
-                chromatic_distortion,
-                ghost_count
+                sun_color,
+                sun_visibility,
+                sun_screen_uv,
+                aspect,
+                intensity,
+                depth_size
             }),
         ),
         ("ToneMapParams", layout!(ToneMapParams { bloom_intensity, lens_flare_intensity })),
@@ -245,7 +246,9 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
                 hdri_intensity,
                 hdri_rotation_radians,
                 aureole_intensity,
-                aureole_g
+                aureole_g,
+                celestial_body_count,
+                celestial_bodies
             }),
         ),
         (

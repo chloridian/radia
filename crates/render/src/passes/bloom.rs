@@ -1,20 +1,21 @@
 use std::array;
 
 use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3, Vec4};
 
 use crate::{
     device::Gpu,
     memory::{GpuMemory, MemoryCategory, Reservation},
-    settings::{BloomSettings, LensFlareSettings},
+    settings::BloomSettings,
 };
 
 pub(crate) const BLOOM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const MAX_BLOOM_MIPS: usize = 6;
 pub(crate) const MAX_BLOOM_PASSES: usize = MAX_BLOOM_MIPS * 2 - 1;
-pub(crate) const MAX_LENS_FLARE_GHOSTS: u32 = 8;
 
 const BLACK_BYTES: u64 = 8;
 const BLACK_TEXEL: [u8; 8] = [0; 8];
+const SUN_FLARE_EDGE_MARGIN: f32 = 0.25;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -66,26 +67,55 @@ impl BloomParams {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct LensFlareParams {
-    pub(crate) texel_size: [f32; 2],
-    pub(crate) ghost_dispersal: f32,
-    pub(crate) halo_width: f32,
-    pub(crate) chromatic_distortion: f32,
-    pub(crate) ghost_count: u32,
+    pub(crate) sun_color: [f32; 3],
+    pub(crate) sun_visibility: f32,
+    pub(crate) sun_screen_uv: [f32; 2],
+    pub(crate) aspect: f32,
+    pub(crate) intensity: f32,
+    pub(crate) depth_size: [u32; 2],
     pub(crate) _pad: [u32; 2],
 }
 
 impl LensFlareParams {
     #[must_use]
-    pub(crate) fn new(source_size: [u32; 2], settings: &LensFlareSettings) -> Self {
+    pub(crate) fn project(
+        view_projection: Mat4,
+        sun_dir: Vec3,
+        sun_color: Vec3,
+        width: u32,
+        height: u32,
+        intensity: f32,
+    ) -> Self {
+        let aspect = (width.max(1) as f32) / (height.max(1) as f32);
+        let clip = view_projection * Vec4::new(sun_dir.x, sun_dir.y, sun_dir.z, 0.0);
+        let color = sun_color.max(Vec3::ZERO);
+        if clip.w <= 1e-5 || color.max_element() <= 1e-5 || intensity <= 0.0 {
+            return Self {
+                sun_color: [0.0; 3],
+                sun_visibility: 0.0,
+                sun_screen_uv: [0.5, 0.5],
+                aspect,
+                intensity: 0.0,
+                depth_size: [width.max(1), height.max(1)],
+                _pad: [0; 2],
+            };
+        }
+        let ndc_x = clip.x / clip.w;
+        let ndc_y = clip.y / clip.w;
+        let uv_x = ndc_x * 0.5 + 0.5;
+        let uv_y = 0.5 - ndc_y * 0.5;
+        let overshoot_x = (uv_x - 0.5).abs() - 0.5;
+        let overshoot_y = (uv_y - 0.5).abs() - 0.5;
+        let overshoot = overshoot_x.max(overshoot_y).max(0.0);
+        let edge_t = (1.0 - overshoot / SUN_FLARE_EDGE_MARGIN).clamp(0.0, 1.0);
+        let sun_visibility = edge_t * edge_t * (3.0 - 2.0 * edge_t);
         Self {
-            texel_size: [
-                1.0 / (source_size[0].max(1) as f32),
-                1.0 / (source_size[1].max(1) as f32),
-            ],
-            ghost_dispersal: settings.ghost_dispersal.max(0.0),
-            halo_width: settings.halo_width.max(0.0),
-            chromatic_distortion: settings.chromatic_distortion.max(0.0),
-            ghost_count: settings.ghost_count.min(MAX_LENS_FLARE_GHOSTS),
+            sun_color: color.to_array(),
+            sun_visibility,
+            sun_screen_uv: [uv_x, uv_y],
+            aspect,
+            intensity: intensity.max(0.0),
+            depth_size: [width.max(1), height.max(1)],
             _pad: [0; 2],
         }
     }
@@ -244,7 +274,12 @@ pub(crate) fn bloom_mip_name(mip: usize) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::f32::consts::FRAC_PI_3;
+
+    use glam::Quat;
+
     use super::*;
+    use crate::camera::Camera;
 
     #[test]
     fn bloom_params_and_tone_map_params_are_16_byte_aligned() {
@@ -279,5 +314,21 @@ mod tests {
         assert_eq!(bloom_mip_sizes(1920, 1080, 0).len(), 1);
         assert_eq!(bloom_mip_sizes(1920, 1080, 4).len(), 4);
         assert_eq!(bloom_mip_sizes(1920, 1080, 12).len(), MAX_BLOOM_MIPS);
+    }
+
+    #[test]
+    fn lens_flare_projection_tracks_front_behind_and_offscreen_sun() {
+        let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
+        let vp = camera.view_projection(16.0 / 9.0);
+        let centered = LensFlareParams::project(vp, Vec3::NEG_Z, Vec3::ONE, 1920, 1080, 0.25);
+        assert!((centered.sun_screen_uv[0] - 0.5).abs() < 1e-5);
+        assert!((centered.sun_screen_uv[1] - 0.5).abs() < 1e-5);
+        assert_eq!(centered.sun_visibility, 1.0);
+
+        let behind = LensFlareParams::project(vp, Vec3::Z, Vec3::ONE, 1920, 1080, 0.25);
+        assert_eq!(behind.sun_visibility, 0.0);
+
+        let far_side = LensFlareParams::project(vp, Vec3::X, Vec3::ONE, 1920, 1080, 0.25);
+        assert_eq!(far_side.sun_visibility, 0.0);
     }
 }

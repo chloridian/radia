@@ -1,6 +1,8 @@
 import common;
 import fullscreen;
 
+static const float bloomUpsampleScatter = 0.55;
+
 struct BloomParams
 {
     float2 texelSize;
@@ -36,5 +38,5 @@ float4 fragmentMain(FullscreenOutput input) : SV_Target
     sum += source.SampleLevel(linearSampler, uv + float2( 0.0, -d.y), 0.0).rgb * 2.0;
     sum += source.SampleLevel(linearSampler, uv + float2( d.x, -d.y), 0.0).rgb;
 
-    return float4(sum * (1.0 / 16.0), 1.0);
+    return float4(sum * (1.0 / 16.0), bloomUpsampleScatter);
 }

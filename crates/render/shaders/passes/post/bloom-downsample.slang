@@ -2,6 +2,8 @@ import common;
 import atmosphere;
 import fullscreen;
 
+static const float bloomInputCap = 12.0;
+
 struct BloomParams
 {
     float2 texelSize;
@@ -29,6 +31,16 @@ float3 applySoftThreshold(float3 color, float threshold, float knee)
     return color * max(contribution, 0.0);
 }
 
+float3 compressBloomInput(float3 color)
+{
+    let peak = max(color.r, max(color.g, color.b));
+    if (peak <= 1e-6)
+    {
+        return float3(0.0);
+    }
+    return color * (bloomInputCap / (bloomInputCap + peak));
+}
+
 float karisWeight(float3 color)
 {
     return 1.0 / (1.0 + luminance(color));
@@ -39,7 +51,8 @@ float3 sampleSource(float2 uv)
     let raw = source.SampleLevel(linearSampler, uv, 0.0).rgb;
     if (params.firstPass != 0u)
     {
-        return applySoftThreshold(sanitizeSample(raw), params.threshold, params.knee);
+        let thresholded = applySoftThreshold(sanitizeSample(raw), params.threshold, params.knee);
+        return compressBloomInput(thresholded);
     }
     return max(raw, 0.0);
 }

@@ -4,6 +4,9 @@ import fullscreen;
 
 static const float3 limbDarkeningU = float3(0.70, 0.83, 0.96);
 static const float limbDarkeningExponent = 0.7;
+static const float sunDiscPeakRadiance = 22.0;
+static const float3 unlitDiscRadiance = float3(0.42, 0.43, 0.46);
+static const uint maxCelestialBodies = 4u;
 
 [[vk::binding(0, 0)]] ConstantBuffer<Frame> frame;
 [[vk::binding(0, 1)]] ConstantBuffer<AtmosphereUniforms> atmosphereUniforms;
@@ -21,12 +24,24 @@ float3 spectralLimbDarkening(float mu)
     return profile / mean;
 }
 
+float3 softCapRadiance(float3 color, float peakLimit)
+{
+    let maxChannel = max(color.r, max(color.g, color.b));
+    if (maxChannel <= 1e-6)
+    {
+        return float3(0.0);
+    }
+    return color * (peakLimit / (peakLimit + maxChannel));
+}
+
 float3 evaluateCelestialBody(
     float3 viewDirection,
     float altitudeRadius,
     float3 bodyDirection,
     float angularRadius,
-    float3 irradiance)
+    float3 irradiance,
+    bool lit,
+    float exposure)
 {
     let cosAngle = dot(viewDirection, bodyDirection);
     let edgeWidth = max(fwidth(cosAngle), 1e-7);
@@ -39,10 +54,10 @@ float3 evaluateCelestialBody(
     let transmittance = sampleTransmittanceLut(transmittanceLut, skySampler, altitudeRadius, viewDirection.y);
     var contribution = float3(0.0);
 
-    if (cosAngle > 0.0 && atmosphereUniforms.aureoleIntensity > 0.0)
+    if (lit && cosAngle > 0.0 && atmosphereUniforms.aureoleIntensity > 0.0)
     {
         let aureolePhase = cornetteShanksPhase(cosAngle, atmosphereUniforms.aureoleG);
-        contribution += transmittance * irradiance * (aureolePhase * atmosphereUniforms.aureoleIntensity);
+        contribution += transmittance * irradiance * (aureolePhase * atmosphereUniforms.aureoleIntensity) * exposure;
     }
 
     let cosRadius = cos(angularRadius);
@@ -52,11 +67,20 @@ float3 evaluateCelestialBody(
         let sinRadius = max(sin(angularRadius), 1e-6);
         let radial = clamp(sinAngle / sinRadius, 0.0, 1.0);
         let mu = sqrt(max(1.0 - radial * radial, 0.0));
-        let limb = spectralLimbDarkening(mu);
-        let solidAngle = pi * angularRadius * angularRadius;
-        let diskRadiance = (irradiance / max(solidAngle, 1e-10)) * limb;
         let edgeAntialias = smoothstep(cosRadius - edgeWidth, cosRadius + edgeWidth, cosAngle);
-        contribution += transmittance * diskRadiance * edgeAntialias;
+        if (lit)
+        {
+            let limb = spectralLimbDarkening(mu);
+            let solidAngle = pi * angularRadius * angularRadius;
+            let exposedDisc = transmittance * (irradiance / max(solidAngle, 1e-10)) * exposure;
+            let cappedDisc = softCapRadiance(exposedDisc, sunDiscPeakRadiance);
+            contribution += cappedDisc * limb * edgeAntialias;
+        }
+        else
+        {
+            let shading = 0.72 + 0.28 * mu;
+            contribution += transmittance * unlitDiscRadiance * shading * edgeAntialias;
+        }
     }
 
     return contribution;
@@ -86,15 +110,22 @@ float4 fragmentMain(FullscreenOutput input) : SV_Target
         direction.y,
         dot(direction, atmosphereUniforms.skyViewBasisZ));
     let skyUv = fromUnitToSubUvs(skyViewDirToUv(r, directionLocal), skyViewDims);
-    var radiance = skyViewLut.SampleLevel(skySampler, skyUv, 0.0).rgb;
+    var exposed = skyViewLut.SampleLevel(skySampler, skyUv, 0.0).rgb * frame.exposure;
 
-    let sunDirection = safeNormalize(atmosphereUniforms.sunDirection, float3(0.0, 1.0, 0.0));
-    radiance += evaluateCelestialBody(
-        direction,
-        r,
-        sunDirection,
-        atmosphereUniforms.sunAngularRadius,
-        atmosphereUniforms.solarIrradiance);
+    let bodyCount = min(atmosphereUniforms.celestialBodyCount, maxCelestialBodies);
+    for (uint i = 0u; i < bodyCount; i++)
+    {
+        let body = atmosphereUniforms.celestialBodies[i];
+        let bodyDir = safeNormalize(body.direction, float3(0.0, 1.0, 0.0));
+        exposed += evaluateCelestialBody(
+            direction,
+            r,
+            bodyDir,
+            body.angularRadius,
+            body.irradiance,
+            body.lit != 0u,
+            frame.exposure);
+    }
 
-    return float4(clamp(radiance * frame.exposure, 0.0, maxRadiance), 1.0);
+    return float4(clamp(exposed, 0.0, maxRadiance), 1.0);
 }
