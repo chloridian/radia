@@ -22,7 +22,8 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     }
 
     let sunDir = safeNormalize(cloudUniforms.sunDirection, float3(0.0, 1.0, 0.0));
-    if (sunDir.y <= 0.02 || cloudUniforms.shadowStrength <= 0.001)
+    let sunFade = smoothstep(0.02, 0.12, sunDir.y);
+    if (sunFade <= 0.0 || cloudUniforms.shadowStrength <= 0.001)
     {
         shadowOut.Store(id.xy, float4(1.0));
         return;
@@ -41,10 +42,11 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         + up * ((ndc.y - row1.w) * halfExtentM)
         + sunDir * dot(cloudUniforms.cameraPosition, sunDir);
 
+    let groundPosM = worldPosM - sunDir * (worldPosM.y / sunDir.y);
     let originKm = float3(
-        worldPosM.x * 0.001,
-        bottomRadius + max(worldPosM.y * 0.001, 0.001),
-        worldPosM.z * 0.001);
+        groundPosM.x * 0.001,
+        bottomRadius + 0.001,
+        groundPosM.z * 0.001);
 
     float tStart;
     float tEnd;
@@ -79,6 +81,6 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     }
 
     let rawTransmittance = exp(-opticalDepth * 0.85);
-    let transmittance = lerp(1.0, rawTransmittance, saturate(cloudUniforms.shadowStrength));
+    let transmittance = lerp(1.0, rawTransmittance, saturate(cloudUniforms.shadowStrength) * sunFade);
     shadowOut.Store(id.xy, float4(transmittance, 1.0, 1.0, 1.0));
 }

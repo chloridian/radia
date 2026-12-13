@@ -1050,7 +1050,7 @@ impl Renderer {
             self.cloud_wind_offset +=
                 wind_dir * (clouds_cfg.wind_speed * target.simulation_delta_seconds.max(0.0));
             let cloud_reset = should_reset_cloud_history(
-                self.clouds.history_needs_reset || cloud_targets_created,
+                self.clouds.history_needs_reset || cloud_targets_created || target.reset_exposure,
                 self.prev_clouds_active,
                 self.prev_camera.as_ref(),
                 target.camera,
