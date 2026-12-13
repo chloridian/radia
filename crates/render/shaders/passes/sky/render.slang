@@ -2,7 +2,6 @@ import common;
 import atmosphere;
 import fullscreen;
 
-// Neckel & Labs / Hestroffer & Magnan RGB limb darkening coefficients (650/550/450 nm).
 static const float3 limbDarkeningU = float3(0.70, 0.83, 0.96);
 static const float limbDarkeningExponent = 0.7;
 

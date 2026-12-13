@@ -5,12 +5,13 @@ use bytemuck::{Pod, Zeroable};
 use crate::{
     device::Gpu,
     memory::{GpuMemory, MemoryCategory, Reservation},
-    settings::BloomSettings,
+    settings::{BloomSettings, LensFlareSettings},
 };
 
 pub(crate) const BLOOM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const MAX_BLOOM_MIPS: usize = 6;
 pub(crate) const MAX_BLOOM_PASSES: usize = MAX_BLOOM_MIPS * 2 - 1;
+pub(crate) const MAX_LENS_FLARE_GHOSTS: u32 = 8;
 
 const BLACK_BYTES: u64 = 8;
 const BLACK_TEXEL: [u8; 8] = [0; 8];
@@ -64,9 +65,38 @@ impl BloomParams {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct LensFlareParams {
+    pub(crate) texel_size: [f32; 2],
+    pub(crate) ghost_dispersal: f32,
+    pub(crate) halo_width: f32,
+    pub(crate) chromatic_distortion: f32,
+    pub(crate) ghost_count: u32,
+    pub(crate) _pad: [u32; 2],
+}
+
+impl LensFlareParams {
+    #[must_use]
+    pub(crate) fn new(source_size: [u32; 2], settings: &LensFlareSettings) -> Self {
+        Self {
+            texel_size: [
+                1.0 / (source_size[0].max(1) as f32),
+                1.0 / (source_size[1].max(1) as f32),
+            ],
+            ghost_dispersal: settings.ghost_dispersal.max(0.0),
+            halo_width: settings.halo_width.max(0.0),
+            chromatic_distortion: settings.chromatic_distortion.max(0.0),
+            ghost_count: settings.ghost_count.min(MAX_LENS_FLARE_GHOSTS),
+            _pad: [0; 2],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct ToneMapParams {
     pub(crate) bloom_intensity: f32,
-    pub(crate) _pad: [f32; 3],
+    pub(crate) lens_flare_intensity: f32,
+    pub(crate) _pad: [f32; 2],
 }
 
 pub(crate) struct BloomResources {
@@ -74,6 +104,7 @@ pub(crate) struct BloomResources {
     black_view: wgpu::TextureView,
     sampler: wgpu::Sampler,
     params_buffers: [wgpu::Buffer; MAX_BLOOM_PASSES],
+    lens_flare_params_buffer: wgpu::Buffer,
     tone_map_params_buffer: wgpu::Buffer,
     _reservation: Option<Reservation>,
 }
@@ -124,6 +155,12 @@ impl BloomResources {
                 mapped_at_creation: false,
             })
         });
+        let lens_flare_params_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lens flare params"),
+            size: size_of::<LensFlareParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let tone_map_params_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tone map params"),
             size: size_of::<ToneMapParams>() as u64,
@@ -138,6 +175,7 @@ impl BloomResources {
             black_view,
             sampler,
             params_buffers,
+            lens_flare_params_buffer,
             tone_map_params_buffer,
             _reservation: reservation,
         }
@@ -147,6 +185,10 @@ impl BloomResources {
         if let Some(buffer) = self.params_buffers.get(slot) {
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(params));
         }
+    }
+
+    pub(crate) fn write_lens_flare_params(&self, queue: &wgpu::Queue, params: &LensFlareParams) {
+        queue.write_buffer(&self.lens_flare_params_buffer, 0, bytemuck::bytes_of(params));
     }
 
     pub(crate) fn write_tone_map_params(&self, queue: &wgpu::Queue, params: &ToneMapParams) {
@@ -166,6 +208,11 @@ impl BloomResources {
     #[must_use]
     pub(crate) fn params_buffer(&self, slot: usize) -> &wgpu::Buffer {
         &self.params_buffers[slot]
+    }
+
+    #[must_use]
+    pub(crate) fn lens_flare_params_buffer(&self) -> &wgpu::Buffer {
+        &self.lens_flare_params_buffer
     }
 
     #[must_use]
@@ -202,6 +249,7 @@ mod tests {
     #[test]
     fn bloom_params_and_tone_map_params_are_16_byte_aligned() {
         assert_eq!(size_of::<BloomParams>() % 16, 0);
+        assert_eq!(size_of::<LensFlareParams>() % 16, 0);
         assert_eq!(size_of::<ToneMapParams>() % 16, 0);
     }
 

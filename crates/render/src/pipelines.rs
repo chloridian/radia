@@ -368,8 +368,9 @@ impl Layouts {
                 &[
                     fragment_unfilterable_texture(0),
                     fragment_filterable_texture(1),
-                    fragment_filtering_sampler(2),
-                    fragment_uniform(3),
+                    fragment_filterable_texture(2),
+                    fragment_filtering_sampler(3),
+                    fragment_uniform(4),
                 ],
             ),
             copy: layout("copy", &[texture(true, None), sampler]),
@@ -557,6 +558,7 @@ pub(crate) struct Pipelines {
     pub(crate) wireframe: Option<Pipeline>,
     pub(crate) bloom_downsample: Pipeline,
     pub(crate) bloom_upsample: Pipeline,
+    pub(crate) lens_flare: Pipeline,
     pub(crate) tone_map: Pipeline,
     pub(crate) copy: [Pipeline; 2],
     pub(crate) cull_phase1: wgpu::ComputePipeline,
@@ -625,6 +627,7 @@ impl Pipelines {
             "sky_pass",
             "bloom_downsample",
             "bloom_upsample",
+            "lens_flare",
             "tone_map",
             "copy_bgra8",
             "copy_rgba8",
@@ -646,6 +649,7 @@ pub(crate) fn build(
     let opaque = compile(device, sources, &shader::OPAQUE)?;
     let bloom_downsample = compile(device, sources, &shader::POST_BLOOM_DOWNSAMPLE)?;
     let bloom_upsample = compile(device, sources, &shader::POST_BLOOM_UPSAMPLE)?;
+    let lens_flare = compile(device, sources, &shader::POST_LENS_FLARE)?;
     let tone_map = compile(device, sources, &shader::POST_TONE_MAP)?;
     let copy = compile(device, sources, &shader::POST_COPY)?;
     let cull = compile(device, sources, &shader::CULLING_CULL)?;
@@ -967,6 +971,13 @@ pub(crate) fn build(
                     operation: wgpu::BlendOperation::Add,
                 },
             }),
+        ),
+        lens_flare: fullscreen(
+            "lens flare",
+            &bloom_layout,
+            &lens_flare,
+            "fragmentMain",
+            BLOOM_FORMAT,
         ),
         tone_map: fullscreen("tone map", &tone_map_layout, &tone_map, "fragmentMain", DISPLAY),
         copy: WINDOW_FORMATS

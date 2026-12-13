@@ -227,6 +227,16 @@ pub struct BloomSettings {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LensFlareSettings {
+    pub enabled: bool,
+    pub intensity: f32,
+    pub ghost_count: u32,
+    pub ghost_dispersal: f32,
+    pub halo_width: f32,
+    pub chromatic_distortion: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RenderSettings {
     pub tone_mapper: ToneMapper,
     pub ev100: f32,
@@ -234,6 +244,7 @@ pub struct RenderSettings {
     pub shadow: ShadowSettings,
     pub ao: AoSettings,
     pub bloom: BloomSettings,
+    pub lens_flare: LensFlareSettings,
     pub render_scale: f32,
 }
 
@@ -280,6 +291,39 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
             "Number of downsample mips in the bloom pyramid.",
             1..=6,
             |s| &mut s.bloom.mip_count,
+        ),
+        CVar::bool("r.post_process.lens_flare.enabled", "Screen-space lens flare.", |s| {
+            &mut s.lens_flare.enabled
+        }),
+        CVar::float(
+            "r.post_process.lens_flare.intensity",
+            "Additive screen-space lens flare strength before tone mapping.",
+            0.0..=1.0,
+            |s| &mut s.lens_flare.intensity,
+        ),
+        CVar::int(
+            "r.post_process.lens_flare.ghost_count",
+            "Number of lens flare ghost reflections.",
+            0..=8,
+            |s| &mut s.lens_flare.ghost_count,
+        ),
+        CVar::float(
+            "r.post_process.lens_flare.ghost_dispersal",
+            "Spacing between lens flare ghost reflections.",
+            0.05..=1.0,
+            |s| &mut s.lens_flare.ghost_dispersal,
+        ),
+        CVar::float(
+            "r.post_process.lens_flare.halo_width",
+            "Radial offset of the lens flare halo ring.",
+            0.05..=1.0,
+            |s| &mut s.lens_flare.halo_width,
+        ),
+        CVar::float(
+            "r.post_process.lens_flare.chromatic_distortion",
+            "Chromatic RGB offset of lens flare ghosts and halo in texels.",
+            0.0..=10.0,
+            |s| &mut s.lens_flare.chromatic_distortion,
         ),
         CVar::float("r.exposure.ev100", "Exposure as EV100.", EV100, |s| &mut s.ev100),
         CVar::enumeration(

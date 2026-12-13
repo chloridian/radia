@@ -41,13 +41,15 @@ static const float ditherLevels = 255.0;
 struct ToneMapParams
 {
     float bloomIntensity;
+    float lensFlareIntensity;
 }
 
 [[vk::binding(0, 0)]] ConstantBuffer<Frame> frame;
 [[vk::binding(0, 1)]] Texture2D<float4> source;
 [[vk::binding(1, 1)]] Texture2D<float4> bloom;
-[[vk::binding(2, 1)]] SamplerState postSampler;
-[[vk::binding(3, 1)]] ConstantBuffer<ToneMapParams> toneMapParams;
+[[vk::binding(2, 1)]] Texture2D<float4> lensFlare;
+[[vk::binding(3, 1)]] SamplerState postSampler;
+[[vk::binding(4, 1)]] ConstantBuffer<ToneMapParams> toneMapParams;
 
 float3 srgbEncode(float3 color)
 {
@@ -124,6 +126,10 @@ float4 fragmentMain(FullscreenOutput input) : SV_Target
         if (toneMapParams.bloomIntensity > 0.0)
         {
             hdr += bloom.SampleLevel(postSampler, input.uv, 0.0).rgb * toneMapParams.bloomIntensity;
+        }
+        if (toneMapParams.lensFlareIntensity > 0.0)
+        {
+            hdr += lensFlare.SampleLevel(postSampler, input.uv, 0.0).rgb * toneMapParams.lensFlareIntensity;
         }
         let mapped = frame.toneMapper == ToneMapper.PbrNeutral ? pbrNeutral(hdr) : agx(hdr);
         encoded = srgbEncode(saturate(mapped));
