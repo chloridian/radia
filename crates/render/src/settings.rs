@@ -329,6 +329,15 @@ pub enum MeteringMode {
     Average,
 }
 
+impl MeteringMode {
+    pub(crate) fn shader_value(self) -> u32 {
+        match self {
+            Self::CenterWeighted => 0,
+            Self::Average => 1,
+        }
+    }
+}
+
 impl Enumeration for MeteringMode {
     const NAMES: &'static [(&'static str, Self)] =
         &[("center_weighted", Self::CenterWeighted), ("average", Self::Average)];

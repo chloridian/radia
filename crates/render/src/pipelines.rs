@@ -52,6 +52,8 @@ pub(crate) struct Layouts {
     pub(crate) shadow_cull: wgpu::BindGroupLayout,
     pub(crate) contact_shadows: wgpu::BindGroupLayout,
     pub(crate) shadow_mask: wgpu::BindGroupLayout,
+    pub(crate) exposure_histogram: wgpu::BindGroupLayout,
+    pub(crate) exposure_adapt: wgpu::BindGroupLayout,
     pub(crate) bloom: wgpu::BindGroupLayout,
     pub(crate) lens_flare: wgpu::BindGroupLayout,
     pub(crate) tone_map: wgpu::BindGroupLayout,
@@ -279,6 +281,16 @@ impl Layouts {
             },
             count: None,
         };
+        let fragment_storage = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         let vertex_uniform = wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::VERTEX,
@@ -367,12 +379,25 @@ impl Layouts {
                     compute_texture(8, wgpu::TextureSampleType::Float { filterable: false }),
                 ],
             ),
+            exposure_histogram: layout(
+                "exposure histogram",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_storage(2, false),
+                ],
+            ),
+            exposure_adapt: layout(
+                "exposure adapt",
+                &[compute_uniform(0), compute_storage(1, false), compute_storage(2, false)],
+            ),
             bloom: layout(
                 "bloom",
                 &[
                     fragment_uniform(0),
                     fragment_filterable_texture(1),
                     fragment_filtering_sampler(2),
+                    fragment_storage(3),
                 ],
             ),
             lens_flare: layout("lens flare", &[fragment_uniform(0), fragment_depth_texture(1)]),
@@ -384,6 +409,7 @@ impl Layouts {
                     fragment_filterable_texture(2),
                     fragment_filtering_sampler(3),
                     fragment_uniform(4),
+                    fragment_storage(5),
                 ],
             ),
             copy: layout("copy", &[texture(true, None), sampler]),
@@ -579,6 +605,8 @@ pub(crate) struct Pipelines {
     pub(crate) lit: FacePipelines,
     pub(crate) luminance: FacePipelines,
     pub(crate) wireframe: Option<Pipeline>,
+    pub(crate) exposure_histogram: wgpu::ComputePipeline,
+    pub(crate) exposure_adapt: wgpu::ComputePipeline,
     pub(crate) bloom_downsample: Pipeline,
     pub(crate) bloom_upsample: Pipeline,
     pub(crate) lens_flare: Pipeline,
@@ -648,6 +676,8 @@ impl Pipelines {
             "luminance",
             "luminance_mirrored",
             "sky_pass",
+            "exposure_histogram",
+            "exposure_adapt",
             "bloom_downsample",
             "bloom_upsample",
             "lens_flare",
@@ -670,6 +700,8 @@ pub(crate) fn build(
     cache: Option<&wgpu::PipelineCache>,
 ) -> Result<Pipelines, ShaderError> {
     let opaque = compile(device, sources, &shader::OPAQUE)?;
+    let exposure_histogram_module = compile(device, sources, &shader::POST_EXPOSURE_HISTOGRAM)?;
+    let exposure_adapt_module = compile(device, sources, &shader::POST_EXPOSURE_ADAPT)?;
     let bloom_downsample = compile(device, sources, &shader::POST_BLOOM_DOWNSAMPLE)?;
     let bloom_upsample = compile(device, sources, &shader::POST_BLOOM_UPSAMPLE)?;
     let lens_flare = compile(device, sources, &shader::POST_LENS_FLARE)?;
@@ -713,6 +745,10 @@ pub(crate) fn build(
             Some(&layouts.shadows),
         ],
     );
+    let exposure_histogram_layout =
+        pipeline_layout(device, "exposure histogram", &[Some(&layouts.exposure_histogram)]);
+    let exposure_adapt_layout =
+        pipeline_layout(device, "exposure adapt", &[Some(&layouts.exposure_adapt)]);
     let bloom_layout = pipeline_layout(device, "bloom", &[Some(&layouts.bloom)]);
     let lens_flare_layout = pipeline_layout(device, "lens flare", &[Some(&layouts.lens_flare)]);
     let tone_map_layout =
@@ -975,6 +1011,18 @@ pub(crate) fn build(
                 wgpu::PolygonMode::Line,
             )
         }),
+        exposure_histogram: compute(
+            "exposure histogram",
+            &exposure_histogram_layout,
+            &exposure_histogram_module,
+            "computeMain",
+        ),
+        exposure_adapt: compute(
+            "exposure adapt",
+            &exposure_adapt_layout,
+            &exposure_adapt_module,
+            "computeMain",
+        ),
         bloom_downsample: fullscreen(
             "bloom downsample",
             &bloom_layout,

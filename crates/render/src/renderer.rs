@@ -39,6 +39,7 @@ use crate::{
             ToneMapParams, bloom_mip_name, bloom_mip_sizes,
         },
         culling::{HiZBuild, IndirectList, hiz_mip_count},
+        exposure::{ExposureParams, ExposureResources, HISTOGRAM_WORKGROUP_SIZE},
         gtao::{
             GTAO_DENOISE_TILE_WIDTH, GTAO_PREFILTER_TILE_SIZE, GTAO_WORKGROUP_SIZE, GtaoError,
             GtaoResources, GtaoTaaResetState, GtaoUniforms, should_reset_gtao_taa,
@@ -71,7 +72,7 @@ use crate::{
     },
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
-    settings::{CascadeSettings, Environment, RenderSettings, RenderSize, ViewMode},
+    settings::{CascadeSettings, Environment, ExposureMode, RenderSettings, RenderSize, ViewMode},
     shader::{ShaderError, Sources},
     timing::FrameQueries,
 };
@@ -284,6 +285,16 @@ pub(crate) struct DrawTarget<'t> {
     pub(crate) settings: &'t RenderSettings,
     pub(crate) environment: &'t Environment,
     pub(crate) render_size: RenderSize,
+    pub(crate) delta_seconds: f32,
+    pub(crate) reset_exposure: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ToneMapGroupKey {
+    scene: PooledTextureId,
+    bloom: Option<PooledTextureId>,
+    lens_flare: Option<PooledTextureId>,
+    auto_exposure: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -296,6 +307,7 @@ struct GraphKey {
     shadows_enabled: bool,
     contact_shadows_enabled: bool,
     gtao_enabled: bool,
+    auto_exposure: bool,
     bloom_mips: usize,
     lens_flare_enabled: bool,
 }
@@ -367,17 +379,16 @@ pub(crate) struct Renderer {
     gtao_uniforms: wgpu::Buffer,
     gtao_taa_uniforms: wgpu::Buffer,
     gtao: GtaoResources,
+    exposure: ExposureResources,
     bloom: BloomResources,
     shadow_sampler: wgpu::Sampler,
     sampler: wgpu::Sampler,
     texture_defaults: TextureDefaults,
     pool: TexturePool,
-    bloom_groups: HashMap<(usize, PooledTextureId), wgpu::BindGroup>,
+    exposure_histogram_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    bloom_groups: HashMap<(usize, PooledTextureId, bool), wgpu::BindGroup>,
     lens_flare_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
-    tone_map_groups: HashMap<
-        (PooledTextureId, Option<PooledTextureId>, Option<PooledTextureId>),
-        wgpu::BindGroup,
-    >,
+    tone_map_groups: HashMap<ToneMapGroupKey, wgpu::BindGroup>,
     copy_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     hiz_builds: HashMap<(PooledTextureId, PooledTextureId), HiZBuild>,
     hiz_read_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
@@ -397,6 +408,7 @@ pub(crate) struct Renderer {
     prev_camera: Option<Camera>,
     prev_sun_dir: Option<Vec3>,
     prev_shadows_active: bool,
+    prev_exposure_auto: bool,
     prev_contact_active: bool,
     prev_gtao_active: bool,
     memory: GpuMemory,
@@ -546,6 +558,7 @@ impl Renderer {
         let mut memory = GpuMemory::default();
         let texture_defaults = TextureDefaults::new(gpu, &mut memory);
         let gtao = GtaoResources::new(gpu, &mut memory);
+        let exposure = ExposureResources::new(gpu, &layouts.exposure_adapt, &mut memory);
         let bloom = BloomResources::new(gpu, &mut memory);
         let mut renderer = Self {
             layouts,
@@ -566,11 +579,13 @@ impl Renderer {
             gtao_uniforms,
             gtao_taa_uniforms,
             gtao,
+            exposure,
             bloom,
             shadow_sampler,
             sampler,
             texture_defaults,
             pool: TexturePool::default(),
+            exposure_histogram_groups: HashMap::new(),
             bloom_groups: HashMap::new(),
             lens_flare_groups: HashMap::new(),
             tone_map_groups: HashMap::new(),
@@ -593,6 +608,7 @@ impl Renderer {
             prev_camera: None,
             prev_sun_dir: None,
             prev_shadows_active: false,
+            prev_exposure_auto: false,
             prev_contact_active: false,
             prev_gtao_active: false,
             memory,
@@ -1167,6 +1183,21 @@ impl Renderer {
             );
         }
 
+        let auto_exposure =
+            view_mode == ViewMode::Lit && settings.exposure.mode == ExposureMode::Auto;
+        let reset_exposure = target.reset_exposure || (auto_exposure && !self.prev_exposure_auto);
+        self.prev_exposure_auto = auto_exposure;
+        if auto_exposure {
+            let exposure_params = ExposureParams::from_settings(
+                width,
+                height,
+                &settings.exposure,
+                target.delta_seconds,
+                reset_exposure,
+            );
+            self.exposure.write_params(&gpu.queue, &exposure_params);
+        }
+
         let bloom_sizes = if view_mode == ViewMode::Lit && settings.bloom.enabled {
             bloom_mip_sizes(width, height, settings.bloom.mip_count)
         } else {
@@ -1219,6 +1250,7 @@ impl Renderer {
             },
         );
 
+        let exposure_histogram_group = OnceCell::new();
         let bloom_pass_groups: [OnceCell<wgpu::BindGroup>; MAX_BLOOM_PASSES] =
             array::from_fn(|_| OnceCell::new());
         let lens_flare_group = OnceCell::new();
@@ -1293,6 +1325,8 @@ impl Renderer {
         let depth_pipelines = pipelines.depth.as_draw();
         let multi_draw_count = gpu.capabilities.multi_draw_indirect_count;
         let opaque_depth_load = if prepass { DepthLoad::Load } else { DepthLoad::Clear(0.0) };
+        let exposure_histogram_cell = &exposure_histogram_group;
+        let exposure_adapt_group = self.exposure.adapt_group();
         let bloom_pass_cells = &bloom_pass_groups;
         let lens_flare_cell = &lens_flare_group;
         let tone_map_cell = &tone_map_group;
@@ -1603,6 +1637,37 @@ impl Renderer {
                     },
                 );
             }
+            if auto_exposure {
+                let groups_x = width.div_ceil(HISTOGRAM_WORKGROUP_SIZE);
+                let groups_y = height.div_ceil(HISTOGRAM_WORKGROUP_SIZE);
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("ExposureHistogram", post_processing),
+                        reads: &[scene_color],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        let Some(group) = exposure_histogram_cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.exposure_histogram);
+                        pass.set_bind_group(0, group, &[]);
+                        pass.dispatch_workgroups(groups_x, groups_y, 1);
+                    },
+                );
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("ExposureAdapt", post_processing),
+                        reads: &[],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        pass.set_pipeline(&pipelines.exposure_adapt);
+                        pass.set_bind_group(0, exposure_adapt_group, &[]);
+                        pass.dispatch_workgroups(1, 1, 1);
+                    },
+                );
+            }
             for (mip, &target_mip) in bloom_mips.iter().enumerate() {
                 let source = if mip == 0 { scene_color } else { bloom_mips[mip - 1] };
                 let cell = &bloom_pass_cells[mip];
@@ -1724,10 +1789,11 @@ impl Renderer {
         let plan = graph.plan()?;
         let acquired = self.pool.acquire(gpu, &mut self.memory, &self.submissions, plan.slots());
         for id in self.pool.drain_freed() {
-            self.bloom_groups.retain(|&(_, tex_id), _| tex_id != id);
+            self.exposure_histogram_groups.remove(&id);
+            self.bloom_groups.retain(|&(_, tex_id, _), _| tex_id != id);
             self.lens_flare_groups.remove(&id);
-            self.tone_map_groups.retain(|&(scene_id, bloom_id, flare_id), _| {
-                scene_id != id && bloom_id != Some(id) && flare_id != Some(id)
+            self.tone_map_groups.retain(|key, _| {
+                key.scene != id && key.bloom != Some(id) && key.lens_flare != Some(id)
             });
             self.copy_groups.remove(&id);
             self.hiz_builds.retain(|&(depth_id, hiz_id), _| depth_id != id && hiz_id != id);
@@ -1925,6 +1991,19 @@ impl Renderer {
         if prepass && let Some(scene) = self.scene.as_ref() {
             scene.prepare_cull(gpu, encoder, target.camera, aspect, width, height, hiz_mips);
         }
+        if auto_exposure
+            && let Some(pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot))
+        {
+            let group = cached_exposure_histogram_group(
+                &mut self.exposure_histogram_groups,
+                &gpu.device,
+                &self.layouts.exposure_histogram,
+                &self.exposure,
+                pooled,
+            );
+            exposure_histogram_group.get_or_init(|| group);
+        }
+        let exposure_state_buffer = self.exposure.state_buffer(auto_exposure);
         for mip in 0..bloom_mips.len() {
             let source = if mip == 0 { scene_color } else { bloom_mips[mip - 1] };
             if let Some(pooled) = plan.slot(source).and_then(|slot| views.get(slot)) {
@@ -1933,6 +2012,8 @@ impl Renderer {
                     &gpu.device,
                     &self.layouts.bloom,
                     &self.bloom,
+                    exposure_state_buffer,
+                    auto_exposure,
                     mip,
                     pooled,
                 );
@@ -1948,6 +2029,8 @@ impl Renderer {
                     &gpu.device,
                     &self.layouts.bloom,
                     &self.bloom,
+                    exposure_state_buffer,
+                    auto_exposure,
                     slot,
                     pooled,
                 );
@@ -1974,6 +2057,8 @@ impl Renderer {
                 &gpu.device,
                 &self.layouts.tone_map,
                 &self.bloom,
+                exposure_state_buffer,
+                auto_exposure,
                 pooled,
                 bloom_pooled,
                 flare_pooled,
@@ -1999,6 +2084,7 @@ impl Renderer {
             shadows_enabled: shadows_active,
             contact_shadows_enabled: contact_active,
             gtao_enabled: gtao_targets.is_some(),
+            auto_exposure,
             bloom_mips: bloom_mips.len(),
             lens_flare_enabled: lens_flare_active,
         };
@@ -2697,16 +2783,50 @@ fn cached_hiz_read_group(
         .clone()
 }
 
+fn cached_exposure_histogram_group(
+    groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    exposure: &ExposureResources,
+    scene: &PooledView,
+) -> wgpu::BindGroup {
+    groups
+        .entry(scene.id)
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("exposure histogram"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: exposure.params_buffer().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&scene.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: exposure.histogram_buffer().as_entire_binding(),
+                    },
+                ],
+            })
+        })
+        .clone()
+}
+
 fn cached_bloom_group(
-    groups: &mut HashMap<(usize, PooledTextureId), wgpu::BindGroup>,
+    groups: &mut HashMap<(usize, PooledTextureId, bool), wgpu::BindGroup>,
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     bloom: &BloomResources,
+    exposure_state: &wgpu::Buffer,
+    auto_exposure: bool,
     slot: usize,
     source: &PooledView,
 ) -> wgpu::BindGroup {
     groups
-        .entry((slot, source.id))
+        .entry((slot, source.id, auto_exposure))
         .or_insert_with(|| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("bloom"),
@@ -2723,6 +2843,10 @@ fn cached_bloom_group(
                     wgpu::BindGroupEntry {
                         binding: 2,
                         resource: wgpu::BindingResource::Sampler(bloom.sampler()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: exposure_state.as_entire_binding(),
                     },
                 ],
             })
@@ -2759,18 +2883,22 @@ fn cached_lens_flare_group(
 }
 
 fn cached_tone_map_group(
-    groups: &mut HashMap<
-        (PooledTextureId, Option<PooledTextureId>, Option<PooledTextureId>),
-        wgpu::BindGroup,
-    >,
+    groups: &mut HashMap<ToneMapGroupKey, wgpu::BindGroup>,
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     bloom: &BloomResources,
+    exposure_state: &wgpu::Buffer,
+    auto_exposure: bool,
     scene: &PooledView,
     bloom_mip0: Option<&PooledView>,
     lens_flare: Option<&PooledView>,
 ) -> wgpu::BindGroup {
-    let key = (scene.id, bloom_mip0.map(|pooled| pooled.id), lens_flare.map(|pooled| pooled.id));
+    let key = ToneMapGroupKey {
+        scene: scene.id,
+        bloom: bloom_mip0.map(|pooled| pooled.id),
+        lens_flare: lens_flare.map(|pooled| pooled.id),
+        auto_exposure,
+    };
     let bloom_view = bloom_mip0.map_or(bloom.black_view(), |pooled| &pooled.view);
     let flare_view = lens_flare.map_or(bloom.black_view(), |pooled| &pooled.view);
     groups
@@ -2799,6 +2927,10 @@ fn cached_tone_map_group(
                     wgpu::BindGroupEntry {
                         binding: 4,
                         resource: bloom.tone_map_params_buffer().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: exposure_state.as_entire_binding(),
                     },
                 ],
             })

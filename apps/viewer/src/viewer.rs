@@ -669,6 +669,8 @@ impl Viewer {
             settings: self.cvars.settings().render,
             render_size: self.render_size,
             environment,
+            delta_seconds: 0.0,
+            reset_exposure: false,
             scene,
             overlay,
             profiler_window,

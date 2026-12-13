@@ -16,6 +16,7 @@ struct BloomParams
 [[vk::binding(0, 0)]] ConstantBuffer<BloomParams> params;
 [[vk::binding(1, 0)]] Texture2D<float4> source;
 [[vk::binding(2, 0)]] SamplerState linearSampler;
+[[vk::binding(3, 0)]] StructuredBuffer<ExposureState> exposureState;
 
 float3 sanitizeSample(float3 color)
 {
@@ -51,7 +52,8 @@ float3 sampleSource(float2 uv)
     let raw = source.SampleLevel(linearSampler, uv, 0.0).rgb;
     if (params.firstPass != 0u)
     {
-        let thresholded = applySoftThreshold(sanitizeSample(raw), params.threshold, params.knee);
+        let exposed = sanitizeSample(raw * exposureState[0].exposureScale);
+        let thresholded = applySoftThreshold(exposed, params.threshold, params.knee);
         return compressBloomInput(thresholded);
     }
     return max(raw, 0.0);

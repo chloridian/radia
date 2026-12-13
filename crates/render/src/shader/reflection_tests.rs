@@ -15,6 +15,7 @@ use crate::{
     passes::{
         bloom::{BloomParams, LensFlareParams, ToneMapParams},
         culling::{CullParams, DrawIndexedIndirectArgs, GpuCullObject, GpuMeshSpan},
+        exposure::{ExposureParams, ExposureState},
         gtao::GtaoUniforms,
         ibl::{CaptureSkyParams, IRRADIANCE_SH_BYTES, PrefilterParams},
         shadows::{
@@ -219,6 +220,29 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
             }),
         ),
         ("BloomParams", layout!(BloomParams { texel_size, threshold, knee, radius, first_pass })),
+        (
+            "ExposureParams",
+            layout!(ExposureParams {
+                width,
+                height,
+                metering_mode,
+                reset,
+                pre_exposure,
+                pre_ev100,
+                compensation,
+                min_ev,
+                max_ev,
+                low_percent,
+                high_percent,
+                speed_up,
+                speed_down,
+                delta_seconds
+            }),
+        ),
+        (
+            "ExposureState",
+            layout!(ExposureState { exposure_scale, current_ev100, target_ev100, initialized }),
+        ),
         (
             "LensFlareParams",
             layout!(LensFlareParams {
