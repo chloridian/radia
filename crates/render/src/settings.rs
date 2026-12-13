@@ -324,6 +324,12 @@ impl RenderSettings {
 }
 
 #[must_use]
+pub fn time_of_day_hours_at(unix_secs_utc: f64, scale: f32) -> f32 {
+    let hours = (unix_secs_utc * f64::from(scale) / 60.0).rem_euclid(24.0) as f32;
+    if hours >= 24.0 { 0.0 } else { hours }
+}
+
+#[must_use]
 pub fn sun_direction_for_time(hours: f32, tilt_degrees: f32) -> Vec3 {
     let angle = ((hours - 6.0) / 24.0) * TAU;
     let tilt = tilt_degrees.to_radians();
@@ -701,6 +707,26 @@ mod tests {
                 "{elevation_degrees} {azimuth_degrees}: {to_light}"
             );
         }
+    }
+
+    #[test]
+    fn time_of_day_hours_at_handles_utc_scale_wrap_and_precision() {
+        assert_eq!(time_of_day_hours_at(1_797_169_046.0, 0.0), 0.0);
+
+        let noon = time_of_day_hours_at(12.0 * 60.0, 1.0);
+        assert!((noon - 12.0).abs() < 1e-5, "{noon}");
+
+        let wrapped = time_of_day_hours_at(25.0 * 60.0, 1.0);
+        assert!((wrapped - 1.0).abs() < 1e-5, "{wrapped}");
+
+        let reverse = time_of_day_hours_at(60.0, -2.0);
+        assert!((reverse - 22.0).abs() < 1e-5, "{reverse}");
+
+        let base_unix = 1_797_169_046.0_f64;
+        let t0 = time_of_day_hours_at(base_unix, 60.0);
+        let t1 = time_of_day_hours_at(base_unix + 0.5, 60.0);
+        let delta = (t1 - t0).rem_euclid(24.0);
+        assert!((delta - 0.5).abs() < 1e-5, "expected 0.5h delta, got {delta}");
     }
 
     #[test]

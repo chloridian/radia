@@ -5,8 +5,7 @@ use thiserror::Error;
 use super::{
     Entity, Id, MAX_CELESTIAL_ANGULAR_DIAMETER_DEGREES, MAX_ENTITIES, MAX_FOV_DEGREES,
     MAX_HDRI_INTENSITY, MAX_HDRI_ROTATION_DEGREES, MAX_ILLUMINANCE, MAX_NAME_BYTES,
-    MAX_PARENT_DEPTH, MAX_TIME_OF_DAY_HOURS, MAX_TIME_OF_DAY_SCALE, MAX_TIME_OF_DAY_TILT_DEGREES,
-    SceneFile, TimeOfDay,
+    MAX_PARENT_DEPTH, MAX_TIME_OF_DAY_SCALE, MAX_TIME_OF_DAY_TILT_DEGREES, SceneFile, TimeOfDay,
 };
 use crate::registry::RegistryError;
 
@@ -196,11 +195,6 @@ fn check_values(entity: &Entity) -> Result<(), SceneFileProblem> {
 }
 
 fn check_time_of_day(time_of_day: TimeOfDay) -> Result<(), SceneFileProblem> {
-    if !(0.0..=MAX_TIME_OF_DAY_HOURS).contains(&time_of_day.hours) {
-        return Err(SceneFileProblem::BadSceneValue {
-            problem: "a TimeOfDay Hours outside 0 to 24",
-        });
-    }
     if !(-MAX_TIME_OF_DAY_SCALE..=MAX_TIME_OF_DAY_SCALE).contains(&time_of_day.scale) {
         return Err(SceneFileProblem::BadSceneValue {
             problem: "a TimeOfDay Scale outside -1440 to 1440",

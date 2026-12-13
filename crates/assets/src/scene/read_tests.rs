@@ -270,36 +270,25 @@ fn read_rejects_bad_scenes() {
             |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
         ),
         (
-            "time of day hours negative",
+            "time of day unknown hours field",
             format!(
-                "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Hours: -0.1\n  Scale: 0\n  Tilt: 23.4\nEntities: []\n"
+                "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Hours: 12\n  Scale: 0\n  Tilt: 23.4\nEntities: []\n"
             ),
-            |error| {
-                invalid(error, |problem| matches!(problem, SceneFileProblem::BadSceneValue { .. }))
-            },
-        ),
-        (
-            "time of day hours above 24",
-            format!(
-                "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Hours: 24.1\n  Scale: 0\n  Tilt: 23.4\nEntities: []\n"
-            ),
-            |error| {
-                invalid(error, |problem| matches!(problem, SceneFileProblem::BadSceneValue { .. }))
-            },
-        ),
-        (
-            "time of day hours NaN",
-            format!(
-                "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Hours: .nan\n  Scale: 0\n  Tilt: 23.4\nEntities: []\n"
-            ),
-            |error| {
-                invalid(error, |problem| matches!(problem, SceneFileProblem::BadSceneValue { .. }))
-            },
+            |error| matches!(error, SceneError::UnknownField { .. }),
         ),
         (
             "time of day scale out of range",
             format!(
-                "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Hours: 12\n  Scale: 1441\n  Tilt: 23.4\nEntities: []\n"
+                "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Scale: 1441\n  Tilt: 23.4\nEntities: []\n"
+            ),
+            |error| {
+                invalid(error, |problem| matches!(problem, SceneFileProblem::BadSceneValue { .. }))
+            },
+        ),
+        (
+            "time of day scale NaN",
+            format!(
+                "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Scale: .nan\n  Tilt: 23.4\nEntities: []\n"
             ),
             |error| {
                 invalid(error, |problem| matches!(problem, SceneFileProblem::BadSceneValue { .. }))
@@ -308,7 +297,7 @@ fn read_rejects_bad_scenes() {
         (
             "time of day tilt out of range",
             format!(
-                "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Hours: 12\n  Scale: 0\n  Tilt: 61\nEntities: []\n"
+                "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Scale: 0\n  Tilt: 61\nEntities: []\n"
             ),
             |error| {
                 invalid(error, |problem| matches!(problem, SceneFileProblem::BadSceneValue { .. }))
@@ -486,12 +475,11 @@ fn celestial_body_round_trips_through_yaml() {
 fn time_of_day_round_trips_through_yaml() {
     let fixture = Fixture::new();
     let text = format!(
-        "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Hours: 10.5\n  Scale: 30.0\n  Tilt: 23.4\nEntities: []\n"
+        "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Scale: 60.0\n  Tilt: 23.4\nEntities: []\n"
     );
     let loaded = fixture.read(text.as_bytes()).expect("reading time of day scene failed");
-    assert_eq!(loaded.file.time_of_day, Some(TimeOfDay { hours: 10.5, scale: 30.0, tilt: 23.4 }));
-    let yaml = loaded.file.to_yaml().expect("serializing time of day failed");
-    assert_eq!(yaml, text);
+    assert_eq!(loaded.file.time_of_day, Some(TimeOfDay { scale: 60.0, tilt: 23.4 }));
+    assert_eq!(loaded.file.to_yaml().expect("serializing time of day failed"), text);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use assets::{Scene, TimeOfDay};
+use assets::Scene;
 use cvars::{Registry, SetError, Value};
 use glam::Vec3;
 use render::{CelestialBody, Environment, SkyBodies, sun_angles_for_time, sun_direction_for_time};
@@ -57,11 +57,11 @@ pub fn celestial_bodies(scene: &Scene, entities: &PreparedScene) -> SkyBodies {
     SkyBodies::from_scene(list)
 }
 
-pub fn apply_time_of_day(environment: &mut Environment, time_of_day: TimeOfDay) {
-    let (elevation, azimuth) = sun_angles_for_time(time_of_day.hours, time_of_day.tilt);
+pub fn apply_time_of_day(environment: &mut Environment, hours: f32, tilt: f32) {
+    let (elevation, azimuth) = sun_angles_for_time(hours, tilt);
     environment.sun.elevation_degrees = elevation;
     environment.sun.azimuth_degrees = azimuth;
-    let direction = sun_direction_for_time(time_of_day.hours, time_of_day.tilt);
+    let direction = sun_direction_for_time(hours, tilt);
     if let SkyBodies::Scene { bodies, count } = &mut environment.celestial_bodies {
         for body in bodies[..*count].iter_mut().flatten() {
             if body.lit {
@@ -267,7 +267,7 @@ mod tests {
             ]),
             ..Environment::default()
         };
-        apply_time_of_day(&mut environment, TimeOfDay { hours: 6.0, scale: 0.0, tilt: 23.4 });
+        apply_time_of_day(&mut environment, 6.0, 23.4);
         assert!(environment.sun.to_light().abs_diff_eq(Vec3::X, 1e-5));
         let SkyBodies::Scene { bodies, count } = environment.celestial_bodies else {
             panic!("expected scene celestial bodies");

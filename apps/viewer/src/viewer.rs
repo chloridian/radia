@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::Context;
@@ -20,7 +20,7 @@ use render::{
     AdapterSummary, Begin, Camera, Capabilities, CloseOutcome, DeviceGeneration, EnvironmentMap,
     Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output, ProfilerWindowUpdate,
     RENDER_SIDE, Ready, RenderSize, RenderStart, RenderThread, ResourcesSnapshot, SendFailure,
-    SkyBodies, SurfaceReply, SurfaceSize, ThreadExit, ToRender, WakeMain,
+    SkyBodies, SurfaceReply, SurfaceSize, ThreadExit, ToRender, WakeMain, time_of_day_hours_at,
 };
 #[cfg(debug_assertions)]
 use render::{ShaderCheck, ShaderCheckError};
@@ -78,6 +78,28 @@ enum Idle {
     FrameLimit(Instant),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TimeOfDayClock {
+    Scene(TimeOfDay),
+    Override { hours: f32, scale: f32, tilt: f32 },
+}
+
+impl TimeOfDayClock {
+    fn resolve(self, unix_secs_utc: f64) -> (f32, f32, f32) {
+        match self {
+            Self::Scene(tod) => {
+                (time_of_day_hours_at(unix_secs_utc, tod.scale), tod.scale, tod.tilt)
+            }
+            Self::Override { hours, scale, tilt } => (hours, scale, tilt),
+        }
+    }
+
+    fn snapshot_override(self, unix_secs_utc: f64) -> Self {
+        let (hours, scale, tilt) = self.resolve(unix_secs_utc);
+        Self::Override { hours, scale, tilt }
+    }
+}
+
 #[cfg(debug_assertions)]
 struct PendingStateCheck {
     pending: Pending,
@@ -109,9 +131,9 @@ pub struct Viewer {
     loader: Loader,
     environment: EnvironmentLoader,
     scene_celestial_bodies: SkyBodies,
-    scene_time_of_day: Option<TimeOfDay>,
+    scene_time_of_day: Option<TimeOfDayClock>,
     last_time_of_day_step: Option<Instant>,
-    benchmark_saved_time_of_day: Option<Option<TimeOfDay>>,
+    benchmark_saved_time_of_day: Option<Option<TimeOfDayClock>>,
     scene_picker: ScenePickerState,
     folder_picker: FolderPicker,
     wake: WakeMain,
@@ -630,8 +652,9 @@ impl Viewer {
         self.advance_time_of_day(now);
         let mut environment = self.cvars.settings().environment;
         environment.celestial_bodies = self.scene_celestial_bodies;
-        if let Some(time_of_day) = self.scene_time_of_day {
-            scene_environment::apply_time_of_day(&mut environment, time_of_day);
+        if let Some(clock) = self.scene_time_of_day {
+            let (hours, _, tilt) = clock.resolve(current_unix_secs_utc());
+            scene_environment::apply_time_of_day(&mut environment, hours, tilt);
         }
         let frame = Frame {
             frame: ready.frame,
@@ -976,6 +999,11 @@ impl Viewer {
     }
 
     fn advance_time_of_day(&mut self, now: Instant) {
+        let Some(TimeOfDayClock::Override { hours, scale, .. }) = &mut self.scene_time_of_day
+        else {
+            self.last_time_of_day_step = None;
+            return;
+        };
         let dt = if self.benchmark.is_running() {
             BENCHMARK_FRAME_STEP_SECONDS
         } else {
@@ -986,12 +1014,8 @@ impl Viewer {
             self.last_time_of_day_step = Some(now);
             elapsed
         };
-        if let Some(time_of_day) = &mut self.scene_time_of_day
-            && time_of_day.scale != 0.0
-            && dt > 0.0
-        {
-            time_of_day.hours =
-                (time_of_day.hours + dt * time_of_day.scale / 60.0).rem_euclid(24.0);
+        if *scale != 0.0 && dt > 0.0 {
+            *hours = (*hours + dt * *scale / 60.0).rem_euclid(24.0);
         }
     }
 
@@ -1320,7 +1344,7 @@ impl Viewer {
                     .map_err(|error| format!("the scene's environment isn't valid: {error}"))?;
                 self.scene_celestial_bodies =
                     scene_environment::celestial_bodies(&scene, &entities);
-                self.scene_time_of_day = scene.file.time_of_day;
+                self.scene_time_of_day = scene.file.time_of_day.map(TimeOfDayClock::Scene);
                 hdri_path = scene.sky.as_ref().map(|asset| asset.path.clone());
                 self.loader.open_scene(*scene, entities, &mut self.world)
             }
@@ -1399,9 +1423,9 @@ struct McpHandler<'v> {
     navigation: &'v mut Navigation,
     cvars: &'v mut Registry<Settings>,
     render_size: &'v mut RenderSize,
-    scene_time_of_day: &'v mut Option<TimeOfDay>,
+    scene_time_of_day: &'v mut Option<TimeOfDayClock>,
     last_time_of_day_step: &'v mut Option<Instant>,
-    benchmark_saved_time_of_day: &'v mut Option<Option<TimeOfDay>>,
+    benchmark_saved_time_of_day: &'v mut Option<Option<TimeOfDayClock>>,
     frames: &'v mut FrameClock,
     last_step: &'v mut Option<Instant>,
     needs_device_frame: &'v mut bool,
@@ -1600,6 +1624,9 @@ impl McpHandler<'_> {
         match result {
             Ok(()) => {
                 *self.benchmark_saved_time_of_day = Some(*self.scene_time_of_day);
+                if let Some(clock) = self.scene_time_of_day {
+                    *clock = clock.snapshot_override(current_unix_secs_utc());
+                }
                 *self.last_time_of_day_step = None;
                 self.frames.limit(self.cvars.settings().frame_limit());
                 self.profiler.set_recording(false);
@@ -1794,12 +1821,20 @@ fn restore_benchmark_state(
     let _ = render;
 }
 
-fn time_of_day_state(time_of_day: Option<TimeOfDay>) -> Option<TimeOfDayState> {
-    time_of_day.map(|tod| TimeOfDayState { hours: tod.hours, scale: tod.scale, tilt: tod.tilt })
+fn current_unix_secs_utc() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |duration| duration.as_secs_f64())
+}
+
+fn time_of_day_state(time_of_day: Option<TimeOfDayClock>) -> Option<TimeOfDayState> {
+    let unix_secs = current_unix_secs_utc();
+    time_of_day.map(|clock| {
+        let (hours, scale, tilt) = clock.resolve(unix_secs);
+        TimeOfDayState { hours, scale, tilt }
+    })
 }
 
 fn apply_time_of_day_change(
-    scene_time_of_day: &mut Option<TimeOfDay>,
+    scene_time_of_day: &mut Option<TimeOfDayClock>,
     last_time_of_day_step: &mut Option<Instant>,
     hours: Option<f32>,
     scale: Option<f32>,
@@ -1814,15 +1849,14 @@ fn apply_time_of_day_change(
     {
         return Err("scale must be finite and from -1440 to 1440".to_owned());
     }
-    let current = scene_time_of_day.unwrap_or(TimeOfDay {
-        hours: DEFAULT_TIME_OF_DAY_HOURS,
-        scale: 0.0,
-        tilt: DEFAULT_TIME_OF_DAY_TILT,
-    });
-    *scene_time_of_day = Some(TimeOfDay {
-        hours: hours.unwrap_or(current.hours),
-        scale: scale.unwrap_or(current.scale),
-        tilt: current.tilt,
+    let (current_hours, current_scale, current_tilt) = scene_time_of_day
+        .map_or((DEFAULT_TIME_OF_DAY_HOURS, 0.0, DEFAULT_TIME_OF_DAY_TILT), |clock| {
+            clock.resolve(current_unix_secs_utc())
+        });
+    *scene_time_of_day = Some(TimeOfDayClock::Override {
+        hours: hours.unwrap_or(current_hours),
+        scale: scale.unwrap_or(current_scale),
+        tilt: current_tilt,
     });
     *last_time_of_day_step = None;
     Ok(())
