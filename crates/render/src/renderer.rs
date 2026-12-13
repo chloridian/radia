@@ -69,9 +69,9 @@ use crate::{
         },
         stbn::{StbnError, StbnResources},
         taa::{
-            HistoryClamp, ScalarTaaHistory, ScalarTaaHistoryError, ScalarTaaParams,
-            TAA_WORKGROUP_SIZE, TemporalBlend, apply_projection_jitter, camera_jumped,
-            halton_jitter,
+            HistoryClamp, LinearDepthHistory, ScalarTaaHistory, ScalarTaaHistoryError,
+            ScalarTaaParams, ScalarTaaViews, TAA_WORKGROUP_SIZE, TemporalBlend,
+            apply_projection_jitter, camera_jumped, halton_jitter,
         },
     },
     pipeline_cache::PipelineCache,
@@ -447,14 +447,16 @@ pub(crate) struct Renderer {
     hiz_read_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     gtao_prefilter_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     gtao_main_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
-    gtao_taa_groups: HashMap<(PooledTextureId, usize), wgpu::BindGroup>,
+    gtao_taa_groups: HashMap<(PooledTextureId, PooledTextureId, usize, usize), wgpu::BindGroup>,
     contact_shadow_build_groups: HashMap<(PooledTextureId, PooledTextureId), wgpu::BindGroup>,
     shadow_mask_groups: HashMap<ShadowMaskGroupKey, wgpu::BindGroup>,
-    shadow_taa_groups: HashMap<(PooledTextureId, PooledTextureId, usize), wgpu::BindGroup>,
+    shadow_taa_groups:
+        HashMap<(PooledTextureId, PooledTextureId, PooledTextureId, usize, usize), wgpu::BindGroup>,
     shadow_denoise_groups: HashMap<ShadowDenoiseGroupKey, wgpu::BindGroup>,
     shadow_groups: HashMap<ShadowGroupKey, wgpu::BindGroup>,
     cached_shadow_map: CachedShadowMap,
     cascade_history: CascadeHistory,
+    linear_depth_history: LinearDepthHistory,
     shadow_taa_history: ScalarTaaHistory,
     gtao_taa_history: ScalarTaaHistory,
     shadow_frame_index: u32,
@@ -678,6 +680,7 @@ impl Renderer {
             shadow_groups: HashMap::new(),
             cached_shadow_map: CachedShadowMap::default(),
             cascade_history: CascadeHistory::default(),
+            linear_depth_history: LinearDepthHistory::new(),
             shadow_taa_history: ScalarTaaHistory::new("shadow taa history"),
             gtao_taa_history: ScalarTaaHistory::new("gtao taa history"),
             shadow_frame_index: 0,
@@ -864,6 +867,7 @@ impl Renderer {
         let last_submitted = self.submissions.last_submitted();
         self.cached_shadow_map.release(&mut self.memory, last_submitted);
         self.cascade_history.invalidate();
+        self.linear_depth_history.release(&mut self.memory, last_submitted);
         self.shadow_taa_history.release(&mut self.memory, last_submitted);
         self.gtao_taa_history.release(&mut self.memory, last_submitted);
         self.atmosphere.release(&mut self.memory, last_submitted);
@@ -1242,6 +1246,22 @@ impl Renderer {
             self.cloud_wind_offset,
             ibl_cadence,
         );
+        let linear_depth_recreated = if shadows_active || gtao_active {
+            let recreated = self.linear_depth_history.ensure(
+                gpu,
+                &mut self.memory,
+                self.submissions.last_submitted(),
+                width,
+                height,
+            )?;
+            if recreated {
+                self.shadow_taa_groups.clear();
+                self.gtao_taa_groups.clear();
+            }
+            recreated
+        } else {
+            false
+        };
         let temporal_frame = self.shadow_frame_index % 64;
         if shadows_active {
             let shadow_map_rebuilt = self.cached_shadow_map.ensure(
@@ -1274,16 +1294,12 @@ impl Renderer {
                 .is_none_or(|prev| (sun_dir - prev).length_squared() > SUN_DIR_CHANGE_EPSILON_SQ);
             let shadow_taa_reset = shadow_map_rebuilt
                 || history_recreated
+                || linear_depth_recreated
                 || self.shadow_taa_history.take_reset()
                 || !self.prev_shadows_active
                 || self.prev_contact_active != contact_active
                 || sun_changed
                 || self.prev_camera.is_none_or(|prev| camera_jumped(&prev, target.camera));
-            let prev_view_projection = if shadow_taa_reset {
-                view_projection
-            } else {
-                self.prev_view_projection.unwrap_or(view_projection)
-            };
             let mask_params = ShadowMaskParams::new(
                 inv_view_projection,
                 target.camera.position,
@@ -1292,11 +1308,10 @@ impl Renderer {
                 &settings.shadow,
             );
             let taa_params = ScalarTaaParams::new(
-                inv_view_projection,
-                prev_view_projection,
                 width,
                 height,
                 shadow_taa_reset,
+                !gtao_active,
                 TemporalBlend {
                     alpha: settings.shadow.temporal.alpha,
                     clamp: HistoryClamp::Variance {
@@ -1391,17 +1406,12 @@ impl Renderer {
                 self.shadow_groups.clear();
             }
             let gtao_taa_reset = should_reset_gtao_taa(&GtaoTaaResetState {
-                history_recreated: gtao_history_recreated,
+                history_recreated: gtao_history_recreated || linear_depth_recreated,
                 history_needs_reset: self.gtao_taa_history.take_reset(),
                 prev_active: self.prev_gtao_active,
                 prev_camera: self.prev_camera.as_ref(),
                 camera: target.camera,
             });
-            let prev_view_projection = if gtao_taa_reset {
-                view_projection
-            } else {
-                self.prev_view_projection.unwrap_or(view_projection)
-            };
             let gtao_params = GtaoUniforms::new(
                 target.camera,
                 width,
@@ -1410,11 +1420,10 @@ impl Renderer {
                 &settings.ao,
             );
             let gtao_taa_params = ScalarTaaParams::new(
-                inv_view_projection,
-                prev_view_projection,
                 width,
                 height,
                 gtao_taa_reset,
+                true,
                 TemporalBlend { alpha: settings.ao.temporal.alpha, clamp: HistoryClamp::MinMax },
             );
             gpu.queue.write_buffer(&self.gtao_uniforms, 0, bytemuck::bytes_of(&gtao_params));
@@ -1770,10 +1779,12 @@ impl Renderer {
                         pass.dispatch_workgroups(groups_x, groups_y, 1);
                     },
                 );
+                let mut gtao_taa_reads = vec![depth];
+                gtao_taa_reads.extend(velocity);
                 graph.compute(
                     ComputePassDesc {
                         marker: profiler::marker!("GtaoTaa", global_illumination),
-                        reads: &[depth],
+                        reads: &gtao_taa_reads,
                         writes: &[],
                     },
                     move |pass, _| {
@@ -1839,10 +1850,12 @@ impl Renderer {
                         );
                     },
                 );
+                let mut shadow_taa_reads = vec![raw_shadow_mask, depth];
+                shadow_taa_reads.extend(velocity);
                 graph.compute(
                     ComputePassDesc {
                         marker: profiler::marker!("ShadowTaa", shadows_and_depth),
-                        reads: &[raw_shadow_mask, depth],
+                        reads: &shadow_taa_reads,
                         writes: &[],
                     },
                     move |pass, _| {
@@ -2150,14 +2163,16 @@ impl Renderer {
             self.hiz_read_groups.remove(&id);
             self.gtao_prefilter_groups.remove(&id);
             self.gtao_main_groups.remove(&id);
-            self.gtao_taa_groups.retain(|&(depth_id, _), _| depth_id != id);
+            self.gtao_taa_groups
+                .retain(|&(depth_id, velocity_id, _, _), _| depth_id != id && velocity_id != id);
             self.contact_shadow_build_groups
                 .retain(|&(depth_id, contact_id), _| depth_id != id && contact_id != id);
             self.shadow_mask_groups.retain(|key, _| {
                 key.depth != id && key.depth_normals != id && key.raw_shadow != id
             });
-            self.shadow_taa_groups
-                .retain(|&(raw_id, depth_id, _), _| raw_id != id && depth_id != id);
+            self.shadow_taa_groups.retain(|&(raw_id, depth_id, velocity_id, _, _), _| {
+                raw_id != id && depth_id != id && velocity_id != id
+            });
             self.shadow_denoise_groups
                 .retain(|key, _| key.depth != id && key.depth_normals != id && key.denoised != id);
             self.shadow_groups
@@ -2167,6 +2182,10 @@ impl Renderer {
         let depth_pooled = plan.slot(depth).and_then(|slot| views.get(slot));
         let depth_normals_pooled =
             depth_normals.and_then(|texture| plan.slot(texture)).and_then(|slot| views.get(slot));
+        let velocity_pooled =
+            velocity.and_then(|texture| plan.slot(texture)).and_then(|slot| views.get(slot));
+        let linear_depth_views = self.linear_depth_history.views();
+        let linear_depth_write_index = self.linear_depth_history.write_index();
         let mut gtao_key = None;
         let mut gtao_view = self.gtao.fallback_view();
         if let Some(depth_pooled) = depth_pooled
@@ -2202,13 +2221,29 @@ impl Renderer {
             );
             gtao_prefilter_group.get_or_init(|| group);
 
-            if let Some(taa_views) =
-                self.gtao_taa_history.views(targets.ao_denoised_view(), &depth_pooled.view)
+            if let Some(velocity_pooled) = velocity_pooled
+                && let Some((prev_value, curr_value)) = self.gtao_taa_history.views()
+                && let Some((prev_depth, curr_depth)) = linear_depth_views
             {
                 let write_index = self.gtao_taa_history.write_index();
+                let taa_views = ScalarTaaViews {
+                    current: targets.ao_denoised_view(),
+                    depth: &depth_pooled.view,
+                    velocity: &velocity_pooled.view,
+                    prev_value,
+                    prev_depth,
+                    linear_sampler: &self.sampler,
+                    curr_value,
+                    curr_depth,
+                };
                 let taa_group = self
                     .gtao_taa_groups
-                    .entry((depth_pooled.id, write_index))
+                    .entry((
+                        depth_pooled.id,
+                        velocity_pooled.id,
+                        write_index,
+                        linear_depth_write_index,
+                    ))
                     .or_insert_with(|| {
                         taa_views.create_bind_group(
                             &gpu.device,
@@ -2220,7 +2255,7 @@ impl Renderer {
                     .clone();
                 gtao_taa_group.get_or_init(|| taa_group);
                 gtao_key = Some(write_index);
-                gtao_view = taa_views.curr_value;
+                gtao_view = curr_value;
             }
         }
         let contact_pooled =
@@ -2253,9 +2288,10 @@ impl Renderer {
                 .and_then(|slot| views.get(slot))
             && let Some(depth_pooled) = depth_pooled
             && let Some(depth_normals_pooled) = depth_normals_pooled
+            && let Some(velocity_pooled) = velocity_pooled
             && let Some(stbn_scalar) = self.stbn.scalar_view()
-            && let Some(taa_views) =
-                self.shadow_taa_history.views(&raw_shadow_pooled.view, &depth_pooled.view)
+            && let Some((prev_value, curr_value)) = self.shadow_taa_history.views()
+            && let Some((prev_depth, curr_depth)) = linear_depth_views
         {
             let mask_group = cached_shadow_mask_group(
                 &mut self.shadow_mask_groups,
@@ -2276,9 +2312,25 @@ impl Renderer {
             shadow_mask_group.get_or_init(|| mask_group);
 
             let write_index = self.shadow_taa_history.write_index();
+            let taa_views = ScalarTaaViews {
+                current: &raw_shadow_pooled.view,
+                depth: &depth_pooled.view,
+                velocity: &velocity_pooled.view,
+                prev_value,
+                prev_depth,
+                linear_sampler: &self.sampler,
+                curr_value,
+                curr_depth,
+            };
             let taa_group = self
                 .shadow_taa_groups
-                .entry((raw_shadow_pooled.id, depth_pooled.id, write_index))
+                .entry((
+                    raw_shadow_pooled.id,
+                    depth_pooled.id,
+                    velocity_pooled.id,
+                    write_index,
+                    linear_depth_write_index,
+                ))
                 .or_insert_with(|| {
                     taa_views.create_bind_group(
                         &gpu.device,
@@ -2297,7 +2349,7 @@ impl Renderer {
                 ShadowDenoiseBindings {
                     uniforms: &self.shadow_denoise_uniforms,
                     taa_write_index: write_index,
-                    input_shadow: taa_views.curr_value,
+                    input_shadow: curr_value,
                     depth: depth_pooled,
                     depth_normals: depth_normals_pooled,
                     denoised: denoised_shadow_pooled,
@@ -2704,6 +2756,9 @@ impl Renderer {
         if clouds_active {
             self.cloud_frame_index = self.cloud_frame_index.wrapping_add(1);
         }
+        if shadows_active || gtao_active {
+            self.linear_depth_history.advance();
+        }
         if shadows_active {
             self.shadow_taa_history.advance();
             self.shadow_frame_index = self.shadow_frame_index.wrapping_add(1);
@@ -2781,6 +2836,7 @@ impl Drop for Renderer {
         self.gtao.release(&mut self.memory, last_submitted);
         self.cached_shadow_map.release(&mut self.memory, last_submitted);
         self.cascade_history.invalidate();
+        self.linear_depth_history.release(&mut self.memory, last_submitted);
         self.shadow_taa_history.release(&mut self.memory, last_submitted);
         self.gtao_taa_history.release(&mut self.memory, last_submitted);
     }

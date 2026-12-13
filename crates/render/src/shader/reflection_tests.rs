@@ -307,11 +307,10 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
         (
             "ScalarTaaParams",
             layout!(ScalarTaaParams {
-                inv_view_projection,
-                prev_view_projection,
                 width,
                 height,
                 reset,
+                write_depth,
                 blend_alpha,
                 near,
                 disocclusion_threshold,

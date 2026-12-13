@@ -7,9 +7,10 @@ use super::*;
 use crate::{
     device::TEXTURE_SLOTS,
     passes::taa::{
-        HistoryClamp, ScalarTaaParams, ScalarTaaViews, TAA_WORKGROUP_SIZE, TemporalBlend,
+        HistoryClamp, LINEAR_DEPTH_FORMAT, ScalarTaaParams, ScalarTaaViews, TAA_HISTORY_FORMAT,
+        TAA_WORKGROUP_SIZE, TemporalBlend,
     },
-    pipelines::{self, DEPTH},
+    pipelines::{self, DEPTH, VELOCITY},
     settings::AoTemporalSettings,
     shader::Sources,
 };
@@ -268,8 +269,6 @@ fn gtao_compute_pipeline_occludes_corner_and_preserves_flat_plane_and_sky() {
     const FRAMES: u32 = 4;
     let camera =
         Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: 60.0_f32.to_radians() };
-    let view_projection = camera.view_projection(WIDTH as f32 / HEIGHT as f32);
-    let inv_view_projection = view_projection.inverse();
     let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("gtao test uniforms"),
         size: size_of::<GtaoUniforms>() as u64,
@@ -403,13 +402,30 @@ return 0.05 / d;
         })
     };
     let ao_history = [
-        make_history("gtao test history 0", GTAO_AO_FORMAT),
-        make_history("gtao test history 1", GTAO_AO_FORMAT),
+        make_history("gtao test history 0", TAA_HISTORY_FORMAT),
+        make_history("gtao test history 1", TAA_HISTORY_FORMAT),
     ];
     let depth_history = [
-        make_history("gtao test depth history 0", GTAO_DEPTH_FORMAT),
-        make_history("gtao test depth history 1", GTAO_DEPTH_FORMAT),
+        make_history("gtao test depth history 0", LINEAR_DEPTH_FORMAT),
+        make_history("gtao test depth history 1", LINEAR_DEPTH_FORMAT),
     ];
+    let velocity = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("gtao test velocity"),
+        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: VELOCITY,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let velocity_view = velocity.create_view(&wgpu::TextureViewDescriptor::default());
+    let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("gtao test linear sampler"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..wgpu::SamplerDescriptor::default()
+    });
     let ao_history_views: [wgpu::TextureView; 2] = array::from_fn(|index| {
         ao_history[index].create_view(&wgpu::TextureViewDescriptor::default())
     });
@@ -560,8 +576,10 @@ return 0.05 / d;
         ScalarTaaViews {
             current: &ao_denoised_view,
             depth: &depth_view,
+            velocity: &velocity_view,
             prev_value: &ao_history_views[prev_index],
             prev_depth: &depth_history_views[prev_index],
+            linear_sampler: &linear_sampler,
             curr_value: &ao_history_views[write_index],
             curr_depth: &depth_history_views[write_index],
         }
@@ -573,9 +591,10 @@ return 0.05 / d;
         )
     });
 
+    let readback_row_bytes = (WIDTH * 2).div_ceil(256) * 256;
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("gtao test readback"),
-        size: (WIDTH * HEIGHT * 4) as u64,
+        size: u64::from(readback_row_bytes * HEIGHT),
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -584,11 +603,10 @@ return 0.05 / d;
         let write_index = (frame as usize) % 2;
         let uniforms = GtaoUniforms::new(&camera, WIDTH, HEIGHT, frame, &medium_ao());
         let taa_params = ScalarTaaParams::new(
-            inv_view_projection,
-            view_projection,
             WIDTH,
             HEIGHT,
             frame == 0,
+            true,
             TemporalBlend { alpha: medium_ao().temporal.alpha, clamp: HistoryClamp::MinMax },
         );
         queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
@@ -674,7 +692,7 @@ return 0.05 / d;
                     buffer: &readback,
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(WIDTH * 4),
+                        bytes_per_row: Some(readback_row_bytes),
                         rows_per_image: Some(HEIGHT),
                     },
                 },
@@ -695,7 +713,14 @@ return 0.05 / d;
     receiver.recv().expect("map callback dropped").expect("mapping readback failed");
 
     let view = slice.get_mapped_range().expect("getting mapped range failed");
-    let ao: &[f32] = bytemuck::cast_slice(&view);
+    let mut ao = Vec::with_capacity((WIDTH * HEIGHT) as usize);
+    for y in 0..HEIGHT {
+        let row_start = (y * readback_row_bytes) as usize;
+        for x in 0..WIDTH {
+            let offset = row_start + (x * 2) as usize;
+            ao.push(f32::from(view[offset]) / 255.0);
+        }
+    }
     for (idx, &val) in ao.iter().enumerate() {
         assert!(val.is_finite() && (0.0..=1.0).contains(&val), "pixel {idx} invalid AO: {val}");
     }
