@@ -3,13 +3,6 @@ import atmosphere;
 import clouds;
 import noise;
 
-static const uint2 bayerOffsets[4] = {
-    uint2(0u, 0u),
-    uint2(1u, 1u),
-    uint2(1u, 0u),
-    uint2(0u, 1u),
-};
-
 static const float lightStepDistancesKm[6] = {
     0.06,
     0.14,
@@ -74,10 +67,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    let subOffset = bayerOffsets[cloudUniforms.frameIndex & 3u];
-    let halfCoord = min(id.xy * 2u + subOffset, cloudUniforms.historySize - 1u);
-
-    let fullBase = halfCoord * 2u;
+    let fullBase = id.xy * 2u;
     let maxFull = int2(cloudUniforms.fullSize) - 1;
     let d00 = depthTexture.Load(int3(min(int2(fullBase + uint2(0u, 0u)), maxFull), 0));
     let d10 = depthTexture.Load(int3(min(int2(fullBase + uint2(1u, 0u)), maxFull), 0));
@@ -89,7 +79,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    let uv = (float2(halfCoord) + 0.5) / float2(cloudUniforms.historySize);
+    let uv = (float2(id.xy) + 0.5) / float2(cloudUniforms.traceSize);
     let rayDir = cloudUniforms.reconstructViewRay(uv);
     let originKm = float3(
         cloudUniforms.cameraPosition.x * 0.001,
@@ -105,9 +95,8 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     }
 
     let marchLen = tEnd - tStart;
-    let baseStep = marchLen / 64.0;
-    let stbnFrame = cloudUniforms.frameIndex >> 2u;
-    let jitter = stbnScalar(stbnScalarTex, int2(halfCoord), stbnFrame);
+    let baseStep = marchLen / 48.0;
+    let jitter = stbnScalar(stbnScalarTex, int2(id.xy), cloudUniforms.frameIndex);
     var t = tStart + jitter * baseStep;
 
     let windKm = cloudUniforms.windOffset * 0.001;
@@ -124,20 +113,17 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     var transmittance = 1.0;
     var weightedDist = 0.0;
     var weightSum = 0.0;
-    var emptySteps = 0;
 
-    for (int step = 0; step < 64; step++)
+    for (int step = 0; step < 48; step++)
     {
         if (t >= tEnd || transmittance < 0.01)
         {
             break;
         }
-        let skipping = emptySteps > 2;
-        let stepLen = skipping ? baseStep * 1.5 : baseStep;
-        let dt = min(stepLen, tEnd - t);
+        let dt = min(baseStep, tEnd - t);
         let sampleT = t + 0.5 * dt;
         let samplePos = originKm + rayDir * sampleT;
-        let useDetail = sampleT < 24.0;
+        let useDetail = sampleT < 26.0;
 
         float heightFraction;
         let sigma = sampleCloudDensity(
@@ -154,13 +140,6 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 
         if (sigma > 1e-4)
         {
-            if (skipping)
-            {
-                emptySteps = 0;
-                t = max(t - baseStep * 0.5, tStart);
-                continue;
-            }
-            emptySteps = 0;
             let lightDepth = marchLightOpticalDepth(
                 samplePos,
                 sunDir,
@@ -175,10 +154,6 @@ void computeMain(uint3 id : SV_DispatchThreadID)
             weightedDist += stepWeight * sampleT;
             weightSum += stepWeight;
             transmittance *= stepTransmittance;
-        }
-        else
-        {
-            emptySteps += 1;
         }
 
         t += dt;

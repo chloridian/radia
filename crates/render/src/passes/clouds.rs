@@ -275,7 +275,7 @@ impl CloudResources {
             return Ok(false);
         }
         let half_size = half_resolution(width, height);
-        let trace_size = half_resolution(half_size[0], half_size[1]);
+        let trace_size = half_size;
         let reservation = memory.reserve(
             CLOUD_TARGETS_LABEL,
             MemoryCategory::RenderTargets,

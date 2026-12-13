@@ -1,13 +1,6 @@
 import common;
 import clouds;
 
-static const uint2 bayerOffsets[4] = {
-    uint2(0u, 0u),
-    uint2(1u, 1u),
-    uint2(1u, 0u),
-    uint2(0u, 1u),
-};
-
 [[vk::binding(0, 0)]] ConstantBuffer<CloudUniforms> cloudUniforms;
 [[vk::binding(1, 0)]] Texture2D<float4> traceTex;
 [[vk::binding(2, 0)]] Texture2D<float4> historyRead;
@@ -23,8 +16,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    let traceCoord = min(id.xy / 2u, cloudUniforms.traceSize - 1u);
-    let fresh = traceTex.Load(int3(int2(traceCoord), 0));
+    let fresh = traceTex.Load(int3(int2(id.xy), 0));
 
     if (cloudUniforms.resetHistory != 0u)
     {
@@ -56,7 +48,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         [unroll]
         for (int dx = -1; dx <= 1; dx++)
         {
-            let sampleCoord = clamp(int2(traceCoord) + int2(dx, dy), int2(0), maxTrace);
+            let sampleCoord = clamp(int2(id.xy) + int2(dx, dy), int2(0), maxTrace);
             let s = traceTex.Load(int3(sampleCoord, 0));
             moment1 += s;
             moment2 += s * s;
@@ -65,13 +57,11 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     let mean = moment1 * (1.0 / 9.0);
     let variance = max(moment2 * (1.0 / 9.0) - mean * mean, float4(0.0));
     let stddev = sqrt(variance);
-    let clampMin = max(mean - stddev * 2.25, float4(0.0));
-    let clampMax = mean + stddev * 2.25;
+    let clampMin = max(mean - stddev * 2.0, float4(0.0));
+    let clampMax = mean + stddev * 2.0;
 
     let rawHistory = historyRead.SampleLevel(clampSampler, prevUv, 0.0);
     let clampedHistory = clamp(rawHistory, clampMin, clampMax);
-    let subOffset = bayerOffsets[cloudUniforms.frameIndex & 3u];
-    let isFreshPixel = all((id.xy & 1u) == subOffset);
-    let resolved = isFreshPixel ? lerp(clampedHistory, fresh, 0.12) : clampedHistory;
+    let resolved = lerp(clampedHistory, fresh, 0.10);
     historyWrite.Store(id.xy, resolved);
 }
