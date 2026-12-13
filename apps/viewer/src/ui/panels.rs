@@ -149,7 +149,7 @@ fn settings_editor(
         ui.end_row();
 
         ui.label("EV100");
-        ui.add(Slider::new(&mut render.ev100, f32_range(&EV100)).step_by(0.1));
+        ui.add(Slider::new(&mut render.exposure.ev100, f32_range(&EV100)).step_by(0.1));
         ui.end_row();
 
         ui.label("View mode");
