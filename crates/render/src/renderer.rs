@@ -45,7 +45,7 @@ use crate::{
         },
         ibl::{
             BRDF_LUT_SIZE, CAPTURE_SLICE_FACES, ENV_CUBE_FACES, ENV_CUBE_SIZE, EnvironmentMap,
-            IBL_WORKGROUP_SIZE, IblDirty, IblEnsureOutcome, IblEnvUpdate, IblError,
+            IBL_WORKGROUP_SIZE, IblCadence, IblDirty, IblEnsureOutcome, IblEnvUpdate, IblError,
             IblOpaqueBindings, IblSlice, SkyIblResources, env_cube_mip_size,
         },
         shadows::{
@@ -991,11 +991,14 @@ impl Renderer {
         } else {
             self.atmosphere.prepare(sun_dir, solar_irradiance, altitude_km, view_projection)
         };
+        let ibl_cadence =
+            if capture.is_some() { IblCadence::Immediate } else { IblCadence::TimeSliced };
         let ibl_dirty = self.ibl.prepare(
             sun_dir,
             solar_irradiance,
             environment.hdri_intensity,
             environment.hdri_rotation_degrees,
+            ibl_cadence,
         );
         let temporal_frame = self.shadow_frame_index % 64;
         if shadows_active {

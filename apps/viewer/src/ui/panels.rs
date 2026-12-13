@@ -431,9 +431,10 @@ mod tests {
                 benchmark_running: false,
             };
             let mut output = None;
-            drop(context.run_ui(egui::RawInput::default(), |ui| {
+            let mut full_output = context.run_ui(egui::RawInput::default(), |ui| {
                 output = Some(show_panels(ui, &panels, &mut picker));
-            }));
+            });
+            full_output.textures_delta.clear();
             let actions = output.expect("panel did not run").actions;
             assert!(
                 actions.is_empty(),

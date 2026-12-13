@@ -845,11 +845,14 @@ impl Viewer {
                 if self.benchmark.is_running() {
                     return;
                 }
-                let resume_scale = self
-                    .scene_default_time_of_day
-                    .map(|tod| tod.scale)
-                    .filter(|&scale| scale != 0.0)
-                    .unwrap_or(self.last_nonzero_time_scale);
+                let resume_scale = if self.last_nonzero_time_scale != 0.0 {
+                    self.last_nonzero_time_scale
+                } else {
+                    self.scene_default_time_of_day
+                        .map(|tod| tod.scale)
+                        .filter(|&scale| scale != 0.0)
+                        .unwrap_or(1.0)
+                };
                 if let Err(error) = apply_time_of_day_change(
                     &mut self.scene_time_of_day,
                     &mut self.last_time_of_day_step,
