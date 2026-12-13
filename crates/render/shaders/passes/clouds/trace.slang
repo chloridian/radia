@@ -192,7 +192,9 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     if (transmittance < 0.999)
     {
         let avgDistKm = weightSum > 1e-5 ? (weightedDist / weightSum) : tStart;
-        let aerialFade = 1.0 - exp(-avgDistKm * 0.018);
+        let distanceFade = smoothstep(105.0, 28.0, avgDistKm);
+        let effectiveTransmittance = lerp(1.0, transmittance, distanceFade);
+        let aerialFade = saturate(1.0 - exp(-avgDistKm * 0.026));
         let r = clampAtmosphereRadius(bottomRadius + atmosphereUniforms.cameraAltitudeKm);
         let dirLocal = float3(
             dot(rayDir, atmosphereUniforms.skyViewBasisX),
@@ -200,8 +202,9 @@ void computeMain(uint3 id : SV_DispatchThreadID)
             dot(rayDir, atmosphereUniforms.skyViewBasisZ));
         let skyUv = fromUnitToSubUvs(skyViewDirToUv(r, dirLocal), skyViewDims);
         let skyColor = skyViewLut.SampleLevel(clampSampler, skyUv, 0.0).rgb;
-        let opacity = 1.0 - transmittance;
-        inScatter = lerp(inScatter, skyColor * opacity, saturate(aerialFade * 0.85));
+        let opacity = 1.0 - effectiveTransmittance;
+        inScatter = lerp(inScatter * distanceFade, skyColor * opacity, aerialFade);
+        transmittance = effectiveTransmittance;
     }
 
     traceOut.Store(id.xy, float4(clamp(inScatter, 0.0, maxRadiance), saturate(transmittance)));

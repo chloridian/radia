@@ -8,10 +8,10 @@ public static const float cloudTopKm = 4.5;
 public static const float cloudBottomRadius = bottomRadius + cloudBottomKm;
 public static const float cloudTopRadius = bottomRadius + cloudTopKm;
 public static const float cloudThicknessKm = cloudTopKm - cloudBottomKm;
-public static const float cloudShapeScaleKm = 0.11;
-public static const float cloudDetailScaleKm = 0.95;
-public static const float cloudWeatherScaleKm = 0.03;
-public static const float cloudExtinctionPerKm = 18.0;
+public static const float cloudShapeScaleKm = 0.085;
+public static const float cloudDetailScaleKm = 0.85;
+public static const float cloudWeatherScaleKm = 0.009;
+public static const float cloudExtinctionPerKm = 22.0;
 
 public struct CloudUniforms
 {
@@ -150,8 +150,13 @@ public float sampleCloudDensityCoarse(
         return 0.0;
     }
 
-    let weatherUv = (planetPosKm.xz + windKm.xz * 0.35) * cloudWeatherScaleKm;
-    let weather = weatherTex.SampleLevel(repeatSampler, weatherUv, 0.0);
+    let baseWeatherUv = (planetPosKm.xz + windKm.xz * 0.35) * cloudWeatherScaleKm;
+    let weatherA = weatherTex.SampleLevel(repeatSampler, baseWeatherUv, 0.0);
+    let rotWeatherUv = float2(
+        baseWeatherUv.x * 0.8 - baseWeatherUv.y * 0.6,
+        baseWeatherUv.x * 0.6 + baseWeatherUv.y * 0.8) * 2.13 + float2(0.37, 0.71);
+    let weatherB = weatherTex.SampleLevel(repeatSampler, rotWeatherUv, 0.0);
+    let weather = lerp(weatherA, weatherB, 0.35);
 
     let shapePos = float3(
         planetPosKm.x + windKm.x,
@@ -194,8 +199,13 @@ public float sampleCloudDensity(
         return 0.0;
     }
 
-    let weatherUv = (planetPosKm.xz + windKm.xz * 0.35) * cloudWeatherScaleKm;
-    let weather = weatherTex.SampleLevel(repeatSampler, weatherUv, 0.0);
+    let baseWeatherUv = (planetPosKm.xz + windKm.xz * 0.35) * cloudWeatherScaleKm;
+    let weatherA = weatherTex.SampleLevel(repeatSampler, baseWeatherUv, 0.0);
+    let rotWeatherUv = float2(
+        baseWeatherUv.x * 0.8 - baseWeatherUv.y * 0.6,
+        baseWeatherUv.x * 0.6 + baseWeatherUv.y * 0.8) * 2.13 + float2(0.37, 0.71);
+    let weatherB = weatherTex.SampleLevel(repeatSampler, rotWeatherUv, 0.0);
+    let weather = lerp(weatherA, weatherB, 0.35);
 
     let shapePos = float3(
         planetPosKm.x + windKm.x,
@@ -224,7 +234,7 @@ public float sampleCloudDensity(
         let detail = detailTex.SampleLevel(repeatSampler, detailPos * cloudDetailScaleKm, 0.0);
         let detailFbm = detail.r * 0.625 + detail.g * 0.25 + detail.b * 0.125;
         let detailModifier = lerp(detailFbm, 1.0 - detailFbm, saturate(heightFraction * 8.0));
-        cloud = saturate(remap(cloud, detailModifier * 0.26, 1.0, 0.0, 1.0));
+        cloud = saturate(remap(cloud, detailModifier * 0.34, 1.0, 0.0, 1.0));
     }
 
     let densityProfile = lerp(0.7, 1.3, weather.b);
