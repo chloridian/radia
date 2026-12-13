@@ -1214,14 +1214,17 @@ impl Renderer {
             Vec::new()
         };
         let bloom_active = !bloom_sizes.is_empty();
-        let flare_sun_color = if equirect
-            || environment.sun.illuminance <= 0.0
-            || !environment.celestial_bodies.has_lit_body()
-        {
-            Vec3::ZERO
-        } else {
-            sun_transmittance(altitude_km, sun_dir.y) * environment.sun.color.max(Vec3::ZERO)
-        };
+        let exposed_sun =
+            environment.sun.illuminance.max(0.0) * SOLAR_EXPOSURE_SCALE * settings.exposure();
+        let flare_sun_color =
+            if equirect || exposed_sun <= 0.0 || !environment.celestial_bodies.has_lit_body() {
+                Vec3::ZERO
+            } else {
+                let brightness = exposed_sun / (exposed_sun + 0.5);
+                sun_transmittance(altitude_km, sun_dir.y)
+                    * environment.sun.color.max(Vec3::ZERO)
+                    * brightness
+            };
         let lens_flare_params = LensFlareParams::project(
             view_projection,
             sun_dir,

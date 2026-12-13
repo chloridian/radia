@@ -152,10 +152,30 @@ pub enum SkyBodies {
 impl SkyBodies {
     #[must_use]
     pub fn from_scene(iter: impl IntoIterator<Item = CelestialBody>) -> Self {
+        let mut lit = [None; MAX_CELESTIAL_BODIES];
+        let mut lit_count = 0;
+        let mut unlit = [None; MAX_CELESTIAL_BODIES];
+        let mut unlit_count = 0;
+        for body in iter {
+            if body.lit {
+                if lit_count < MAX_CELESTIAL_BODIES {
+                    lit[lit_count] = Some(body);
+                    lit_count += 1;
+                }
+            } else if unlit_count < MAX_CELESTIAL_BODIES {
+                unlit[unlit_count] = Some(body);
+                unlit_count += 1;
+            }
+        }
         let mut bodies = [None; MAX_CELESTIAL_BODIES];
         let mut count = 0;
-        for body in iter.into_iter().take(MAX_CELESTIAL_BODIES) {
-            bodies[count] = Some(body);
+        for body in lit[..lit_count]
+            .iter()
+            .chain(&unlit[..unlit_count])
+            .flatten()
+            .take(MAX_CELESTIAL_BODIES)
+        {
+            bodies[count] = Some(*body);
             count += 1;
         }
         Self::Scene { bodies, count }
@@ -677,5 +697,19 @@ mod tests {
                 "{elevation_degrees} {azimuth_degrees}: {to_light}"
             );
         }
+    }
+
+    #[test]
+    fn sky_bodies_from_scene_preserves_lit_body_when_over_limit() {
+        let mut input =
+            vec![
+                CelestialBody { direction: Vec3::X, angular_diameter_degrees: 1.0, lit: false };
+                MAX_CELESTIAL_BODIES
+            ];
+        input.push(CelestialBody { direction: Vec3::Y, angular_diameter_degrees: 2.0, lit: true });
+        let bodies = SkyBodies::from_scene(input);
+        assert!(bodies.has_lit_body());
+        let expected = 2.0_f32.to_radians() * 0.5;
+        assert!((bodies.lit_angular_radius_radians() - expected).abs() < 1e-6);
     }
 }

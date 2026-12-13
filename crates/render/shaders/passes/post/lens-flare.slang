@@ -34,6 +34,7 @@ float sampleSunOcclusion()
     let maxCoord = int2(params.depthSize) - int2(1, 1);
     let centerPixel = params.sunScreenUv * dims;
     var visible = 0.0;
+    var sampled = 0.0;
     for (uint i = 0u; i < 9u; i++)
     {
         let samplePixel = centerPixel + occlusionOffsets[i] * occlusionRadiusPixels;
@@ -44,8 +45,13 @@ float sampleSunOcclusion()
         let coord = clamp(int2(samplePixel), int2(0, 0), maxCoord);
         let depth = sceneDepth.Load(int3(coord, 0));
         visible += depth <= skyDepthThreshold ? 1.0 : 0.0;
+        sampled += 1.0;
     }
-    return visible * (1.0 / 9.0);
+    if (sampled <= 0.0)
+    {
+        return 1.0;
+    }
+    return visible / sampled;
 }
 
 float apertureDistance(float2 offset)
