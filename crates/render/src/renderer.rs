@@ -60,6 +60,7 @@ use crate::{
             SKY_MODE_PROCEDURAL, SKY_VIEW_SIZE, SKY_WORKGROUP_SIZE, SOLAR_EXPOSURE_SCALE,
             SkyParams, TRANSMITTANCE_SIZE, camera_altitude_km, sun_transmittance,
         },
+        stbn::{StbnError, StbnResources},
         taa::{
             HistoryClamp, ScalarTaaHistory, ScalarTaaHistoryError, ScalarTaaParams,
             TAA_WORKGROUP_SIZE, TemporalBlend, camera_jumped,
@@ -129,6 +130,8 @@ enum DrawError {
     Ibl(#[from] IblError),
     #[error(transparent)]
     Gtao(#[from] GtaoError),
+    #[error(transparent)]
+    Stbn(#[from] StbnError),
 }
 
 struct ShadowMapTargets {
@@ -323,6 +326,7 @@ struct ShadowMaskBindings<'a> {
     contact_id: Option<PooledTextureId>,
     contact_view: &'a wgpu::TextureView,
     raw_shadow: &'a PooledView,
+    stbn_scalar: &'a wgpu::TextureView,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -379,6 +383,7 @@ pub(crate) struct Renderer {
     gtao_uniforms: wgpu::Buffer,
     gtao_taa_uniforms: wgpu::Buffer,
     gtao: GtaoResources,
+    stbn: StbnResources,
     exposure: ExposureResources,
     bloom: BloomResources,
     shadow_sampler: wgpu::Sampler,
@@ -579,6 +584,7 @@ impl Renderer {
             gtao_uniforms,
             gtao_taa_uniforms,
             gtao,
+            stbn: StbnResources::default(),
             exposure,
             bloom,
             shadow_sampler,
@@ -776,6 +782,8 @@ impl Renderer {
         self.atmosphere.release(&mut self.memory, last_submitted);
         self.ibl.release(&mut self.memory, last_submitted);
         self.gtao.release(&mut self.memory, last_submitted);
+        self.stbn.release(&mut self.memory, last_submitted);
+        self.tone_map_groups.clear();
         self.gtao_prefilter_groups.clear();
         self.gtao_main_groups.clear();
         self.gtao_taa_groups.clear();
@@ -940,6 +948,12 @@ impl Renderer {
         let altitude_km = camera_altitude_km(target.camera.position.y);
         let solar_irradiance =
             environment.sun.color * environment.sun.illuminance * SOLAR_EXPOSURE_SCALE;
+        let stbn_created = self.stbn.ensure(gpu, &mut self.memory)?;
+        if stbn_created {
+            self.shadow_mask_groups.clear();
+            self.gtao_main_groups.clear();
+            self.tone_map_groups.clear();
+        }
         let atmosphere_created = self.atmosphere.ensure(
             gpu,
             &mut self.memory,
@@ -1822,7 +1836,9 @@ impl Renderer {
         if let Some(depth_pooled) = depth_pooled
             && let Some(targets) = gtao_targets
         {
-            if let Some(depth_normals_pooled) = depth_normals_pooled {
+            if let Some(depth_normals_pooled) = depth_normals_pooled
+                && let Some(stbn_vec2) = self.stbn.vec2_view()
+            {
                 let main_group = self
                     .gtao_main_groups
                     .entry(depth_normals_pooled.id)
@@ -1833,6 +1849,7 @@ impl Renderer {
                             &self.gtao_uniforms,
                             self.gtao.point_sampler(),
                             &depth_normals_pooled.view,
+                            stbn_vec2,
                         )
                     })
                     .clone();
@@ -1896,6 +1913,7 @@ impl Renderer {
                 .and_then(|slot| views.get(slot))
             && let Some(depth_pooled) = depth_pooled
             && let Some(depth_normals_pooled) = depth_normals_pooled
+            && let Some(stbn_scalar) = self.stbn.scalar_view()
             && let Some(taa_views) =
                 self.shadow_taa_history.views(&raw_shadow_pooled.view, &depth_pooled.view)
         {
@@ -1917,6 +1935,7 @@ impl Renderer {
                     contact_id,
                     contact_view,
                     raw_shadow: raw_shadow_pooled,
+                    stbn_scalar,
                 },
             );
             shadow_mask_group.get_or_init(|| mask_group);
@@ -2047,7 +2066,9 @@ impl Renderer {
             );
             lens_flare_group.get_or_init(|| group);
         }
-        if let Some(pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot)) {
+        if let Some(pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot))
+            && let Some(stbn_scalar) = self.stbn.scalar_view()
+        {
             let bloom_pooled =
                 bloom_mips.first().and_then(|&mip| plan.slot(mip)).and_then(|slot| views.get(slot));
             let flare_pooled =
@@ -2062,6 +2083,7 @@ impl Renderer {
                 pooled,
                 bloom_pooled,
                 flare_pooled,
+                stbn_scalar,
             );
             tone_map_group.get_or_init(|| group);
         }
@@ -2756,6 +2778,10 @@ fn cached_shadow_mask_group(
                         binding: 8,
                         resource: wgpu::BindingResource::TextureView(&bindings.depth_normals.view),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: wgpu::BindingResource::TextureView(bindings.stbn_scalar),
+                    },
                 ],
             })
         })
@@ -2892,6 +2918,7 @@ fn cached_tone_map_group(
     scene: &PooledView,
     bloom_mip0: Option<&PooledView>,
     lens_flare: Option<&PooledView>,
+    stbn_scalar: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     let key = ToneMapGroupKey {
         scene: scene.id,
@@ -2931,6 +2958,10 @@ fn cached_tone_map_group(
                     wgpu::BindGroupEntry {
                         binding: 5,
                         resource: exposure_state.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(stbn_scalar),
                     },
                 ],
             })

@@ -1,4 +1,5 @@
 import common;
+import noise;
 import shadows;
 
 struct ShadowMaskParams
@@ -24,8 +25,6 @@ struct ShadowMaskParams
 static const float2x2 fibonacciStep = float2x2(
     -0.737368878, -0.675490294,
     0.675490294, -0.737368878);
-static const float ignFrameOffset = 5.588238;
-static const float3 ignMagic = float3(0.06711056, 0.00583715, 52.9829189);
 
 [[vk::binding(0, 0)]] ConstantBuffer<Frame> frame;
 [[vk::binding(1, 0)]] ConstantBuffer<ShadowUniforms> shadowUniforms;
@@ -36,6 +35,7 @@ static const float3 ignMagic = float3(0.06711056, 0.00583715, 52.9829189);
 [[vk::binding(6, 0)]] Texture2D<float4> contactShadowMap;
 [[vk::binding(7, 0)]] [format("r32f")] WTexture2D<float> destinationShadow;
 [[vk::binding(8, 0)]] Texture2D<float4> depthNormals;
+[[vk::binding(9, 0)]] Texture3D<float> stbnScalarTex;
 
 float3 reconstructWorldPosition(int2 coord, float z, float2 dims)
 {
@@ -43,14 +43,6 @@ float3 reconstructWorldPosition(int2 coord, float z, float2 dims)
     let ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let homogeneous = mul(maskParams.invViewProjection, float4(ndc, z, 1.0));
     return homogeneous.xyz / homogeneous.w;
-}
-
-float2 firstSampleDirection(int2 coord)
-{
-    let pixel = float2(coord) + float(shadowUniforms.temporalFrame) * ignFrameOffset;
-    let noise = frac(ignMagic.z * frac(dot(pixel, ignMagic.xy)));
-    let angle = noise * 2.0 * pi;
-    return float2(cos(angle), sin(angle));
 }
 
 float sampleCascadePcss(
@@ -165,7 +157,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     var shadow = 1.0;
     if (viewDepth > 0.0 && viewDepth < maxDistance)
     {
-        let firstDirection = firstSampleDirection(coord);
+        let firstDirection = stbnUnitVec2(stbnScalarTex, coord, shadowUniforms.temporalFrame);
         let cascade = shadowUniforms.selectCascade(viewDepth);
         let blend = shadowUniforms.cascadeBlendWeight(viewDepth, cascade);
         var cascadeShadow = sampleCascadePcss(worldPosition, normal, toLight, cascade, firstDirection);

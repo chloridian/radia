@@ -157,6 +157,16 @@ impl Layouts {
             },
             count: None,
         };
+        let compute_unfilterable_texture_3d = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        };
         let compute_depth_array = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -260,6 +270,16 @@ impl Layouts {
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let fragment_unfilterable_texture_3d = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
                 view_dimension: wgpu::TextureViewDimension::D3,
                 multisampled: false,
             },
@@ -377,6 +397,7 @@ impl Layouts {
                     compute_texture(6, wgpu::TextureSampleType::Float { filterable: false }),
                     compute_storage_texture(7, SHADOW_MASK),
                     compute_texture(8, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_unfilterable_texture_3d(9),
                 ],
             ),
             exposure_histogram: layout(
@@ -410,6 +431,7 @@ impl Layouts {
                     fragment_filtering_sampler(3),
                     fragment_uniform(4),
                     fragment_storage(5),
+                    fragment_unfilterable_texture_3d(6),
                 ],
             ),
             copy: layout("copy", &[texture(true, None), sampler]),
@@ -472,6 +494,7 @@ impl Layouts {
                     compute_storage_texture(3, GTAO_AO_FORMAT),
                     compute_storage_texture(4, GTAO_EDGES_FORMAT),
                     compute_texture(5, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_unfilterable_texture_3d(6),
                 ],
             ),
             gtao_denoise: layout(

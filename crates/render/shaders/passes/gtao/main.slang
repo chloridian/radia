@@ -1,14 +1,13 @@
 import common;
 import gtao;
+import noise;
 
 static const float xeGtaoPi = 3.14159265358979323846;
 static const float xeGtaoPiHalf = 1.57079632679489661923;
-static const uint hilbertWidth = 64u;
 static const float skyDepthThreshold = 65500.0;
 static const float pixelTooCloseThreshold = 1.3;
 static const float fp32DepthBiasScale = 0.99999;
 static const float goldenRatioConjugate = 0.6180339887498948482;
-static const float2 r2Alpha = float2(0.75487766624669276, 0.56984029099805327);
 static const float minViewNormalDot = 0.05;
 
 [[vk::binding(1, 0)]] Texture2D<float> viewDepth;
@@ -16,6 +15,7 @@ static const float minViewNormalDot = 0.05;
 [[vk::binding(3, 0)]] [format("r32f")] WTexture2D<float> destinationAo;
 [[vk::binding(4, 0)]] [format("r32ui")] WTexture2D<uint> destinationEdges;
 [[vk::binding(5, 0)]] Texture2D<float4> depthNormals;
+[[vk::binding(6, 0)]] Texture3D<float2> stbnVec2Tex;
 
 float3 viewspacePosition(float2 screenPosition, float viewspaceDepth)
 {
@@ -68,37 +68,6 @@ float fastAcos(float inputX)
     var result = -0.156583 * x + 1.570796;
     result *= fastSqrt(max(1.0 - x, 0.0));
     return inputX >= 0.0 ? result : 3.141593 - result;
-}
-
-uint hilbertIndex(uint2 position)
-{
-    var x = position.x & (hilbertWidth - 1u);
-    var y = position.y & (hilbertWidth - 1u);
-    var index = 0u;
-    for (uint level = hilbertWidth / 2u; level > 0u; level >>= 1u)
-    {
-        let regionX = (x & level) > 0u ? 1u : 0u;
-        let regionY = (y & level) > 0u ? 1u : 0u;
-        index += level * level * ((3u * regionX) ^ regionY);
-        if (regionY == 0u)
-        {
-            if (regionX == 1u)
-            {
-                x = (hilbertWidth - 1u) - x;
-                y = (hilbertWidth - 1u) - y;
-            }
-            let temp = x;
-            x = y;
-            y = temp;
-        }
-    }
-    return index;
-}
-
-float2 spatioTemporalNoise(uint2 pixelCoord)
-{
-    let index = hilbertIndex(pixelCoord) + 288u * (params.noiseIndex & 63u);
-    return frac(0.5 + float(index) * r2Alpha);
 }
 
 void outputWorkingTerm(uint2 pixelCoord, float visibility)
@@ -157,7 +126,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     var visibility = saturate((10.0 - screenspaceRadius) / 100.0) * 0.5;
     let minStep = pixelTooCloseThreshold / screenspaceRadius;
 
-    let localNoise = spatioTemporalNoise(pixelCoord);
+    let localNoise = stbnVec2(stbnVec2Tex, int2(pixelCoord), params.noiseIndex);
     let noiseSlice = localNoise.x;
     let noiseSample = localNoise.y;
     let maxMip = float(params.maxMip);
