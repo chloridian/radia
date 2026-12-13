@@ -13,6 +13,7 @@ use crate::{
 pub(crate) const TAA_WORKGROUP_SIZE: u32 = 8;
 pub(crate) const TAA_HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
 pub(crate) const LINEAR_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
+pub(crate) const HDR_TAA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const DEFAULT_DISOCCLUSION_THRESHOLD: f32 = 0.02;
 
 const CAMERA_JUMP_DISTANCE_SQ: f32 = 4.0;
@@ -31,6 +32,152 @@ pub(crate) enum HistoryClamp {
 pub(crate) struct TemporalBlend {
     pub(crate) alpha: f32,
     pub(crate) clamp: HistoryClamp,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub(crate) struct TaaParams {
+    pub(crate) inv_unjittered_view_projection: [[f32; 4]; 4],
+    pub(crate) prev_unjittered_view_projection: [[f32; 4]; 4],
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) reset: u32,
+    pub(crate) _pad: u32,
+}
+
+impl TaaParams {
+    #[must_use]
+    pub(crate) fn new(
+        inv_unjittered_view_projection: Mat4,
+        prev_unjittered_view_projection: Mat4,
+        width: u32,
+        height: u32,
+        reset: bool,
+    ) -> Self {
+        Self {
+            inv_unjittered_view_projection: inv_unjittered_view_projection.to_cols_array_2d(),
+            prev_unjittered_view_projection: prev_unjittered_view_projection.to_cols_array_2d(),
+            width,
+            height,
+            reset: u32::from(reset),
+            _pad: 0,
+        }
+    }
+}
+
+pub(crate) struct TaaViews<'a> {
+    pub(crate) current_color: &'a wgpu::TextureView,
+    pub(crate) depth: &'a wgpu::TextureView,
+    pub(crate) velocity: &'a wgpu::TextureView,
+    pub(crate) prev_history: &'a wgpu::TextureView,
+    pub(crate) linear_sampler: &'a wgpu::Sampler,
+    pub(crate) curr_history: &'a wgpu::TextureView,
+}
+
+impl TaaViews<'_> {
+    #[must_use]
+    pub(crate) fn create_bind_group(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        uniforms: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        let texture = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("hdr taa"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                texture(1, self.current_color),
+                texture(2, self.depth),
+                texture(3, self.velocity),
+                texture(4, self.prev_history),
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(self.linear_sampler),
+                },
+                texture(6, self.curr_history),
+            ],
+        })
+    }
+}
+
+pub(crate) struct TaaHistory {
+    targets: Option<PingPongTargets>,
+    write_index: usize,
+    needs_reset: bool,
+}
+
+impl TaaHistory {
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self { targets: None, write_index: 0, needs_reset: true }
+    }
+
+    pub(crate) fn ensure(
+        &mut self,
+        gpu: &Gpu,
+        memory: &mut GpuMemory,
+        last_submitted: GpuSerial,
+        width: u32,
+        height: u32,
+    ) -> Result<bool, ScalarTaaHistoryError> {
+        if let Some(targets) = &self.targets
+            && targets.width == width
+            && targets.height == height
+        {
+            return Ok(false);
+        }
+        let next =
+            PingPongTargets::new(gpu, memory, "hdr taa history", HDR_TAA_FORMAT, width, height)?;
+        if let Some(old) = self.targets.replace(next) {
+            memory.release_after(old.reservation, last_submitted);
+        }
+        self.write_index = 0;
+        self.needs_reset = true;
+        Ok(true)
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        self.needs_reset = true;
+    }
+
+    pub(crate) fn take_reset(&mut self) -> bool {
+        mem::take(&mut self.needs_reset)
+    }
+
+    pub(crate) fn release(&mut self, memory: &mut GpuMemory, after: GpuSerial) -> bool {
+        let released = self.targets.take().is_some_and(|old| {
+            memory.release_after(old.reservation, after);
+            true
+        });
+        self.write_index = 0;
+        self.needs_reset = true;
+        released
+    }
+
+    pub(crate) fn advance(&mut self) {
+        self.write_index = 1 - self.write_index;
+    }
+
+    #[must_use]
+    pub(crate) fn read_index(&self) -> usize {
+        1 - self.write_index
+    }
+
+    #[must_use]
+    pub(crate) fn write_index(&self) -> usize {
+        self.write_index
+    }
+
+    #[must_use]
+    pub(crate) fn views(&self) -> Option<(&wgpu::TextureView, &wgpu::TextureView)> {
+        let targets = self.targets.as_ref()?;
+        Some((targets.views.get(self.read_index())?, targets.views.get(self.write_index)?))
+    }
 }
 
 #[repr(C)]

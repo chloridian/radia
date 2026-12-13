@@ -24,7 +24,7 @@ use crate::{
             ShadowMaskParams, ShadowUniforms,
         },
         sky::AtmosphereUniforms,
-        taa::ScalarTaaParams,
+        taa::{ScalarTaaParams, TaaParams},
     },
     renderer::FrameUniforms,
     scene::{GpuInstance, GpuMaterial},
@@ -259,7 +259,10 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
                 depth_size
             }),
         ),
-        ("ToneMapParams", layout!(ToneMapParams { bloom_intensity, lens_flare_intensity })),
+        (
+            "ToneMapParams",
+            layout!(ToneMapParams { bloom_intensity, lens_flare_intensity, taa_sharpness }),
+        ),
         (
             "AtmosphereUniforms",
             layout!(AtmosphereUniforms {
@@ -302,6 +305,16 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
                 reset_history,
                 enabled,
                 shadow_extent_km
+            }),
+        ),
+        (
+            "TaaParams",
+            layout!(TaaParams {
+                inv_unjittered_view_projection,
+                prev_unjittered_view_projection,
+                width,
+                height,
+                reset
             }),
         ),
         (

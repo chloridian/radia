@@ -10,7 +10,7 @@ use crate::{
         ibl::IBL_LUT_FORMAT,
         shadows::ContactShadowParams,
         sky::ATMOSPHERE_LUT_FORMAT,
-        taa::{LINEAR_DEPTH_FORMAT, TAA_HISTORY_FORMAT},
+        taa::{HDR_TAA_FORMAT, LINEAR_DEPTH_FORMAT, TAA_HISTORY_FORMAT},
     },
     scene::VertexAttributes,
     shader::{self, Program, ShaderError, Sources},
@@ -71,6 +71,7 @@ pub(crate) struct Layouts {
     pub(crate) gtao_main: wgpu::BindGroupLayout,
     pub(crate) gtao_denoise: wgpu::BindGroupLayout,
     pub(crate) scalar_taa: wgpu::BindGroupLayout,
+    pub(crate) hdr_taa: wgpu::BindGroupLayout,
     pub(crate) sky_transmittance: wgpu::BindGroupLayout,
     pub(crate) sky_multiscatter: wgpu::BindGroupLayout,
     pub(crate) sky_view: wgpu::BindGroupLayout,
@@ -559,6 +560,18 @@ impl Layouts {
                     compute_storage_texture(8, LINEAR_DEPTH_FORMAT),
                 ],
             ),
+            hdr_taa: layout(
+                "hdr taa",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_texture(2, wgpu::TextureSampleType::Depth),
+                    compute_texture(3, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_texture(4, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_filtering_sampler(5),
+                    compute_storage_texture(6, HDR_TAA_FORMAT),
+                ],
+            ),
             sky_transmittance: layout(
                 "sky transmittance",
                 &[compute_storage_texture(0, ATMOSPHERE_LUT_FORMAT)],
@@ -741,6 +754,7 @@ pub(crate) struct Pipelines {
     pub(crate) gtao_main: wgpu::ComputePipeline,
     pub(crate) gtao_denoise_final: wgpu::ComputePipeline,
     pub(crate) scalar_taa: wgpu::ComputePipeline,
+    pub(crate) hdr_taa: wgpu::ComputePipeline,
     pub(crate) sky_transmittance: wgpu::ComputePipeline,
     pub(crate) sky_multiscatter: wgpu::ComputePipeline,
     pub(crate) sky_view: wgpu::ComputePipeline,
@@ -782,6 +796,7 @@ impl Pipelines {
             "gtao_main",
             "gtao_denoise_final",
             "scalar_taa",
+            "hdr_taa",
             "sky_transmittance",
             "sky_multiscatter",
             "sky_view",
@@ -848,6 +863,7 @@ pub(crate) fn build(
     let shadow_mask_module = compile(device, sources, &shader::SHADOWS_MASK)?;
     let shadow_denoise_module = compile(device, sources, &shader::SHADOWS_DENOISE)?;
     let scalar_taa_module = compile(device, sources, &shader::TAA)?;
+    let hdr_taa_module = compile(device, sources, &shader::POST_TAA)?;
     let sky_transmittance_module = compile(device, sources, &shader::SKY_TRANSMITTANCE)?;
     let sky_multiscatter_module = compile(device, sources, &shader::SKY_MULTISCATTER)?;
     let sky_view_module = compile(device, sources, &shader::SKY_VIEW)?;
@@ -911,6 +927,7 @@ pub(crate) fn build(
     let gtao_denoise_layout =
         pipeline_layout(device, "gtao denoise", &[Some(&layouts.gtao_denoise)]);
     let scalar_taa_layout = pipeline_layout(device, "scalar taa", &[Some(&layouts.scalar_taa)]);
+    let hdr_taa_layout = pipeline_layout(device, "hdr taa", &[Some(&layouts.hdr_taa)]);
     let sky_transmittance_layout =
         pipeline_layout(device, "sky transmittance", &[Some(&layouts.sky_transmittance)]);
     let sky_multiscatter_layout =
@@ -1255,6 +1272,7 @@ pub(crate) fn build(
             "computeMain",
         ),
         scalar_taa: compute("scalar taa", &scalar_taa_layout, &scalar_taa_module, "computeMain"),
+        hdr_taa: compute("hdr taa", &hdr_taa_layout, &hdr_taa_module, "computeMain"),
         sky_transmittance: compute(
             "sky transmittance",
             &sky_transmittance_layout,

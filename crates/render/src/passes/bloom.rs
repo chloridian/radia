@@ -126,7 +126,8 @@ impl LensFlareParams {
 pub(crate) struct ToneMapParams {
     pub(crate) bloom_intensity: f32,
     pub(crate) lens_flare_intensity: f32,
-    pub(crate) _pad: [f32; 2],
+    pub(crate) taa_sharpness: f32,
+    pub(crate) _pad: f32,
 }
 
 pub(crate) struct BloomResources {
