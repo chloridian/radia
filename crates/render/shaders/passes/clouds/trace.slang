@@ -105,8 +105,9 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     }
 
     let marchLen = tEnd - tStart;
-    let baseStep = marchLen / 48.0;
-    let jitter = stbnScalar(stbnScalarTex, int2(halfCoord), cloudUniforms.frameIndex);
+    let baseStep = marchLen / 64.0;
+    let stbnFrame = cloudUniforms.frameIndex >> 2u;
+    let jitter = stbnScalar(stbnScalarTex, int2(halfCoord), stbnFrame);
     var t = tStart + jitter * baseStep;
 
     let windKm = cloudUniforms.windOffset * 0.001;
@@ -125,15 +126,18 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     var weightSum = 0.0;
     var emptySteps = 0;
 
-    for (int step = 0; step < 48; step++)
+    for (int step = 0; step < 64; step++)
     {
         if (t >= tEnd || transmittance < 0.01)
         {
             break;
         }
-        let stepLen = emptySteps > 2 ? baseStep * 1.5 : baseStep;
+        let skipping = emptySteps > 2;
+        let stepLen = skipping ? baseStep * 1.5 : baseStep;
         let dt = min(stepLen, tEnd - t);
-        let samplePos = originKm + rayDir * (t + 0.5 * dt);
+        let sampleT = t + 0.5 * dt;
+        let samplePos = originKm + rayDir * sampleT;
+        let useDetail = sampleT < 24.0;
 
         float heightFraction;
         let sigma = sampleCloudDensity(
@@ -145,11 +149,17 @@ void computeMain(uint3 id : SV_DispatchThreadID)
             detailTex,
             weatherTex,
             repeatSampler,
-            true,
+            useDetail,
             heightFraction);
 
         if (sigma > 1e-4)
         {
+            if (skipping)
+            {
+                emptySteps = 0;
+                t = max(t - baseStep * 0.5, tStart);
+                continue;
+            }
             emptySteps = 0;
             let lightDepth = marchLightOpticalDepth(
                 samplePos,
@@ -162,7 +172,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
             let stepTransmittance = exp(-sigma * dt);
             let stepWeight = transmittance * (1.0 - stepTransmittance);
             inScatter += stepWeight * (direct + ambient);
-            weightedDist += stepWeight * t;
+            weightedDist += stepWeight * sampleT;
             weightSum += stepWeight;
             transmittance *= stepTransmittance;
         }

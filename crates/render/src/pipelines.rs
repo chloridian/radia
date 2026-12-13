@@ -439,7 +439,15 @@ impl Layouts {
                     fragment_storage(3),
                 ],
             ),
-            lens_flare: layout("lens flare", &[fragment_uniform(0), fragment_depth_texture(1)]),
+            lens_flare: layout(
+                "lens flare",
+                &[
+                    fragment_uniform(0),
+                    fragment_depth_texture(1),
+                    fragment_filterable_texture(2),
+                    fragment_filtering_sampler(3),
+                ],
+            ),
             tone_map: layout(
                 "tone map",
                 &[

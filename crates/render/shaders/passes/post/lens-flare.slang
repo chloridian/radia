@@ -27,6 +27,8 @@ struct LensFlareParams
 
 [[vk::binding(0, 0)]] ConstantBuffer<LensFlareParams> params;
 [[vk::binding(1, 0)]] DepthTexture2D sceneDepth;
+[[vk::binding(2, 0)]] Texture2D<float4> cloudHistory;
+[[vk::binding(3, 0)]] SamplerState cloudSampler;
 
 float sampleSunOcclusion()
 {
@@ -47,11 +49,15 @@ float sampleSunOcclusion()
         visible += depth <= skyDepthThreshold ? 1.0 : 0.0;
         sampled += 1.0;
     }
+    let cloudTransmittance = cloudHistory.SampleLevel(
+        cloudSampler,
+        clamp(params.sunScreenUv, float2(0.0), float2(1.0)),
+        0.0).a;
     if (sampled <= 0.0)
     {
-        return 1.0;
+        return cloudTransmittance;
     }
-    return visible / sampled;
+    return (visible / sampled) * cloudTransmittance;
 }
 
 float apertureDistance(float2 offset)

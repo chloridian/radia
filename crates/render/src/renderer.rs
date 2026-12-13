@@ -410,7 +410,7 @@ pub(crate) struct Renderer {
     pool: TexturePool,
     exposure_histogram_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     bloom_groups: HashMap<(usize, PooledTextureId, bool), wgpu::BindGroup>,
-    lens_flare_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    lens_flare_groups: HashMap<(PooledTextureId, Option<usize>), wgpu::BindGroup>,
     tone_map_groups: HashMap<ToneMapGroupKey, wgpu::BindGroup>,
     copy_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     hiz_builds: HashMap<(PooledTextureId, PooledTextureId), HiZBuild>,
@@ -819,6 +819,7 @@ impl Renderer {
         self.gtao.release(&mut self.memory, last_submitted);
         self.stbn.release(&mut self.memory, last_submitted);
         self.tone_map_groups.clear();
+        self.lens_flare_groups.clear();
         self.gtao_prefilter_groups.clear();
         self.gtao_main_groups.clear();
         self.gtao_taa_groups.clear();
@@ -990,6 +991,7 @@ impl Renderer {
             self.shadow_mask_groups.clear();
             self.gtao_main_groups.clear();
             self.tone_map_groups.clear();
+            self.lens_flare_groups.clear();
         }
         let atmosphere_created = self.atmosphere.ensure(
             gpu,
@@ -1023,6 +1025,7 @@ impl Renderer {
         };
         if atmosphere_created || ibl_outcome.targets_created || clouds_noise_created {
             self.shadow_groups.clear();
+            self.lens_flare_groups.clear();
         }
         let equirect = self.ibl.is_equirectangular();
         let clouds_active = view_mode == ViewMode::Lit && !equirect && environment.clouds.is_some();
@@ -1038,6 +1041,7 @@ impl Renderer {
             )?;
             if created {
                 self.shadow_groups.clear();
+                self.lens_flare_groups.clear();
             }
             created
         } else {
@@ -2018,7 +2022,7 @@ impl Renderer {
         for id in self.pool.drain_freed() {
             self.exposure_histogram_groups.remove(&id);
             self.bloom_groups.retain(|&(_, tex_id, _), _| tex_id != id);
-            self.lens_flare_groups.remove(&id);
+            self.lens_flare_groups.retain(|&(tex_id, _), _| tex_id != id);
             self.tone_map_groups.retain(|key, _| {
                 key.scene != id && key.bloom != Some(id) && key.lens_flare != Some(id)
             });
@@ -2407,13 +2411,25 @@ impl Renderer {
                 bloom_pass_groups[slot].get_or_init(|| group);
             }
         }
-        if lens_flare_active && let Some(pooled) = depth_pooled {
+        if lens_flare_active
+            && let Some(pooled) = depth_pooled
+            && let Some(cloud_noise) = self.clouds.noise()
+        {
+            let (cloud_key, cloud_view) =
+                if clouds_active && let Some(cloud_targets) = self.clouds.targets() {
+                    (Some(cloud_write_index), &cloud_targets.history_views[cloud_write_index])
+                } else {
+                    (None, &cloud_noise.fallback_cloud_view)
+                };
             let group = cached_lens_flare_group(
                 &mut self.lens_flare_groups,
                 &gpu.device,
                 &self.layouts.lens_flare,
                 &self.bloom,
                 pooled,
+                cloud_key,
+                cloud_view,
+                &cloud_noise.clamp_sampler,
             );
             lens_flare_group.get_or_init(|| group);
         }
@@ -3330,14 +3346,17 @@ fn cached_bloom_group(
 }
 
 fn cached_lens_flare_group(
-    groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
+    groups: &mut HashMap<(PooledTextureId, Option<usize>), wgpu::BindGroup>,
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     bloom: &BloomResources,
     depth: &PooledView,
+    cloud_key: Option<usize>,
+    cloud_view: &wgpu::TextureView,
+    cloud_sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     groups
-        .entry(depth.id)
+        .entry((depth.id, cloud_key))
         .or_insert_with(|| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("lens flare"),
@@ -3350,6 +3369,14 @@ fn cached_lens_flare_group(
                     wgpu::BindGroupEntry {
                         binding: 1,
                         resource: wgpu::BindingResource::TextureView(&depth.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(cloud_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(cloud_sampler),
                     },
                 ],
             })

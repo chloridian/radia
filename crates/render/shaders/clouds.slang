@@ -115,7 +115,7 @@ public bool intersectCloudShell(float3 origin, float3 dir, out float tStart, out
         }
     }
 
-    tEnd = min(tEnd, tStart + 64.0);
+    tEnd = min(tEnd, tStart + 44.0);
     return tEnd > tStart + 1e-3;
 }
 

@@ -47,8 +47,8 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    var nMin = fresh;
-    var nMax = fresh;
+    var moment1 = float4(0.0);
+    var moment2 = float4(0.0);
     let maxTrace = int2(cloudUniforms.traceSize) - 1;
     [unroll]
     for (int dy = -1; dy <= 1; dy++)
@@ -58,14 +58,20 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         {
             let sampleCoord = clamp(int2(traceCoord) + int2(dx, dy), int2(0), maxTrace);
             let s = traceTex.Load(int3(sampleCoord, 0));
-            nMin = min(nMin, s);
-            nMax = max(nMax, s);
+            moment1 += s;
+            moment2 += s * s;
         }
     }
+    let mean = moment1 * (1.0 / 9.0);
+    let variance = max(moment2 * (1.0 / 9.0) - mean * mean, float4(0.0));
+    let stddev = sqrt(variance);
+    let clampMin = max(mean - stddev * 2.25, float4(0.0));
+    let clampMax = mean + stddev * 2.25;
 
-    let history = clamp(historyRead.SampleLevel(clampSampler, prevUv, 0.0), nMin, nMax);
+    let rawHistory = historyRead.SampleLevel(clampSampler, prevUv, 0.0);
+    let clampedHistory = clamp(rawHistory, clampMin, clampMax);
     let subOffset = bayerOffsets[cloudUniforms.frameIndex & 3u];
     let isFreshPixel = all((id.xy & 1u) == subOffset);
-    let resolved = isFreshPixel ? lerp(history, fresh, 0.35) : history;
+    let resolved = isFreshPixel ? lerp(clampedHistory, fresh, 0.12) : clampedHistory;
     historyWrite.Store(id.xy, resolved);
 }
