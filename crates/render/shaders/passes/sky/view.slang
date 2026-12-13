@@ -2,6 +2,7 @@ import common;
 import atmosphere;
 
 static const uint skyViewSteps = 32u;
+static const float sunHorizonPenumbra = 0.015;
 
 [[vk::binding(0, 0)]] ConstantBuffer<AtmosphereUniforms> atmosphereUniforms;
 [[vk::binding(1, 0)]] Texture2D<float4> transmittanceLut;
@@ -63,8 +64,9 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         let up = p / max(sampleRadius, 1e-6);
         let sunCos = dot(up, sunDirection);
         let sunTransmittance = sampleTransmittanceLut(transmittanceLut, lutSampler, sampleRadius, sunCos);
-        let planetHit = raySphereIntersectNearest(p, sunDirection, bottomRadius);
-        let sunVisibility = planetHit < 0.0 ? 1.0 : 0.0;
+        let horizonCos = -sqrt(max(sampleRadius * sampleRadius - bottomRadius * bottomRadius, 0.0))
+            / max(sampleRadius, 1e-6);
+        let sunVisibility = smoothstep(horizonCos - sunHorizonPenumbra, horizonCos + sunHorizonPenumbra, sunCos);
         let multiscatter = sampleMultiscatterLut(multiscatterLut, lutSampler, sampleRadius, sunCos);
 
         let phaseScattering = medium.scatteringRayleigh * phaseRayleigh + medium.scatteringMie * phaseMie;

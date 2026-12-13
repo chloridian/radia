@@ -4,13 +4,16 @@ import fullscreen;
 
 static const float3 limbDarkeningU = float3(0.70, 0.83, 0.96);
 static const float limbDarkeningExponent = 0.7;
-static const float sunDiscPeakRadiance = 32.0;
+static const float sunDiscPeakWorldRadiance = 1.25e6;
 static const float3 sunDiscWarmTint = float3(1.0, 0.97, 0.91);
 static const float innerCoronaScale = 0.0034;
 static const float3 innerCoronaTint = float3(1.0, 0.95, 0.87);
 static const float broadAureoleG = 0.85;
 static const float broadAureoleScale = 0.034;
 static const float3 broadAureoleTint = float3(1.0, 0.97, 0.91);
+static const float aureoleForwardFadeEnd = 0.35;
+static const float aureoleHorizonFadeStart = -0.04;
+static const float aureoleHorizonFadeEnd = 0.06;
 static const float3 unlitDiscRadiance = float3(0.42, 0.43, 0.46);
 static const uint maxCelestialBodies = 4u;
 
@@ -62,12 +65,18 @@ float3 evaluateCelestialBody(
 
     if (lit && cosAngle > 0.0 && atmosphereUniforms.aureoleIntensity > 0.0)
     {
-        let exposedLight = transmittance * irradiance * exposure;
-        let innerPhase = cornetteShanksPhase(cosAngle, atmosphereUniforms.aureoleG);
-        let broadPhase = cornetteShanksPhase(cosAngle, broadAureoleG);
-        let corona = innerCoronaTint * (innerPhase * innerCoronaScale);
-        let broad = broadAureoleTint * (broadPhase * broadAureoleScale);
-        contribution += exposedLight * (corona + broad) * atmosphereUniforms.aureoleIntensity;
+        let forwardFade = smoothstep(0.0, aureoleForwardFadeEnd, cosAngle);
+        let horizonFade = smoothstep(aureoleHorizonFadeStart, aureoleHorizonFadeEnd, bodyDirection.y);
+        let fade = forwardFade * horizonFade;
+        if (fade > 0.0)
+        {
+            let exposedLight = transmittance * irradiance * exposure;
+            let innerPhase = cornetteShanksPhase(cosAngle, atmosphereUniforms.aureoleG);
+            let broadPhase = cornetteShanksPhase(cosAngle, broadAureoleG);
+            let corona = innerCoronaTint * (innerPhase * innerCoronaScale);
+            let broad = broadAureoleTint * (broadPhase * broadAureoleScale);
+            contribution += exposedLight * (corona + broad) * (atmosphereUniforms.aureoleIntensity * fade);
+        }
     }
 
     let cosRadius = cos(angularRadius);
@@ -82,8 +91,8 @@ float3 evaluateCelestialBody(
         {
             let limb = spectralLimbDarkening(mu);
             let solidAngle = pi * angularRadius * angularRadius;
-            let exposedDisc = transmittance * (irradiance / max(solidAngle, 1e-10)) * exposure;
-            let cappedDisc = softCapRadiance(exposedDisc, sunDiscPeakRadiance);
+            let worldDisc = transmittance * (irradiance / max(solidAngle, 1e-10));
+            let cappedDisc = softCapRadiance(worldDisc, sunDiscPeakWorldRadiance) * exposure;
             contribution += cappedDisc * limb * sunDiscWarmTint * edgeAntialias;
         }
         else

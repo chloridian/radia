@@ -8,6 +8,12 @@ use crate::frame::SurfaceSize;
 pub const RENDER_SIDE: RangeInclusive<u32> = 256..=4096;
 pub const RENDER_SCALE: RangeInclusive<f64> = 0.5..=2.0;
 pub const EV100: RangeInclusive<f64> = -10.0..=24.0;
+pub const EXPOSURE_COMPENSATION: RangeInclusive<f64> = -8.0..=8.0;
+pub const EXPOSURE_MIN_EV: RangeInclusive<f64> = -10.0..=20.0;
+pub const EXPOSURE_MAX_EV: RangeInclusive<f64> = -10.0..=24.0;
+pub const EXPOSURE_LOW_PERCENT: RangeInclusive<f64> = 0.0..=0.95;
+pub const EXPOSURE_HIGH_PERCENT: RangeInclusive<f64> = 0.05..=1.0;
+pub const EXPOSURE_SPEED: RangeInclusive<f64> = 0.1..=20.0;
 pub const SUN_ELEVATION_DEGREES: RangeInclusive<f64> = -90.0..=90.0;
 pub const SUN_AZIMUTH_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
 pub const DEFAULT_SUN_ANGULAR_DIAMETER_DEGREES: f32 = 0.533;
@@ -16,6 +22,7 @@ pub const ILLUMINANCE: RangeInclusive<f64> = 0.0..=200_000.0;
 pub const HDRI_INTENSITY: RangeInclusive<f64> = 0.0..=100_000.0;
 pub const HDRI_ROTATION_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
 const SATURATION_EXPOSURE_SCALE: f32 = 1.2;
+const AUTO_PRE_EXPOSURE_EV100: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ToneMapper {
@@ -304,10 +311,97 @@ pub struct LensFlareSettings {
     pub intensity: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExposureMode {
+    #[default]
+    Auto,
+    Manual,
+}
+
+impl Enumeration for ExposureMode {
+    const NAMES: &'static [(&'static str, Self)] =
+        &[("auto", Self::Auto), ("manual", Self::Manual)];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MeteringMode {
+    #[default]
+    CenterWeighted,
+    Average,
+}
+
+impl MeteringMode {
+    pub(crate) fn shader_value(self) -> u32 {
+        match self {
+            Self::CenterWeighted => 0,
+            Self::Average => 1,
+        }
+    }
+}
+
+impl Enumeration for MeteringMode {
+    const NAMES: &'static [(&'static str, Self)] =
+        &[("center_weighted", Self::CenterWeighted), ("average", Self::Average)];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ExposureSettings {
+    pub mode: ExposureMode,
+    pub metering: MeteringMode,
+    pub ev100: f32,
+    pub compensation: f32,
+    pub min_ev: f32,
+    pub max_ev: f32,
+    pub low_percent: f32,
+    pub high_percent: f32,
+    pub speed_up: f32,
+    pub speed_down: f32,
+}
+
+impl ExposureSettings {
+    #[must_use]
+    pub fn pre_ev100(&self) -> f32 {
+        match self.mode {
+            ExposureMode::Auto => AUTO_PRE_EXPOSURE_EV100,
+            ExposureMode::Manual => self.ev100,
+        }
+    }
+
+    #[must_use]
+    pub fn pre_exposure(&self) -> f32 {
+        1.0 / (SATURATION_EXPOSURE_SCALE * 2f32.powf(self.pre_ev100()))
+    }
+
+    #[must_use]
+    pub fn clamped_ev_bounds(&self) -> (f32, f32) {
+        let min_ev = self.min_ev;
+        let max_ev = self.max_ev.max(min_ev);
+        (min_ev, max_ev)
+    }
+
+    #[must_use]
+    pub fn clamped_percentiles(&self) -> (f32, f32) {
+        let low = self.low_percent.clamp(0.0, 0.95);
+        let high = self.high_percent.clamp((low + 0.05).min(1.0), 1.0);
+        (low, high)
+    }
+
+    #[must_use]
+    pub fn target_ev100(&self, average_ev100: f32) -> f32 {
+        let (min_ev, max_ev) = self.clamped_ev_bounds();
+        (average_ev100 - self.compensation).clamp(min_ev, max_ev)
+    }
+
+    #[must_use]
+    pub fn post_exposure_scale(pre_ev100: f32, current_ev100: f32) -> f32 {
+        (pre_ev100 - current_ev100).exp2()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RenderSettings {
     pub tone_mapper: ToneMapper,
-    pub ev100: f32,
+    pub exposure: ExposureSettings,
     pub view_mode: ViewMode,
     pub shadow: ShadowSettings,
     pub ao: AoSettings,
@@ -319,7 +413,7 @@ pub struct RenderSettings {
 impl RenderSettings {
     #[must_use]
     pub fn exposure(&self) -> f32 {
-        1.0 / (SATURATION_EXPOSURE_SCALE * 2f32.powf(self.ev100))
+        self.exposure.pre_exposure()
     }
 }
 
@@ -392,7 +486,62 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
             0.0..=1.0,
             |s| &mut s.lens_flare.intensity,
         ),
-        CVar::float("r.exposure.ev100", "Exposure as EV100.", EV100, |s| &mut s.ev100),
+        CVar::enumeration("r.exposure.mode", "Exposure control mode: auto or manual.", |s| {
+            &mut s.exposure.mode
+        }),
+        CVar::enumeration(
+            "r.exposure.metering",
+            "Auto exposure metering weight: center_weighted or average.",
+            |s| &mut s.exposure.metering,
+        ),
+        CVar::float(
+            "r.exposure.ev100",
+            "Manual exposure and pre-exposure reference as EV100.",
+            EV100,
+            |s| &mut s.exposure.ev100,
+        ),
+        CVar::float(
+            "r.exposure.compensation",
+            "Auto exposure bias in EV; positive values brighten the image.",
+            EXPOSURE_COMPENSATION,
+            |s| &mut s.exposure.compensation,
+        ),
+        CVar::float(
+            "r.exposure.min_ev",
+            "Lowest EV100 auto exposure can adapt down to.",
+            EXPOSURE_MIN_EV,
+            |s| &mut s.exposure.min_ev,
+        ),
+        CVar::float(
+            "r.exposure.max_ev",
+            "Highest EV100 auto exposure can adapt up to.",
+            EXPOSURE_MAX_EV,
+            |s| &mut s.exposure.max_ev,
+        ),
+        CVar::float(
+            "r.exposure.low_percent",
+            "Lower histogram percentile excluded from the auto exposure mean.",
+            EXPOSURE_LOW_PERCENT,
+            |s| &mut s.exposure.low_percent,
+        ),
+        CVar::float(
+            "r.exposure.high_percent",
+            "Upper histogram percentile excluded from the auto exposure mean.",
+            EXPOSURE_HIGH_PERCENT,
+            |s| &mut s.exposure.high_percent,
+        ),
+        CVar::float(
+            "r.exposure.speed_up",
+            "Eye adaptation rate in EV per second when adapting from dark to bright.",
+            EXPOSURE_SPEED,
+            |s| &mut s.exposure.speed_up,
+        ),
+        CVar::float(
+            "r.exposure.speed_down",
+            "Eye adaptation rate in EV per second when adapting from bright to dark.",
+            EXPOSURE_SPEED,
+            |s| &mut s.exposure.speed_down,
+        ),
         CVar::enumeration(
             "r.view_mode",
             "What the frame shows: the lit image or one debug view.",
@@ -765,5 +914,59 @@ mod tests {
         assert!(bodies.has_lit_body());
         let expected = 2.0_f32.to_radians() * 0.5;
         assert!((bodies.lit_angular_radius_radians() - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn exposure_bounds_and_percentiles_clamp_inverted_ranges() {
+        let inverted = ExposureSettings {
+            min_ev: 12.0,
+            max_ev: 4.0,
+            low_percent: 0.80,
+            high_percent: 0.20,
+            ..ExposureSettings::default()
+        };
+        assert_eq!(inverted.clamped_ev_bounds(), (12.0, 12.0));
+        let (low, high) = inverted.clamped_percentiles();
+        assert!((low - 0.80).abs() < 1e-6);
+        assert!((high - 0.85).abs() < 1e-6);
+        assert!(low < high);
+
+        let high_edge = ExposureSettings {
+            low_percent: 0.95,
+            high_percent: 0.10,
+            ..ExposureSettings::default()
+        };
+        assert_eq!(high_edge.clamped_percentiles(), (0.95, 1.0));
+    }
+
+    #[test]
+    fn exposure_compensation_brightens_and_scales_consistently() {
+        let settings = ExposureSettings {
+            ev100: 15.0,
+            compensation: 1.0,
+            min_ev: 1.0,
+            max_ev: 16.0,
+            ..ExposureSettings::default()
+        };
+        let target_ev = settings.target_ev100(15.0);
+        assert!((target_ev - 14.0).abs() < 1e-6);
+
+        let scale = ExposureSettings::post_exposure_scale(settings.pre_ev100(), target_ev);
+        let combined = settings.pre_exposure() * scale;
+        let direct = ExposureSettings { mode: ExposureMode::Manual, ev100: target_ev, ..settings }
+            .pre_exposure();
+        assert!((combined - direct).abs() < 1e-9);
+
+        let manual = ExposureSettings { mode: ExposureMode::Manual, ev100: 24.0, ..settings };
+        assert_eq!(manual.pre_ev100(), 24.0);
+        let auto_high_manual =
+            ExposureSettings { mode: ExposureMode::Auto, ev100: 24.0, ..settings };
+        assert_eq!(auto_high_manual.pre_ev100(), AUTO_PRE_EXPOSURE_EV100);
+        assert!(auto_high_manual.pre_exposure() > 1e-3);
+
+        let clamped_low = settings.target_ev100(-2.0);
+        assert_eq!(clamped_low, 1.0);
+        let clamped_high = ExposureSettings { compensation: -4.0, ..settings }.target_ev100(15.0);
+        assert_eq!(clamped_high, 16.0);
     }
 }

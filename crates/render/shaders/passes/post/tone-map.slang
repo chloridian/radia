@@ -50,6 +50,7 @@ struct ToneMapParams
 [[vk::binding(2, 1)]] Texture2D<float4> lensFlare;
 [[vk::binding(3, 1)]] SamplerState postSampler;
 [[vk::binding(4, 1)]] ConstantBuffer<ToneMapParams> toneMapParams;
+[[vk::binding(5, 1)]] StructuredBuffer<ExposureState> exposureState;
 
 float3 srgbEncode(float3 color)
 {
@@ -122,7 +123,7 @@ float4 fragmentMain(FullscreenOutput input) : SV_Target
     switch (frame.viewMode)
     {
     case ViewMode.Lit:
-        var hdr = texel.rgb;
+        var hdr = texel.rgb * exposureState[0].exposureScale;
         if (toneMapParams.bloomIntensity > 0.0)
         {
             let bloomColor = bloom.SampleLevel(postSampler, input.uv, 0.0).rgb;

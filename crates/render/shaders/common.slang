@@ -32,6 +32,32 @@ public struct Frame
     public ToneMapper toneMapper;
 }
 
+public struct ExposureParams
+{
+    public uint width;
+    public uint height;
+    public uint meteringMode;
+    public uint reset;
+    public float preExposure;
+    public float preEv100;
+    public float compensation;
+    public float minEv;
+    public float maxEv;
+    public float lowPercent;
+    public float highPercent;
+    public float speedUp;
+    public float speedDown;
+    public float deltaSeconds;
+}
+
+public struct ExposureState
+{
+    public float exposureScale;
+    public float currentEv100;
+    public float targetEv100;
+    public uint initialized;
+}
+
 public struct Instance
 {
     public float4 row0;

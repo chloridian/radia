@@ -1034,6 +1034,8 @@ fn render_frame<O: Overlay>(
         settings: &frame.settings,
         environment: &frame.environment,
         render_size: frame.render_size,
+        delta_seconds: frame.delta_seconds,
+        reset_exposure: frame.reset_exposure,
     };
     let mut queries = active.timer.as_mut().and_then(GpuTimer::begin);
     let (mut encoder, mut capture) = active.renderer.record(

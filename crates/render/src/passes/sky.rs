@@ -446,10 +446,14 @@ impl AtmosphereResources {
         self.static_dirty = false;
         self.sky_view_dirty = false;
         self.aerial_dirty = false;
-        self.last_sun_dir = Some(sun_dir);
-        self.last_solar_irradiance = Some(solar_irradiance);
-        self.last_altitude_km = Some(altitude_km);
-        self.last_view_projection = Some(view_projection);
+        if sky_view {
+            self.last_sun_dir = Some(sun_dir);
+            self.last_solar_irradiance = Some(solar_irradiance);
+            self.last_altitude_km = Some(altitude_km);
+        }
+        if aerial {
+            self.last_view_projection = Some(view_projection);
+        }
 
         AtmosphereDirty { transmittance, sky_view, aerial }
     }
@@ -684,5 +688,33 @@ mod tests {
             sun_moved,
             AtmosphereDirty { transmittance: false, sky_view: true, aerial: true }
         );
+    }
+
+    #[test]
+    fn prepare_accumulates_small_sun_steps_until_threshold() {
+        let mut atmosphere = AtmosphereResources::default();
+        let irradiance = Vec3::splat(135_000.0);
+        let altitude = 0.002;
+        let camera =
+            Camera { position: Vec3::new(0.0, 2.0, 5.0), rotation: Quat::IDENTITY, fov_y: 1.0 };
+        let vp = camera.view_projection(16.0 / 9.0);
+
+        let initial_angle = 0.2_f32;
+        let sun_at = |angle: f32| Vec3::new(angle.cos(), angle.sin(), 0.0).normalize();
+        let first = atmosphere.prepare(sun_at(initial_angle), irradiance, altitude, vp);
+        assert!(first.sky_view);
+
+        let step = 3.6e-5_f32;
+        let mut angle = initial_angle;
+        let mut triggered_step = None;
+        for iteration in 1..=10 {
+            angle += step;
+            let dirty = atmosphere.prepare(sun_at(angle), irradiance, altitude, vp);
+            if dirty.sky_view {
+                triggered_step = Some(iteration);
+                break;
+            }
+        }
+        assert_eq!(triggered_step, Some(3));
     }
 }
