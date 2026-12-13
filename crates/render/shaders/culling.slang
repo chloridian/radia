@@ -38,6 +38,27 @@ public struct DrawIndexedIndirectArgs
     }
 }
 
+public struct DrawLists
+{
+    public RWStructuredBuffer<DrawIndexedIndirectArgs> draws;
+    public RWStructuredBuffer<Atomic<uint>> counts;
+    public uint stride;
+
+    public void emitCounted(uint list, DrawIndexedIndirectArgs draw)
+    {
+        let slot = counts[list].add(1u);
+        if (slot < stride)
+        {
+            draws[list * stride + slot] = draw;
+        }
+    }
+
+    public void writeSlot(uint list, uint id, DrawIndexedIndirectArgs draw)
+    {
+        draws[list * stride + id] = draw;
+    }
+}
+
 public static const uint flagMirrored = 1u << 0u;
 public static const uint flagResident = 1u << 2u;
 public static const uint flagDynamic = 1u << 3u;

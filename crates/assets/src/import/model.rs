@@ -135,7 +135,7 @@ fn compiled_model_bytes(model: &CompiledModel) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{assert_matches, fs};
 
     use png::{BitDepth, ColorType, Encoder};
     use serde_json::json;
@@ -240,7 +240,7 @@ mod tests {
         let err = importer
             .import_model(&asset(&path), &root, &cancel)
             .expect_err("canceled import must fail");
-        assert!(matches!(err, ImportError::Canceled));
+        assert_matches!(err, ImportError::Canceled);
     }
 
     #[test]

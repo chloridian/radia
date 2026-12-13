@@ -2,7 +2,7 @@ use std::{ops::AddAssign, time::Duration};
 
 const TIMESTAMPS_PER_PASS: usize = 2;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GpuCategory {
     Opaque,
     Transparent,
@@ -24,6 +24,7 @@ impl GpuCategory {
         Self::Other,
     ];
 
+    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Opaque => "Opaque",
@@ -37,13 +38,13 @@ impl GpuCategory {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuMarker {
     pub name: &'static str,
     pub category: GpuCategory,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PassStats {
     pub draw_calls: u32,
     pub batches: u32,
@@ -62,13 +63,13 @@ impl AddAssign for PassStats {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpuEntryKind {
     Pass(GpuCategory),
     Group,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuEntry {
     pub name: &'static str,
     pub kind: GpuEntryKind,
@@ -76,7 +77,7 @@ pub struct GpuEntry {
     pub stats: PassStats,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuPass {
     pub entry: GpuEntry,
     pub start: Duration,
@@ -84,6 +85,7 @@ pub struct GpuPass {
 }
 
 impl GpuPass {
+    #[must_use]
     pub fn category(&self) -> Option<GpuCategory> {
         match self.entry.kind {
             GpuEntryKind::Pass(category) => Some(category),
@@ -92,13 +94,14 @@ impl GpuPass {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuTimes {
     pub passes: Vec<GpuPass>,
     pub span: Duration,
 }
 
 impl GpuTimes {
+    #[must_use]
     pub fn from_timestamps(
         entries: &[GpuEntry],
         timestamps: &[u64],
@@ -150,7 +153,7 @@ impl GpuTimes {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GpuFrame {
     Unavailable,
     Pending,

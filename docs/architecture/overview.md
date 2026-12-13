@@ -1,4 +1,4 @@
-Radia's workspace crates each own their state, and no crate reaches into another's. `apps/viewer` is the only crate that knows about all the others, and it translates between them.
+The workspace crates each own their state, and no crate reaches into another's. `apps/viewer` is the only crate that knows about all the others, and it translates between them.
 
 ## Crates
 
@@ -16,8 +16,8 @@ Radia's workspace crates each own their state, and no crate reaches into another
 
 - `apps/viewer` depends on `assets`, `world`, `render`, `cvars`, `profiler` and `mcp`.
 - `render` depends on `cvars` and `profiler`.
-- `cvars` depends on no other Radia crate.
-- `world` depends on `assets` for the scene types it spawns, and `assets` depends on no other Radia crate.
+- `cvars` depends on no other workspace crate.
+- `world` depends on `assets` for the scene types it spawns, and `assets` depends on no other workspace crate.
 - `render` and `mcp` depend on neither `world` nor each other.
 
 `apps/viewer` does the translating. `apps/viewer/src/scene.rs` turns the `world::World` into `render::SceneData`, and `apps/viewer/src/mcp_bridge/` turns each `mcp::Request` into viewer, render or profiler actions.
@@ -54,15 +54,15 @@ Radia's workspace crates each own their state, and no crate reaches into another
 
 A project is a folder with exactly one `.proj` file, a YAML manifest with a `Title` (at most 128 bytes) and a `StartupScene` path relative to the folder. The manifest is at most 64 KiB, and aliases, anchors, merge keys, several documents and unknown fields are errors. `assets::Project::open` validates all of it before the viewer uses the project, and it accepts the folder or the `.proj` file.
 
-The project folder is the boundary for scenes: `open_scene` and the scene list only reach `.scn` files and models inside it. `StartupScene` names a `.scn` file, and it opens when Radia starts without `--scene` (short form `-s`).
+The project folder is the boundary for scenes: `open_scene` and the scene list only reach `.scn` files and models inside it. `StartupScene` names a `.scn` file, and it opens when the viewer starts without `--scene` (short form `-s`).
 
-`--proj <folder or .proj>` (short form `-p`) picks the project. Without it, every build opens the most recent entry in `recent_projects.json` in the cache folder (10 entries, 64 KiB). With no usable entry, Radia shows the built-in test scene and "No project open" in the side panel. An explicit `--proj` that fails to open is fatal; a failing recent project only logs.
+`--proj <folder or .proj>` (short form `-p`) picks the project. Without it, every build opens the most recent entry in `recent_projects.json` in the cache folder (10 entries, 64 KiB). With no usable entry, the viewer shows the built-in test scene and "No project open" in the side panel. An explicit `--proj` that fails to open is fatal; a failing recent project only logs.
 
-The side panel's **Open project…** button picks a folder through the OS dialog, and **Recent projects** reopens an entry. The dialog runs on its own thread, so Radia keeps drawing and cancelling changes nothing. The scene files thread then validates the folder, rescans the asset registry and reads the startup scene, and it replaces the open project only when all three succeed. A failure shows its error in the panel and keeps the current project and scene.
+The side panel's **Open project…** button picks a folder through the OS dialog, and **Recent projects** reopens an entry. The dialog runs on its own thread, so the viewer keeps drawing and cancelling changes nothing. The scene files thread then validates the folder, rescans the asset registry and reads the startup scene, and it replaces the open project only when all three succeed. A failure shows its error in the panel and keeps the current project and scene.
 
 ## Asset IDs
 
-Each glTF (`.gltf`, `.glb`) and HDR sky (`.hdr`, `.exr`) in a project has a sidecar `<file>.<ext>.meta`: YAML with `Id`, a UUID v4, and `Import`, the import settings, which are empty for now. The file is at most 16 KiB, aliases, anchors, merge keys and unknown fields are errors, and the `.meta` is committed and moves with its file. `assets::AssetRegistry::scan` builds the ID-to-path and path-to-ID maps on the scene files thread when a project opens. It reaches at most 65,536 assets and 16 folder levels, and it doesn't follow symlinks.
+Each glTF (`.gltf`, `.glb`) and HDR sky (`.hdr`, `.exr`) in a project has a sidecar `<file>.<ext>.meta`: YAML with `Id`, a UUID v4, and `Import`, the import settings, an empty mapping. The file is at most 16 KiB, aliases, anchors, merge keys and unknown fields are errors, and the `.meta` is committed and moves with its file. `assets::AssetRegistry::scan` builds the ID-to-path and path-to-ID maps on the scene files thread when a project opens. It reaches at most 65,536 assets and 16 folder levels, and it doesn't follow symlinks.
 
 | Case | Result |
 | --- | --- |
@@ -71,7 +71,7 @@ Each glTF (`.gltf`, `.glb`) and HDR sky (`.hdr`, `.exr`) in a project has a side
 | Damaged `.meta` | That asset has no ID and the error names the file. The file is never overwritten, because that would destroy an ID that scenes use |
 | Same `Id` in two files | Any reference to that ID fails and names both paths. Delete the `.meta` of the copy and reopen the project |
 
-A new `.meta` is written to a temporary file and hard-linked into place, so two Radia instances can't overwrite each other, and the one that loses rereads the winner's file. A folder that doesn't support hard links can't get new `.meta` files. Cache keys stay content-addressed: an ID only resolves to a path, and `Import` settings feed the product key's settings bytes.
+A new `.meta` is written to a temporary file and hard-linked into place, so two viewer instances can't overwrite each other, and the one that loses rereads the winner's file. A folder that doesn't support hard links can't get new `.meta` files. Cache keys stay content-addressed: an ID only resolves to a path, and `Import` settings feed the product key's settings bytes.
 
 A scene refers to models and the HDR sky by ID, and the registry resolves each ID to a file. An ID with no asset fails that model or sky with an error in the scene's error list, and the other models load.
 

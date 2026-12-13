@@ -3,20 +3,28 @@ use thiserror::Error;
 pub const MAX_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_LINES: usize = 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CfgLine<'a> {
     Section { first: &'a str, second: &'a str, line: usize },
     Entry { name: &'a str, value: &'a str, line: usize },
 }
 
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
+impl CfgLine<'_> {
+    pub(crate) fn line(&self) -> usize {
+        match *self {
+            Self::Section { line, .. } | Self::Entry { line, .. } => line,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{reason}")]
 pub(crate) struct CfgError {
     pub line: usize,
     pub reason: CfgReason,
 }
 
-#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub(crate) enum CfgReason {
     #[error("the file is longer than {MAX_BYTES} bytes")]
     TooLarge,
@@ -26,14 +34,6 @@ pub(crate) enum CfgReason {
     MalformedSection,
     #[error("the entry has no value")]
     MissingValue,
-}
-
-impl CfgLine<'_> {
-    pub(crate) fn line(&self) -> usize {
-        match *self {
-            Self::Section { line, .. } | Self::Entry { line, .. } => line,
-        }
-    }
 }
 
 pub(crate) fn parse(text: &str) -> Result<Vec<CfgLine<'_>>, CfgError> {

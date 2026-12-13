@@ -9,7 +9,7 @@ use thiserror::Error;
 use crate::{
     capture::{CaptureError, CaptureFormat},
     pass::PassEncoder,
-    resources::{GraphPassInfo, GraphTextureInfo},
+    resources::{GraphSnapshotPass, GraphSnapshotTexture},
     timing::FrameQueries,
 };
 
@@ -21,7 +21,7 @@ static NEXT_GRAPH: AtomicU32 = AtomicU32::new(1);
 type RecordRender<'a> = Box<dyn FnOnce(&mut PassEncoder<'_>, &PassResources<'_>) + 'a>;
 type RecordCompute<'a> = Box<dyn FnOnce(&mut wgpu::ComputePass<'_>, &PassResources<'_>) + 'a>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureDesc {
     pub width: u32,
     pub height: u32,
@@ -31,38 +31,38 @@ pub struct TextureDesc {
     pub layers: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureId {
     graph: u32,
     index: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum ColorLoad {
     Clear(wgpu::Color),
     Load,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct ColorTarget {
     pub texture: TextureId,
     pub load: ColorLoad,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum DepthLoad {
     Clear(f32),
     Load,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct DepthTarget {
     pub texture: TextureId,
     pub load: DepthLoad,
     pub layer: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct RenderPassDesc<'d> {
     pub marker: GpuMarker,
     pub color: &'d [ColorTarget],
@@ -70,20 +70,20 @@ pub struct RenderPassDesc<'d> {
     pub reads: &'d [TextureId],
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct ComputePassDesc<'d> {
     pub marker: GpuMarker,
     pub reads: &'d [TextureId],
     pub writes: &'d [TextureId],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphLimits {
     pub max_dimension: u32,
     pub max_array_layers: u32,
 }
 
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum GraphError {
     #[error("the graph has more than {MAX_PASSES} passes")]
     TooManyPasses,
@@ -117,6 +117,7 @@ pub struct PassResources<'r> {
 }
 
 impl PassResources<'_> {
+    #[must_use]
     pub fn view(&self, texture: TextureId) -> Option<&wgpu::TextureView> {
         if texture.graph != self.graph {
             return None;
@@ -124,6 +125,7 @@ impl PassResources<'_> {
         self.views.get(texture.index as usize)?.as_ref()
     }
 
+    #[must_use]
     pub fn texture(&self, texture: TextureId) -> Option<&wgpu::Texture> {
         if texture.graph != self.graph {
             return None;
@@ -132,13 +134,13 @@ impl PassResources<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SlotDesc {
     pub desc: TextureDesc,
     pub usage: wgpu::TextureUsages,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     slots: Vec<SlotDesc>,
     texture_slots: Vec<Option<usize>>,
@@ -147,25 +149,29 @@ pub struct Plan {
 }
 
 impl Plan {
+    #[must_use]
     pub fn slots(&self) -> &[SlotDesc] {
         &self.slots
     }
 
+    #[must_use]
     pub fn slot(&self, texture: TextureId) -> Option<usize> {
         self.texture_slots.get(texture.index as usize).copied().flatten()
     }
 
+    #[must_use]
     pub fn lifetime(&self, texture: TextureId) -> Option<(usize, usize)> {
         self.lifetimes.get(texture.index as usize).copied().flatten()
     }
 
+    #[must_use]
     pub fn last_write(&self, texture: TextureId) -> Option<usize> {
         self.last_writes.get(texture.index as usize).copied().flatten()
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CaptureTargetInfo {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResolvedCaptureTarget {
     pub(crate) texture_index: usize,
     pub(crate) last_write_pass: usize,
     pub(crate) width: u32,
@@ -183,13 +189,13 @@ pub(crate) struct CaptureCopy<'b> {
     pub(crate) height: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TextureKind {
     Temporary,
     Output,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 struct TextureNode {
     name: &'static str,
     desc: TextureDesc,
@@ -332,7 +338,7 @@ impl<'a> Graph<'a> {
         &self,
         plan: &Plan,
         name: &str,
-    ) -> Result<CaptureTargetInfo, CaptureError> {
+    ) -> Result<ResolvedCaptureTarget, CaptureError> {
         let Some((texture_index, node)) =
             self.textures.iter().enumerate().find(|(_, node)| node.name == name)
         else {
@@ -357,7 +363,7 @@ impl<'a> Graph<'a> {
                 format: node.desc.format,
             });
         };
-        Ok(CaptureTargetInfo {
+        Ok(ResolvedCaptureTarget {
             texture_index,
             last_write_pass,
             width: node.desc.width,
@@ -366,12 +372,15 @@ impl<'a> Graph<'a> {
         })
     }
 
-    pub(crate) fn describe(&self, plan: &Plan) -> (Vec<GraphTextureInfo>, Vec<GraphPassInfo>) {
+    pub(crate) fn describe(
+        &self,
+        plan: &Plan,
+    ) -> (Vec<GraphSnapshotTexture>, Vec<GraphSnapshotPass>) {
         let textures = self
             .textures
             .iter()
             .enumerate()
-            .map(|(index, node)| GraphTextureInfo {
+            .map(|(index, node)| GraphSnapshotTexture {
                 name: node.name,
                 width: node.desc.width,
                 height: node.desc.height,
@@ -406,7 +415,7 @@ impl<'a> Graph<'a> {
                     }
                 };
                 let reads = pass.reads.iter().map(|&id| name_of(id)).collect();
-                GraphPassInfo {
+                GraphSnapshotPass {
                     name: pass.marker.name,
                     category: pass.marker.category,
                     reads,

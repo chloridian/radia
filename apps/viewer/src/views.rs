@@ -10,7 +10,7 @@ pub const MIN_VIEW_FOV_DEGREES: f32 = 30.0;
 pub const MAX_VIEW_FOV_DEGREES: f32 = 100.0;
 const DEFAULT_CAMERA_NAME: &str = "Camera";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct View {
     pub name: String,
     pub position: Vec3,

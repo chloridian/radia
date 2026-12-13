@@ -21,11 +21,12 @@ pub(crate) const MAX_ILLUMINANCE: f32 = 200_000.0;
 pub(crate) const MAX_HDRI_INTENSITY: f32 = 100_000.0;
 pub(crate) const MAX_HDRI_ROTATION_DEGREES: f32 = 360.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Id(Uuid);
 
 impl Id {
+    #[must_use]
     pub fn generate() -> Self {
         Self(Uuid::new_v4())
     }
@@ -37,7 +38,7 @@ impl fmt::Display for Id {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "PascalCase")]
 pub struct SceneFile {
     pub scene_id: AssetId,
@@ -45,7 +46,16 @@ pub struct SceneFile {
     pub entities: Vec<Entity>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl SceneFile {
+    pub fn to_yaml(&self) -> Result<String, serde_saphyr::SerializeError> {
+        serde_saphyr::to_string_with_options(
+            self,
+            serde_saphyr::ser_options! { compact_list_indent: false },
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "PascalCase")]
 pub struct Entity {
     pub id: Id,
@@ -66,6 +76,7 @@ pub struct Entity {
 }
 
 impl Entity {
+    #[must_use]
     pub fn new(id: Id) -> Self {
         Self {
             id,
@@ -80,7 +91,7 @@ impl Entity {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "PascalCase")]
 pub struct Transform {
     #[serde(serialize_with = "flow")]
@@ -91,20 +102,20 @@ pub struct Transform {
     pub scale: [f32; 3],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "PascalCase")]
 pub struct Mesh {
     pub mesh_id: AssetId,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "PascalCase")]
 pub struct Camera {
     pub is_main: bool,
     pub fov: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "PascalCase")]
 pub struct DirectionalLight {
     #[serde(serialize_with = "flow")]
@@ -112,21 +123,12 @@ pub struct DirectionalLight {
     pub illuminance: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "PascalCase")]
 pub struct HdriSky {
     pub sky_id: AssetId,
     pub intensity: f32,
     pub rotation: f32,
-}
-
-impl SceneFile {
-    pub fn to_yaml(&self) -> Result<String, serde_saphyr::SerializeError> {
-        serde_saphyr::to_string_with_options(
-            self,
-            serde_saphyr::ser_options! { compact_list_indent: false },
-        )
-    }
 }
 
 fn flow<S: Serializer>(value: &[f32], serializer: S) -> Result<S::Ok, S::Error> {

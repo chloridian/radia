@@ -21,7 +21,7 @@ pub(crate) enum PoolError {
     Create { name: &'static str, error: String },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct PooledTextureId(u64);
 
 impl PooledTextureId {
@@ -52,12 +52,6 @@ pub(crate) struct TexturePool {
     frame: u64,
     next_id: PooledTextureId,
     freed: Vec<PooledTextureId>,
-}
-
-impl Default for TexturePool {
-    fn default() -> Self {
-        Self { textures: Vec::new(), frame: 0, next_id: PooledTextureId::FIRST, freed: Vec::new() }
-    }
 }
 
 impl TexturePool {
@@ -165,6 +159,12 @@ impl TexturePool {
                 index += 1;
             }
         }
+    }
+}
+
+impl Default for TexturePool {
+    fn default() -> Self {
+        Self { textures: Vec::new(), frame: 0, next_id: PooledTextureId::FIRST, freed: Vec::new() }
     }
 }
 

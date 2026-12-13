@@ -55,24 +55,24 @@ const GPU_LEGEND: [(&str, Color32); 7] = [
     (GpuCategory::Other.label(), palette::GPU_OTHER),
 ];
 const MEMORY_LEGEND: [(&str, Color32); 7] = [
-    ("GPU Memory", palette::MEM_GPU),
-    ("Process Memory", palette::MEM_PROCESS),
-    ("Streaming Memory", palette::CAT_STREAMING),
-    ("Texture Memory", palette::MEM_TEXTURE),
-    ("Mesh Memory", palette::CAT_UI),
-    ("Material Count", palette::GPU_POST),
-    ("Object Count", palette::CAT_SCRIPTS),
+    ("GPU memory", palette::MEM_GPU),
+    ("Process memory", palette::MEM_PROCESS),
+    ("Streaming memory", palette::CAT_STREAMING),
+    ("Texture memory", palette::MEM_TEXTURE),
+    ("Mesh memory", palette::CAT_UI),
+    ("Material count", palette::GPU_POST),
+    ("Object count", palette::CAT_SCRIPTS),
 ];
 const RENDERING_LEGEND: [(&str, Color32); 5] = [
     ("Batches", palette::GPU_GI),
-    ("Draw Calls", palette::CAT_RENDERING),
-    ("Pipeline Switches", palette::GPU_POST),
+    ("Draw calls", palette::CAT_RENDERING),
+    ("Pipeline switches", palette::GPU_POST),
     ("Triangles", theme::TEXT_SECONDARY),
     ("Vertices", palette::GPU_TRANSPARENT),
 ];
 const MODULES: [Module; 4] = [
-    Module { title: "CPU Usage", height: 146.0, legend: &CPU_LEGEND, chart: Chart::Cpu },
-    Module { title: "GPU Usage", height: 164.0, legend: &GPU_LEGEND, chart: Chart::Gpu },
+    Module { title: "CPU usage", height: 146.0, legend: &CPU_LEGEND, chart: Chart::Cpu },
+    Module { title: "GPU usage", height: 164.0, legend: &GPU_LEGEND, chart: Chart::Gpu },
     Module { title: "Memory", height: 164.0, legend: &MEMORY_LEGEND, chart: Chart::Memory },
     Module {
         title: "Rendering",
@@ -121,6 +121,67 @@ struct SeriesCache {
     parents: Vec<SpanKind>,
 }
 
+impl SeriesCache {
+    fn sync(&mut self, records: &VecDeque<FrameRecord>) {
+        let Some(first) = records.front() else {
+            self.frames.clear();
+            self.pending_gpu = 0;
+            return;
+        };
+        while let Some(front) = self.frames.front()
+            && front.rendered < first.rendered
+        {
+            if self.frames.pop_front().is_some_and(|entry| entry.gpu_pending) {
+                self.pending_gpu -= 1;
+            }
+        }
+        let aligned = self.frames.len() <= records.len()
+            && self
+                .frames
+                .front()
+                .is_none_or(|entry| entry.frame == first.frame && entry.rendered == first.rendered)
+            && self.frames.back().is_none_or(|entry| {
+                let record = &records[self.frames.len() - 1];
+                entry.frame == record.frame && entry.rendered == record.rendered
+            });
+        if !aligned {
+            self.frames.clear();
+            self.pending_gpu = 0;
+        }
+        if self.pending_gpu > 0 {
+            for (entry, record) in self.frames.iter_mut().zip(records.iter()) {
+                if entry.gpu_pending && record.gpu != GpuFrame::Pending {
+                    (entry.gpu, entry.rendering) = gpu_totals(record);
+                    entry.gpu_pending = false;
+                    self.pending_gpu -= 1;
+                    if self.pending_gpu == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        for record in records.iter().skip(self.frames.len()) {
+            let cpu = cpu_totals(record, &mut self.parents);
+            let (gpu, rendering) = gpu_totals(record);
+            let gpu_pending = record.gpu == GpuFrame::Pending;
+            if gpu_pending {
+                self.pending_gpu += 1;
+            }
+            let (gpu_memory, process_memory) = memory_totals(record);
+            self.frames.push_back(FrameSummary {
+                frame: record.frame,
+                rendered: record.rendered,
+                cpu,
+                gpu,
+                rendering,
+                gpu_pending,
+                gpu_memory,
+                process_memory,
+            });
+        }
+    }
+}
+
 struct SpanCache {
     span: &'static str,
     color: Option<Color32>,
@@ -128,11 +189,113 @@ struct SpanCache {
     parents: Vec<(bool, SpanKind)>,
 }
 
+impl SpanCache {
+    fn new(span: &'static str) -> Self {
+        Self { span, color: None, frames: VecDeque::new(), parents: Vec::new() }
+    }
+
+    fn sync(&mut self, records: &VecDeque<FrameRecord>) {
+        let Some(first) = records.front() else {
+            self.frames.clear();
+            self.color = None;
+            return;
+        };
+        while self.frames.front().is_some_and(|&(_, rendered, _)| rendered < first.rendered) {
+            self.frames.pop_front();
+        }
+        let aligned = self.frames.len() <= records.len()
+            && self.frames.front().is_none_or(|&(frame, rendered, _)| {
+                frame == first.frame && rendered == first.rendered
+            })
+            && self.frames.back().is_none_or(|&(frame, rendered, _)| {
+                let record = &records[self.frames.len() - 1];
+                frame == record.frame && rendered == record.rendered
+            });
+        if !aligned {
+            self.frames.clear();
+            self.color = None;
+        }
+        for record in records.iter().skip(self.frames.len()) {
+            let value = span_total(record, self.span, &mut self.color, &mut self.parents);
+            self.frames.push_back((record.frame, record.rendered, value));
+        }
+    }
+
+    fn series(&self) -> Option<Series> {
+        self.color.map(|color| Series {
+            color,
+            values: self.frames.iter().map(|&(_, _, value)| value).collect(),
+            format: milliseconds,
+        })
+    }
+}
+
 struct Window<'h> {
     records: &'h VecDeque<FrameRecord>,
     summaries: &'h VecDeque<FrameSummary>,
     columns: Vec<Column>,
     column_of: Vec<usize>,
+}
+
+impl<'h> Window<'h> {
+    fn new(
+        records: &'h VecDeque<FrameRecord>,
+        summaries: &'h VecDeque<FrameSummary>,
+        left: f32,
+        right: f32,
+        pixel: f32,
+    ) -> Self {
+        let pixels = ((right - left) / pixel).floor().max(1.0) as u64;
+        let history = HISTORY_FRAMES as u64;
+        let span = |frame: RecordedFrame| {
+            let value = frame.get();
+            let start = value.saturating_mul(pixels) / history;
+            let end = value.saturating_add(1).saturating_mul(pixels) / history;
+            (start, end.max(start + 1))
+        };
+        let newest = records.back().map_or(0, |record| span(record.frame).1);
+        let x = |column: u64| right - newest.saturating_sub(column) as f32 * pixel;
+        let mut columns: Vec<Column> = Vec::new();
+        let mut column_of = Vec::with_capacity(records.len());
+        let mut current = None;
+        for (index, record) in records.iter().enumerate() {
+            let (start, end) = span(record.frame);
+            match columns.last_mut() {
+                Some(column) if current == Some(start) => {
+                    column.frames.end = index + 1;
+                    column.right = x(end);
+                }
+                _ => {
+                    columns.push(Column { frames: index..index + 1, left: x(start), right: x(end) })
+                }
+            }
+            current = Some(start);
+            column_of.push(columns.len() - 1);
+        }
+        Self { records, summaries, columns, column_of }
+    }
+
+    fn x(&self, index: usize) -> f32 {
+        let column = &self.columns[self.column_of[index]];
+        (column.left + column.right) / 2.0
+    }
+
+    fn frame_at(&self, x: f32) -> Option<RecordedFrame> {
+        if self.columns.first().is_some_and(|first| x <= first.left) {
+            return self.records.front().map(|record| record.frame);
+        }
+        if self.columns.last().is_some_and(|last| x >= last.right) {
+            return self.records.back().map(|record| record.frame);
+        }
+        let column = self.columns.partition_point(|column| column.right <= x);
+        let column = self.columns.get(column).or(self.columns.last())?;
+        let slowest = column.frames.clone().max_by_key(|&index| self.records[index].frame_time);
+        slowest.map(|index| self.records[index].frame)
+    }
+
+    fn peak(&self, values: &[f64], column: &Column) -> f64 {
+        values[column.frames.clone()].iter().copied().fold(0.0, f64::max)
+    }
 }
 
 struct Column {
@@ -218,169 +381,6 @@ impl Graphs {
             top += module.height;
         }
         selected
-    }
-}
-
-impl SeriesCache {
-    fn sync(&mut self, records: &VecDeque<FrameRecord>) {
-        let Some(first) = records.front() else {
-            self.frames.clear();
-            self.pending_gpu = 0;
-            return;
-        };
-        while let Some(front) = self.frames.front()
-            && front.rendered < first.rendered
-        {
-            if self.frames.pop_front().is_some_and(|entry| entry.gpu_pending) {
-                self.pending_gpu -= 1;
-            }
-        }
-        let aligned = self.frames.len() <= records.len()
-            && self
-                .frames
-                .front()
-                .is_none_or(|entry| entry.frame == first.frame && entry.rendered == first.rendered)
-            && self.frames.back().is_none_or(|entry| {
-                let record = &records[self.frames.len() - 1];
-                entry.frame == record.frame && entry.rendered == record.rendered
-            });
-        if !aligned {
-            self.frames.clear();
-            self.pending_gpu = 0;
-        }
-        if self.pending_gpu > 0 {
-            for (entry, record) in self.frames.iter_mut().zip(records.iter()) {
-                if entry.gpu_pending && record.gpu != GpuFrame::Pending {
-                    (entry.gpu, entry.rendering) = gpu_totals(record);
-                    entry.gpu_pending = false;
-                    self.pending_gpu -= 1;
-                    if self.pending_gpu == 0 {
-                        break;
-                    }
-                }
-            }
-        }
-        for record in records.iter().skip(self.frames.len()) {
-            let cpu = cpu_totals(record, &mut self.parents);
-            let (gpu, rendering) = gpu_totals(record);
-            let gpu_pending = record.gpu == GpuFrame::Pending;
-            if gpu_pending {
-                self.pending_gpu += 1;
-            }
-            let (gpu_memory, process_memory) = memory_totals(record);
-            self.frames.push_back(FrameSummary {
-                frame: record.frame,
-                rendered: record.rendered,
-                cpu,
-                gpu,
-                rendering,
-                gpu_pending,
-                gpu_memory,
-                process_memory,
-            });
-        }
-    }
-}
-
-impl SpanCache {
-    fn new(span: &'static str) -> Self {
-        Self { span, color: None, frames: VecDeque::new(), parents: Vec::new() }
-    }
-
-    fn sync(&mut self, records: &VecDeque<FrameRecord>) {
-        let Some(first) = records.front() else {
-            self.frames.clear();
-            self.color = None;
-            return;
-        };
-        while self.frames.front().is_some_and(|&(_, rendered, _)| rendered < first.rendered) {
-            self.frames.pop_front();
-        }
-        let aligned = self.frames.len() <= records.len()
-            && self.frames.front().is_none_or(|&(frame, rendered, _)| {
-                frame == first.frame && rendered == first.rendered
-            })
-            && self.frames.back().is_none_or(|&(frame, rendered, _)| {
-                let record = &records[self.frames.len() - 1];
-                frame == record.frame && rendered == record.rendered
-            });
-        if !aligned {
-            self.frames.clear();
-            self.color = None;
-        }
-        for record in records.iter().skip(self.frames.len()) {
-            let value = span_total(record, self.span, &mut self.color, &mut self.parents);
-            self.frames.push_back((record.frame, record.rendered, value));
-        }
-    }
-
-    fn series(&self) -> Option<Series> {
-        self.color.map(|color| Series {
-            color,
-            values: self.frames.iter().map(|&(_, _, value)| value).collect(),
-            format: milliseconds,
-        })
-    }
-}
-
-impl<'h> Window<'h> {
-    fn new(
-        records: &'h VecDeque<FrameRecord>,
-        summaries: &'h VecDeque<FrameSummary>,
-        left: f32,
-        right: f32,
-        pixel: f32,
-    ) -> Self {
-        let pixels = ((right - left) / pixel).floor().max(1.0) as u64;
-        let history = HISTORY_FRAMES as u64;
-        let span = |frame: RecordedFrame| {
-            let value = frame.get();
-            let start = value.saturating_mul(pixels) / history;
-            let end = value.saturating_add(1).saturating_mul(pixels) / history;
-            (start, end.max(start + 1))
-        };
-        let newest = records.back().map_or(0, |record| span(record.frame).1);
-        let x = |column: u64| right - newest.saturating_sub(column) as f32 * pixel;
-        let mut columns: Vec<Column> = Vec::new();
-        let mut column_of = Vec::with_capacity(records.len());
-        let mut current = None;
-        for (index, record) in records.iter().enumerate() {
-            let (start, end) = span(record.frame);
-            match columns.last_mut() {
-                Some(column) if current == Some(start) => {
-                    column.frames.end = index + 1;
-                    column.right = x(end);
-                }
-                _ => {
-                    columns.push(Column { frames: index..index + 1, left: x(start), right: x(end) })
-                }
-            }
-            current = Some(start);
-            column_of.push(columns.len() - 1);
-        }
-        Self { records, summaries, columns, column_of }
-    }
-
-    fn x(&self, index: usize) -> f32 {
-        let column = &self.columns[self.column_of[index]];
-        (column.left + column.right) / 2.0
-    }
-
-    fn frame_at(&self, x: f32) -> Option<RecordedFrame> {
-        if self.columns.first().is_some_and(|first| x <= first.left) {
-            return self.records.front().map(|record| record.frame);
-        }
-        if self.columns.last().is_some_and(|last| x >= last.right) {
-            return self.records.back().map(|record| record.frame);
-        }
-        let column = self.columns.partition_point(|column| column.right <= x);
-        let column = self.columns.get(column).or(self.columns.last())?;
-        let slowest = column.frames.clone().max_by_key(|&index| self.records[index].frame_time);
-        slowest.map(|index| self.records[index].frame)
-    }
-
-    fn peak(&self, values: &[f64], column: &Column) -> f64 {
-        values[column.frames.clone()].iter().copied().fold(0.0, f64::max)
     }
 }
 

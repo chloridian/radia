@@ -105,18 +105,6 @@ impl McpServer {
         Ok(Self { requests, shutdown, exit, thread: Some(thread) })
     }
 
-    pub fn address(&self) -> SocketAddr {
-        LISTEN_ADDRESS
-    }
-
-    pub fn next(&self) -> Option<Pending> {
-        self.requests.try_recv().ok()
-    }
-
-    pub fn exited(&self) -> Option<&str> {
-        self.exit.get().map(String::as_str)
-    }
-
     pub fn close(&mut self, limit: Duration) {
         self.shutdown.cancel();
         let deadline = Instant::now() + limit;
@@ -138,6 +126,20 @@ impl McpServer {
         {
             error!("the MCP thread panicked");
         }
+    }
+
+    #[must_use]
+    pub fn address(&self) -> SocketAddr {
+        LISTEN_ADDRESS
+    }
+
+    #[must_use]
+    pub fn next(&self) -> Option<Pending> {
+        self.requests.try_recv().ok()
+    }
+
+    pub fn exited(&self) -> Option<&str> {
+        self.exit.get().map(String::as_str)
     }
 }
 
@@ -427,6 +429,8 @@ async fn drain_connections(connections: &mut JoinSet<()>) {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         sync::Notify,
@@ -671,10 +675,7 @@ mod tests {
             let mut stream = TcpStream::connect(server.address).await.expect("connect failed");
             stream.write_all(request.as_bytes()).await.expect("write failed");
             let pending = server.next_pending().await;
-            assert!(matches!(
-                pending.request(),
-                McpRequest::Capture(args) if args.check_shaders == expected
-            ));
+            assert_matches!(pending.request(), McpRequest::Capture(args) if args.check_shaders == expected);
             drop(pending);
             drop(stream);
         }

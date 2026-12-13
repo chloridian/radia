@@ -21,10 +21,17 @@ use crate::{Launch, fatal, logs::LogBuffer, viewer::Viewer};
 
 const CLOSE_LIMIT: Duration = Duration::from_secs(3);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum AppEvent {
     Render,
     DialogClosed,
+}
+
+enum State {
+    Starting,
+    Running(Box<Viewer>),
+    Failed { window: Option<Arc<Window>>, timed_out: bool },
+    Closed,
 }
 
 pub struct App {
@@ -34,13 +41,6 @@ pub struct App {
     woken: Arc<AtomicBool>,
     state: State,
     exit_code: ExitCode,
-}
-
-enum State {
-    Starting,
-    Running(Box<Viewer>),
-    Failed { window: Option<Arc<Window>>, timed_out: bool },
-    Closed,
 }
 
 impl App {

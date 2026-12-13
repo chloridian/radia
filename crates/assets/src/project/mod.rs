@@ -47,18 +47,11 @@ pub enum ProjectError {
     StartupPath { path: PathBuf, rule: PathRule },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
     root: PathBuf,
     title: String,
     startup: PathBuf,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "PascalCase")]
-struct Manifest {
-    title: String,
-    startup_scene: String,
 }
 
 impl Project {
@@ -95,17 +88,27 @@ impl Project {
         }
     }
 
+    #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
     }
 
+    #[must_use]
     pub fn title(&self) -> &str {
         &self.title
     }
 
+    #[must_use]
     pub fn startup(&self) -> &Path {
         &self.startup
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "PascalCase")]
+struct Manifest {
+    title: String,
+    startup_scene: String,
 }
 
 fn is_manifest_name(path: &Path) -> bool {
@@ -159,6 +162,8 @@ fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::test_dir::TempDir;
 
@@ -185,7 +190,7 @@ mod tests {
     fn open_rejects_missing_path() {
         let dir = TempDir::new();
         let error = Project::open(&dir.0.join("nope")).expect_err("a missing path was opened");
-        assert!(matches!(error, ProjectError::Missing { .. }), "{error:?}");
+        assert_matches!(error, ProjectError::Missing { .. }, "{error:?}");
     }
 
     #[test]
@@ -193,7 +198,7 @@ mod tests {
         let dir = TempDir::new();
         let file = write(&dir.0, "notes.txt", "");
         let error = Project::open(&file).expect_err("a text file was opened");
-        assert!(matches!(error, ProjectError::NotAProject { .. }), "{error:?}");
+        assert_matches!(error, ProjectError::NotAProject { .. }, "{error:?}");
     }
 
     #[test]
@@ -201,7 +206,7 @@ mod tests {
         let dir = TempDir::new();
         write(&dir.0, "a.scn", "");
         let error = Project::open(&dir.0).expect_err("a folder without a manifest was opened");
-        assert!(matches!(error, ProjectError::NoManifest { .. }), "{error:?}");
+        assert_matches!(error, ProjectError::NoManifest { .. }, "{error:?}");
     }
 
     #[test]
@@ -212,7 +217,7 @@ mod tests {
         let second = write(&dir.0, "b.proj", contents);
         for path in [&dir.0, &second] {
             let error = Project::open(path).expect_err("a folder with two manifests was opened");
-            assert!(matches!(error, ProjectError::SeveralManifests { .. }), "{error:?}");
+            assert_matches!(error, ProjectError::SeveralManifests { .. }, "{error:?}");
         }
     }
 

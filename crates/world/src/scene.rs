@@ -13,16 +13,16 @@ use crate::{
     transform::{MAX_DISTANCE, Transform, TransformError},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tag(pub String);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Parent(pub hecs::Entity);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct WorldMatrix(pub Affine3A);
 
-#[derive(Clone, Debug, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum SceneEntityError {
     #[error(transparent)]
     Invalid(#[from] SceneFileProblem),
@@ -36,17 +36,9 @@ pub enum SceneEntityError {
     Missing { entity: Id },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct PreparedScene {
     entities: Vec<Prepared>,
-}
-
-#[derive(Clone, Debug)]
-struct Prepared {
-    source: Entity,
-    transform: Transform,
-    matrix: Affine3A,
-    parent: Option<usize>,
 }
 
 impl PreparedScene {
@@ -96,12 +88,21 @@ impl PreparedScene {
         Ok(Self { entities })
     }
 
+    #[must_use]
     pub fn world_matrix(&self, id: Id) -> Option<Affine3A> {
         self.entities
             .iter()
             .find(|prepared| prepared.source.id == id)
             .map(|prepared| prepared.matrix)
     }
+}
+
+#[derive(Debug, Clone)]
+struct Prepared {
+    source: Entity,
+    transform: Transform,
+    matrix: Affine3A,
+    parent: Option<usize>,
 }
 
 impl World {
@@ -142,11 +143,6 @@ impl World {
         Ok(())
     }
 
-    pub fn world_matrix(&self, id: Id) -> Option<Affine3A> {
-        let entity = *self.index.get(&id)?;
-        self.entities.get::<&WorldMatrix>(entity).ok().map(|matrix| matrix.0)
-    }
-
     pub fn set_transform(&mut self, id: Id, transform: Transform) -> Result<(), SceneEntityError> {
         let Some(&entity) = self.index.get(&id) else {
             return Err(SceneEntityError::Missing { entity: id });
@@ -180,6 +176,11 @@ impl World {
             *stored = transform;
         }
         Ok(())
+    }
+
+    pub fn world_matrix(&self, id: Id) -> Option<Affine3A> {
+        let entity = *self.index.get(&id)?;
+        self.entities.get::<&WorldMatrix>(entity).ok().map(|matrix| matrix.0)
     }
 }
 

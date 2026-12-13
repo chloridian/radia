@@ -8,7 +8,7 @@ use thiserror::Error;
 use crate::{
     device::{ErrorScope, Gpu},
     frame::{FrameId, NotReady},
-    graph::{CaptureCopy, CaptureTargetInfo},
+    graph::{CaptureCopy, ResolvedCaptureTarget},
     memory::{GpuMemory, GpuSerial, MemoryCategory, MemoryError, Reservation},
     settings::ViewMode,
 };
@@ -16,14 +16,16 @@ use crate::{
 pub const MAX_READBACK_BYTES: u64 = 64 * 1024 * 1024;
 const DISPLAY_TEXTURE: &str = "display";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CaptureId(u64);
 
 impl CaptureId {
+    #[must_use]
     pub const fn new(id: u64) -> Self {
         Self(id)
     }
 
+    #[must_use]
     pub const fn get(self) -> u64 {
         self.0
     }
@@ -35,7 +37,7 @@ impl fmt::Display for CaptureId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CaptureFormat {
     Rgba8Unorm,
     Bgra8Unorm,
@@ -45,6 +47,7 @@ pub enum CaptureFormat {
 }
 
 impl CaptureFormat {
+    #[must_use]
     pub const fn from_wgpu(format: wgpu::TextureFormat) -> Option<Self> {
         match format {
             wgpu::TextureFormat::Rgba8Unorm => Some(Self::Rgba8Unorm),
@@ -56,6 +59,7 @@ impl CaptureFormat {
         }
     }
 
+    #[must_use]
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
             Self::Rgba8Unorm | Self::Bgra8Unorm | Self::R32Float | Self::Depth32Float => 4,
@@ -63,6 +67,7 @@ impl CaptureFormat {
         }
     }
 
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Rgba8Unorm => "Rgba8Unorm",
@@ -74,7 +79,7 @@ impl CaptureFormat {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptureTarget {
     Final,
     Texture(String),
@@ -89,7 +94,7 @@ impl CaptureTarget {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureRequest {
     pub id: CaptureId,
     pub target: CaptureTarget,
@@ -97,8 +102,8 @@ pub struct CaptureRequest {
     pub allow_stale_shaders: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CaptureData {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedImage {
     pub id: CaptureId,
     pub frame: FrameId,
     pub width: u32,
@@ -109,7 +114,7 @@ pub struct CaptureData {
     pub shader_error: Option<String>,
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Error)]
 pub enum CaptureError {
     #[error("another capture is already in flight")]
     Busy,
@@ -140,7 +145,7 @@ pub enum CaptureError {
 #[derive(Debug)]
 pub struct CaptureResult {
     pub id: CaptureId,
-    pub result: Result<CaptureData, CaptureError>,
+    pub result: Result<CapturedImage, CaptureError>,
 }
 
 struct PendingCapture {
@@ -186,7 +191,7 @@ impl CaptureSlot {
         memory: &mut GpuMemory,
         id: CaptureId,
         frame: FrameId,
-        target: CaptureTargetInfo,
+        target: ResolvedCaptureTarget,
         stale_shaders: bool,
         shader_error: Option<String>,
     ) -> Result<CaptureCopy<'_>, CaptureError> {
@@ -310,7 +315,7 @@ impl CaptureSlot {
                     );
                     drop(view);
                     buffer.unmap();
-                    Ok(CaptureData {
+                    Ok(CapturedImage {
                         id,
                         frame,
                         width,
@@ -347,15 +352,18 @@ impl CaptureSlot {
     }
 }
 
+#[must_use]
 pub fn padded_bytes_per_row(width: u32, bpp: u32) -> Option<u32> {
     width.checked_mul(bpp)?.checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
 }
 
+#[must_use]
 pub fn readback_size(width: u32, height: u32, bpp: u32) -> Option<u64> {
     let padded_row = padded_bytes_per_row(width, bpp)?;
     u64::from(padded_row).checked_mul(u64::from(height))
 }
 
+#[must_use]
 pub fn strip_row_padding(
     mapped: &[u8],
     width: u32,

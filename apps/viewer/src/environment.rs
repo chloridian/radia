@@ -18,14 +18,14 @@ use tracing::{trace, warn};
 
 const MAX_ENVIRONMENT_REQUESTS: usize = 8;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveEnvironment {
     pub path: PathBuf,
     pub width: u32,
     pub height: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct EnvironmentUiStatus<'a> {
     pub active: Option<&'a ActiveEnvironment>,
     pub loading: Option<&'a Path>,

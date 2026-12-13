@@ -1,8 +1,6 @@
 mod geometry;
 mod gpu;
 mod index;
-#[cfg(test)]
-mod index_tests;
 mod table;
 mod texture;
 mod uploads;
@@ -23,30 +21,30 @@ use uploads::{LevelShape, Part, PlannedWrite, UploadQueue, UploadShape};
 
 use crate::memory::MemoryError;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MeshId(pub u32);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TextureId(pub u32);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MaterialId(pub u32);
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct VertexAttributes {
     pub frame: u32,
     pub uv: [f32; 2],
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Mesh {
     pub positions: Vec<[f32; 3]>,
     pub attributes: Vec<VertexAttributes>,
     pub indices: Vec<u32>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Material {
     pub base_color: Vec3,
     pub metallic: f32,
@@ -72,14 +70,14 @@ impl Material {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mobility {
     #[default]
     Static,
     Dynamic,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SceneObject {
     pub transform: Affine3A,
     pub mesh: MeshId,
@@ -87,7 +85,7 @@ pub struct SceneObject {
     pub mobility: Mobility,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SceneChanges {
     pub meshes: Vec<(MeshId, Mesh)>,
     pub textures: Vec<(TextureId, Texture)>,
@@ -115,7 +113,7 @@ impl SceneChanges {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SceneUpdate {
     Replace(SceneChanges),
     Add(SceneChanges),
@@ -164,3 +162,6 @@ pub enum SceneError {
     #[error("the GPU device was lost while uploading the scene")]
     DeviceLost,
 }
+
+#[cfg(test)]
+mod index_tests;

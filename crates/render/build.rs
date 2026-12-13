@@ -11,7 +11,7 @@ use std::{
 
 use compile::{Slangc, compile_all};
 
-const SLANGC_VARIABLE: &str = "RADIA_SLANGC";
+const SLANGC_VARIABLE: &str = "SLANGC";
 const VERSION_FILE: &str = "slang-version.txt";
 const SHADERS: &str = "shaders";
 const PASSES: &str = "passes";
@@ -50,7 +50,7 @@ fn run() -> Result<(), String> {
 
     println!("cargo:rerun-if-changed={VERSION_FILE}");
     println!("cargo:rerun-if-env-changed={SLANGC_VARIABLE}");
-    println!("cargo:rustc-env=RADIA_SLANGC_PATH={}", executable.display());
+    println!("cargo:rustc-env=SLANGC_PATH={}", executable.display());
 
     if env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some() {
         return Ok(());

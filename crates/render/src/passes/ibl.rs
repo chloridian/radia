@@ -29,7 +29,7 @@ const RGBA16F_BYTES_PER_PIXEL: usize = 8;
 const HDRI_INTENSITY_EPSILON: f32 = 1e-6;
 const HDRI_ROTATION_EPSILON: f32 = 1e-5;
 
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum EnvironmentMapError {
     #[error(
         "environment map dimensions {width}x{height} must be within 1..={MAX_ENVIRONMENT_WIDTH} x 1..={MAX_ENVIRONMENT_HEIGHT}"
@@ -39,7 +39,7 @@ pub enum EnvironmentMapError {
     InvalidByteLength { actual: usize, expected: usize },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentMap {
     width: u32,
     height: u32,
@@ -87,14 +87,14 @@ impl EnvironmentMap {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct PrefilterParams {
     pub(crate) roughness: f32,
     pub(crate) mip_size: u32,
     pub(crate) _pad: [u32; 2],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IblDirty {
     pub(crate) brdf_lut: bool,
     pub(crate) env: bool,
@@ -123,7 +123,7 @@ pub(crate) struct IblBindGroups {
     pub(crate) irradiance_sh: wgpu::BindGroup,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IblEnsureOutcome {
     pub(crate) targets_created: bool,
     pub(crate) equirect_changed: bool,
@@ -766,7 +766,7 @@ mod tests {
     }
 
     #[test]
-    fn sh_uniform_sky_energy_conservation() {
+    fn uniform_sky_irradiance_is_pi_times_sky_in_every_direction() {
         let sky = Vec3::new(1.5, 2.25, 4.0);
         let coeffs = project_irradiance_sh(|_| sky);
         for (index, coeff) in coeffs.iter().enumerate().skip(1) {

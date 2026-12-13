@@ -25,7 +25,7 @@ After the graph, `OverlayHost` records `OverlayPass` (`Ui`) onto the window targ
 - `configure` doesn't return errors, so it runs inside an `ErrorScope`, followed by a device-loss check. An image is only requested after a configure that worked.
 - `Suboptimal` presents, then reconfigures. `Outdated` reconfigures on the next frame. `Lost` asks the main thread for a new surface, because only the main thread can create one.
 - Validation errors are checked for device loss first, because a lost device can report `Validation`. After three in a row, the surface is replaced once. Three more are fatal.
-- A zero-sized surface is never configured. On Windows, Radia can't tell when another window covers it, so it keeps drawing until it's hidden or minimized.
+- A zero-sized surface is never configured. On Windows, the viewer can't tell when another window covers it, so it keeps drawing until it's hidden or minimized.
 
 ## Render graph and texture pool
 
@@ -57,7 +57,7 @@ When `TexturePool` gets a `MemoryError`, it evicts unused targets, advances comp
 
 Shaders are Slang, and only `.slang` files are in git. `crates/render/shaders/` holds the shared modules (`common`, `brdf`, `shadows`, `atmosphere`, `gtao`, `culling`, `fullscreen`) and `passes/`, where each file is one program with its entry points. A program imports modules by name. Every global carries an explicit `[[vk::binding(binding, group)]]` that must match the hand-written bind group layouts in Rust.
 
-`slangc` translates each program to WGSL for `wgpu`. `build.rs` finds it through `RADIA_SLANGC`, else `.tools/slang/<version>/bin/slangc`, and fails unless its version equals the first line of `crates/render/slang-version.txt`. `just slang` installs that version and checks its archive hash. `build.rs` also generates one `Program` constant per pass file, so adding a pass file adds a program. In debug builds, `build.rs` doesn't watch the passes directories; after adding or removing a pass file, touch `build.rs` or change `slang-version.txt`.
+`slangc` translates each program to WGSL for `wgpu`. `build.rs` finds it through `SLANGC`, else `.tools/slang/<version>/bin/slangc`, and fails unless its version equals the first line of `crates/render/slang-version.txt`. `just slang` installs that version and checks its archive hash. `build.rs` also generates one `Program` constant per pass file, so adding a pass file adds a program. In debug builds, `build.rs` doesn't watch the passes directories; after adding or removing a pass file, touch `build.rs` or change `slang-version.txt`.
 
 Two fixes apply to every compiled program (`wgsl_fixes`): prepend `enable wgpu_binding_array;` when it uses a binding array, and mark the vertex-output `@builtin(position)` `@invariant`. A binding array of plain `array<texture_` is an error.
 

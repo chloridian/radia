@@ -21,18 +21,20 @@ pub struct Pending {
 }
 
 impl Pending {
-    pub fn request(&self) -> &Request {
-        &self.request
-    }
-
-    pub fn is_abandoned(&self) -> bool {
-        self.cancel.is_cancelled() || self.reply.is_closed()
-    }
-
     pub fn reply(self, reply: Result<Reply, ToolError>) {
         if self.reply.send(reply).is_err() {
             trace!("an MCP caller left before its reply");
         }
+    }
+
+    #[must_use]
+    pub fn request(&self) -> &Request {
+        &self.request
+    }
+
+    #[must_use]
+    pub fn is_abandoned(&self) -> bool {
+        self.cancel.is_cancelled() || self.reply.is_closed()
     }
 }
 

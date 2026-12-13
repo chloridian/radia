@@ -210,5 +210,6 @@ Follow the Slang user guide and the official examples, not a transliteration of 
 - **Derive order**: standard library traits first (`Debug`, `Clone`, `Copy`, `PartialEq`, `Eq`, `Hash`, `Default`), followed by external crate derives (`Serialize`, `Deserialize`, `Pod`, `Zeroable`).
 - **Module files**: use `foo/mod.rs` for directory modules, matching the workspace `self_named_module_files` lint. Split files by responsibility, not by line count.
 - **Simple enum comparisons**: prefer `==` over `matches!` for single-variant comparisons; reserve `matches!` for patterns with bindings or guards.
+- **Assertions in tests**: use `assert_eq!` for unit variants and `assert_matches!` (from `std`) for every other pattern; never write `assert!(matches!(..))`.
 - **Scoped clones for `move` closures**: use variable shadowing in a small block (`{ let state = state.clone(); move || ... }`) instead of `state_clone` names.
 - **Doc comments**: when a public API needs a doc comment (see `AGENTS.md`), start with one concise sentence and skip rote `# Arguments`, `# Returns`, or `# Errors` sections. Document errors only when they change how callers recover, and avoid repeating the same explanation in an inline comment.

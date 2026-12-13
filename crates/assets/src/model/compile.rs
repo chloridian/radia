@@ -5,7 +5,7 @@ use super::{
     VertexAttributes,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum CompileError {
     #[error("mesh {mesh}, primitive {primitive} has a zero-length normal at vertex {vertex}")]
     ZeroNormal { mesh: usize, primitive: usize, vertex: usize },

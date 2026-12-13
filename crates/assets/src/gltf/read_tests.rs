@@ -1,4 +1,4 @@
-use std::{f32::consts::FRAC_PI_8, fs, path::Path};
+use std::{assert_matches, f32::consts::FRAC_PI_8, fs, path::Path};
 
 use glam::{Mat4, Quat, Vec3};
 use serde_json::{Value, json};
@@ -429,7 +429,7 @@ fn read_gltf_rejects_nesting_past_limit() {
     json["nodes"] = chain(MAX_DEPTH + 1);
     let path = write_model(&dir.0.join("too_deep"), &json, &base_bin());
     let error = read_gltf(&path, &root).expect_err("a chain past the depth limit was accepted");
-    assert!(matches!(error, GltfError::Limit { limit: Limit::Depth, .. }), "{error:?}");
+    assert_matches!(error, GltfError::Limit { limit: Limit::Depth, .. }, "{error:?}");
 }
 
 #[test]
@@ -452,10 +452,7 @@ fn read_gltf_rejects_counts_past_limits() {
         let case = dir.0.join(format!("case{index}"));
         let path = write_model(&case, &json, &bin);
         let error = read_gltf(&path, &canonical(&case)).expect_err("an over-limit model loaded");
-        assert!(
-            matches!(error, GltfError::Limit { limit: found, .. } if found == limit),
-            "case {index}: {error:?}"
-        );
+        assert_matches!(error, GltfError::Limit { limit: found, .. } if found == limit, "case {index}: {error:?}");
     }
 }
 
@@ -465,10 +462,10 @@ fn read_gltf_rejects_large_json() {
     let root = canonical(&dir.0);
     let large = dir.0.join("large.gltf");
     fs::write(&large, vec![b' '; (MAX_JSON_BYTES + 1) as usize]).expect("writing failed");
-    assert!(matches!(read_gltf(&large, &root), Err(GltfError::TooLarge { .. })));
+    assert_matches!(read_gltf(&large, &root), Err(GltfError::TooLarge { .. }));
     let glb = dir.0.join("binary.gltf");
     fs::write(&glb, b"glTF\x02\0\0\0").expect("writing failed");
-    assert!(matches!(read_gltf(&glb, &root), Err(GltfError::Glb { .. })));
+    assert_matches!(read_gltf(&glb, &root), Err(GltfError::Glb { .. }));
 }
 
 #[test]
@@ -478,7 +475,7 @@ fn read_gltf_rejects_file_outside_project() {
     let other = dir.0.join("other");
     fs::create_dir_all(&other).expect("creating the folder failed");
     let error = read_gltf(&path, &canonical(&other)).expect_err("a model outside was accepted");
-    assert!(matches!(error, GltfError::OutsideProject { .. }), "{error:?}");
+    assert_matches!(error, GltfError::OutsideProject { .. }, "{error:?}");
 }
 
 #[test]
@@ -637,8 +634,8 @@ fn gltf_file_open_skips_buffer_reads() {
     bin.truncate(10);
     let path = write_model(&dir.0, &base_document(), &bin);
     let file = GltfFile::open(&path, &canonical(&dir.0)).expect("opening the model failed");
-    assert!(matches!(
+    assert_matches!(
         file.read_model(),
         Err(GltfError::Buffer { problem: BufferProblem::Short, .. })
-    ));
+    );
 }

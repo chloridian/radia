@@ -48,7 +48,7 @@ public struct Instance
 }
 
 public static const float pi = 3.14159265358979;
-public static const float halfMax = 65504.0;
+static const float halfMax = 65504.0;
 static const float minNormalizeLengthSq = 1e-20;
 static const float3 rec709Luma = float3(0.2126, 0.7152, 0.0722);
 static const float frameNormalRange = 1023.0;

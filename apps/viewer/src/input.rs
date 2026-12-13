@@ -12,7 +12,7 @@ use crate::{navigation::Navigation, ui::Ui};
 
 const PIXELS_PER_NOTCH: f64 = 120.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     TogglePanels,
     ToggleProfiler,

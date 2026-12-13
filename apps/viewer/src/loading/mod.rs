@@ -1,16 +1,6 @@
 mod files;
-#[cfg(test)]
-mod files_tests;
 mod load;
-#[cfg(test)]
-mod load_tests;
-#[cfg(test)]
-mod mod_tests;
 mod project;
-#[cfg(test)]
-mod project_tests;
-#[cfg(test)]
-mod test_dir;
 
 #[cfg(test)]
 use std::sync::mpsc::SyncSender;
@@ -49,7 +39,7 @@ const DEFAULT_CPU_BUDGET: u64 = 2 * GIB;
 const MAX_RECEIVE_PER_PUMP: usize = 64;
 const MAX_STATUS_ERRORS: usize = 16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OpenId(u64);
 
 impl OpenId {
@@ -59,14 +49,14 @@ impl OpenId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoadPhase {
     Loading,
     Loaded,
     Failed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SceneStatus {
     pub open: OpenId,
     pub name: String,
@@ -228,39 +218,6 @@ impl Loader {
         })
     }
 
-    #[cfg(test)]
-    fn for_test(budget: CpuBudget) -> (Self, Receiver<FileRequest>, SyncSender<FileResult>) {
-        let wake: Wake = Arc::new(|| {});
-        let importer = Importer::new(None, budget.clone());
-        let (workers, loaded) = AssetWorkers::start(importer, 1, Arc::clone(&wake))
-            .expect("starting test asset workers failed");
-        let (files, request_rx, result_tx) = SceneFiles::without_thread();
-        let loader = Self {
-            workers,
-            loaded,
-            files,
-            project: None,
-            recent_projects: Vec::new(),
-            budget,
-            wake,
-            next_scene: 1,
-            next_open: 1,
-            next_ticket: 1,
-            latest_open: None,
-            evicted_on_startup: false,
-            active: ActiveScene::None,
-        };
-        (loader, request_rx, result_tx)
-    }
-
-    pub fn project(&self) -> Option<&Project> {
-        self.project.as_ref()
-    }
-
-    pub fn recent_projects(&self) -> &[PathBuf] {
-        &self.recent_projects
-    }
-
     pub fn request_open_project(&mut self, path: PathBuf) -> Result<Ticket, RequestError> {
         let ticket = self.next_ticket();
         self.files.open_project(ticket, path)?;
@@ -393,10 +350,6 @@ impl Loader {
                 })
             }
         }
-    }
-
-    pub fn is_loading(&self) -> bool {
-        self.latest_open.is_some() || self.phase() == Some(LoadPhase::Loading)
     }
 
     pub fn pump(&mut self, world: &mut World) {
@@ -579,6 +532,43 @@ impl Loader {
         }
     }
 
+    pub fn project(&self) -> Option<&Project> {
+        self.project.as_ref()
+    }
+
+    pub fn recent_projects(&self) -> &[PathBuf] {
+        &self.recent_projects
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.latest_open.is_some() || self.phase() == Some(LoadPhase::Loading)
+    }
+
+    #[cfg(test)]
+    fn for_test(budget: CpuBudget) -> (Self, Receiver<FileRequest>, SyncSender<FileResult>) {
+        let wake: Wake = Arc::new(|| {});
+        let importer = Importer::new(None, budget.clone());
+        let (workers, loaded) = AssetWorkers::start(importer, 1, Arc::clone(&wake))
+            .expect("starting test asset workers failed");
+        let (files, request_rx, result_tx) = SceneFiles::without_thread();
+        let loader = Self {
+            workers,
+            loaded,
+            files,
+            project: None,
+            recent_projects: Vec::new(),
+            budget,
+            wake,
+            next_scene: 1,
+            next_open: 1,
+            next_ticket: 1,
+            latest_open: None,
+            evicted_on_startup: false,
+            active: ActiveScene::None,
+        };
+        (loader, request_rx, result_tx)
+    }
+
     #[cfg(test)]
     fn active_cancel_token(&self) -> Option<&CancelToken> {
         match &self.active {
@@ -717,3 +707,14 @@ fn open_cache() -> (Option<Cache>, Option<PathBuf>) {
         }
     }
 }
+
+#[cfg(test)]
+mod files_tests;
+#[cfg(test)]
+mod load_tests;
+#[cfg(test)]
+mod mod_tests;
+#[cfg(test)]
+mod project_tests;
+#[cfg(test)]
+mod test_dir;

@@ -19,7 +19,7 @@ A crate declares each cvar with a typed constructor: `CVar::bool`, `int`, `float
 
 ## Defaults
 
-Defaults are data, in three kinds of file:
+Defaults are data, in these kinds of file:
 
 - `defaults.cfg` has one `name value` line for every cvar that no scalability group sets. That includes `sg.preset` and each group's default level, such as `sg.shadow medium`, and the scene cvars.
 - `scalability.cfg` has a `[sg.<group> <level>]` section for each level of each group: `low`, `medium`, `high` and `ultra`. Every level of a group sets the same cvars, and a grouped cvar appears in no other group and not in `defaults.cfg`.

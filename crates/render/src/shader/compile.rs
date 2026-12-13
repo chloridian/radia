@@ -67,7 +67,7 @@ impl TempFiles {
                     }
                 })
                 .collect();
-        let stem = format!("radia-slang-{}-{run}-{name}", process::id());
+        let stem = format!("slang-{}-{run}-{name}", process::id());
         let dir = env::temp_dir();
         Self {
             wgsl: dir.join(format!("{stem}.wgsl")),

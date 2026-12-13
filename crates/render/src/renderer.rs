@@ -93,7 +93,7 @@ const SUN_SHADOW_OVERLAY_MARKERS: [GpuMarker; CACHED_CASCADE_COUNT] = [
 ];
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct FrameUniforms {
     pub(crate) view_projection: [[f32; 4]; 4],
     pub(crate) camera_position: [f32; 3],

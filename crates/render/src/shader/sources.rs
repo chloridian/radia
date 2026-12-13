@@ -18,13 +18,13 @@ use super::{
 use super::{Program, ShaderError};
 
 #[cfg(debug_assertions)]
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct Compiled {
     wgsl: Arc<str>,
     dependencies: Arc<[PathBuf]>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct Sources {
     #[cfg(debug_assertions)]
     tree: Arc<Tree>,
@@ -41,20 +41,6 @@ impl Sources {
         #[cfg(not(debug_assertions))]
         {
             Ok(Self {})
-        }
-    }
-
-    pub(crate) fn wgsl(&self, program: &Program) -> Result<&str, ShaderError> {
-        #[cfg(debug_assertions)]
-        {
-            self.compiled
-                .get(program.file)
-                .map(|compiled| &*compiled.wgsl)
-                .ok_or_else(|| ShaderError::pipeline(program.name, "the program wasn't compiled"))
-        }
-        #[cfg(not(debug_assertions))]
-        {
-            Ok(program.wgsl)
         }
     }
 
@@ -86,6 +72,25 @@ impl Sources {
         Ok(Self { tree, compiled })
     }
 
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn from_tree(tree: Arc<Tree>) -> Self {
+        Self { tree, compiled: HashMap::new() }
+    }
+
+    pub(crate) fn wgsl(&self, program: &Program) -> Result<&str, ShaderError> {
+        #[cfg(debug_assertions)]
+        {
+            self.compiled
+                .get(program.file)
+                .map(|compiled| &*compiled.wgsl)
+                .ok_or_else(|| ShaderError::pipeline(program.name, "the program wasn't compiled"))
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            Ok(program.wgsl)
+        }
+    }
+
     #[cfg(debug_assertions)]
     pub(crate) fn tree(&self) -> &Arc<Tree> {
         &self.tree
@@ -100,17 +105,12 @@ impl Sources {
                 .any(|dependency| changed.iter().any(|file| dependency.ends_with(file)))
         })
     }
-
-    #[cfg(all(test, debug_assertions))]
-    pub(crate) fn from_tree(tree: Arc<Tree>) -> Self {
-        Self { tree, compiled: HashMap::new() }
-    }
 }
 
 #[cfg(any(debug_assertions, test))]
 pub(super) fn slangc() -> Slangc {
     Slangc {
-        executable: PathBuf::from(env!("RADIA_SLANGC_PATH")),
+        executable: PathBuf::from(env!("SLANGC_PATH")),
         shaders: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders")),
     }
 }

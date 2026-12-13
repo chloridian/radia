@@ -147,33 +147,31 @@ pub struct LogBuffer {
     entries: Mutex<Entries>,
 }
 
-#[derive(Default)]
-struct Entries {
-    entries: VecDeque<Entry>,
-    bytes: usize,
-    next: u64,
-    removed: u64,
-}
-
-struct Entry {
-    number: u64,
-    uptime: Duration,
-    level: LogLevel,
-    target: &'static str,
-    message: String,
-}
-
-struct MemoryLayer(Arc<LogBuffer>);
-
-impl Entry {
-    fn bytes(&self) -> usize {
-        size_of::<Self>() + self.target.len() + self.message.len()
-    }
-}
-
 impl LogBuffer {
     fn new(started: Instant) -> Self {
         Self { started, entries: Mutex::new(Entries::default()) }
+    }
+
+    pub fn query(&self, query: LogQuery) -> Logs {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let selected: Vec<LogEntry> = entries
+            .entries
+            .iter()
+            .filter(|entry| entry.number > query.after && entry.level >= query.min_level)
+            .take(query.limit)
+            .map(|entry| LogEntry {
+                number: entry.number,
+                uptime_ms: u64::try_from(entry.uptime.as_millis()).unwrap_or(u64::MAX),
+                level: entry.level,
+                target: entry.target.to_owned(),
+                message: entry.message.clone(),
+            })
+            .collect();
+        let next_after = match selected.last() {
+            Some(last) if selected.len() == query.limit => last.number,
+            _ => entries.next,
+        };
+        Logs { entries: selected, next_after, removed: entries.removed }
     }
 
     fn push(&self, level: LogLevel, target: &'static str, mut message: String) {
@@ -199,29 +197,31 @@ impl LogBuffer {
             entries.removed += 1;
         }
     }
+}
 
-    pub fn query(&self, query: LogQuery) -> Logs {
-        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        let selected: Vec<LogEntry> = entries
-            .entries
-            .iter()
-            .filter(|entry| entry.number > query.after && entry.level >= query.min_level)
-            .take(query.limit)
-            .map(|entry| LogEntry {
-                number: entry.number,
-                uptime_ms: u64::try_from(entry.uptime.as_millis()).unwrap_or(u64::MAX),
-                level: entry.level,
-                target: entry.target.to_owned(),
-                message: entry.message.clone(),
-            })
-            .collect();
-        let next_after = match selected.last() {
-            Some(last) if selected.len() == query.limit => last.number,
-            _ => entries.next,
-        };
-        Logs { entries: selected, next_after, removed: entries.removed }
+#[derive(Default)]
+struct Entries {
+    entries: VecDeque<Entry>,
+    bytes: usize,
+    next: u64,
+    removed: u64,
+}
+
+struct Entry {
+    number: u64,
+    uptime: Duration,
+    level: LogLevel,
+    target: &'static str,
+    message: String,
+}
+
+impl Entry {
+    fn bytes(&self) -> usize {
+        size_of::<Self>() + self.target.len() + self.message.len()
     }
 }
+
+struct MemoryLayer(Arc<LogBuffer>);
 
 impl<S: Subscriber> Layer<S> for MemoryLayer {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {

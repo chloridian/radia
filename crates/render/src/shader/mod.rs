@@ -1,14 +1,8 @@
 #[cfg(any(debug_assertions, test))]
 mod compile;
-#[cfg(test)]
-mod compile_tests;
 mod diagnostics;
 #[cfg(debug_assertions)]
 mod files;
-#[cfg(test)]
-mod frame_decode_tests;
-#[cfg(test)]
-mod reflection_tests;
 #[cfg(debug_assertions)]
 mod reload;
 mod sources;
@@ -36,7 +30,7 @@ pub(crate) struct Program {
     wgsl: &'static str,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShaderMessage {
     pub file: String,
     pub line: u32,
@@ -57,7 +51,7 @@ impl fmt::Display for ShaderMessage {
     }
 }
 
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ShaderError {
     #[error("{file} can't be read: {reason}")]
     Unreadable { file: String, reason: String },
@@ -110,3 +104,10 @@ pub(crate) fn create_module(
 fn join_messages(messages: &[ShaderMessage]) -> String {
     messages.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
 }
+
+#[cfg(test)]
+mod compile_tests;
+#[cfg(test)]
+mod frame_decode_tests;
+#[cfg(test)]
+mod reflection_tests;

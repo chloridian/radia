@@ -8,7 +8,7 @@ use super::{
 
 const MIN_NORMAL_LENGTH: f32 = 1e-6;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NormalLengths {
     levels: Vec<NormalLengthLevel>,
 }
@@ -23,14 +23,14 @@ impl NormalLengths {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct NormalLengthLevel {
     width: u32,
     height: u32,
     lengths: Vec<f32>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProcessedNormal {
     pub chain: MipChain,
     pub lengths: NormalLengths,
@@ -97,7 +97,7 @@ fn encode_component(v: f32) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use std::f32::consts::TAU;
+    use std::{assert_matches, f32::consts::TAU};
 
     use png::{BitDepth, ColorType, Encoder};
 
@@ -184,6 +184,6 @@ mod tests {
         let png = encode_png(4, 4, ColorType::Grayscale, &[128; 16]);
         let image = decode_png(&png, 1024).expect("gray PNG decodes");
         let err = process_normal(&image).expect_err("gray normal map must fail");
-        assert!(matches!(err, TextureError::NormalChannels { channels: 1 }));
+        assert_matches!(err, TextureError::NormalChannels { channels: 1 });
     }
 }

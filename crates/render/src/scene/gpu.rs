@@ -38,7 +38,7 @@ const MIN_OBJECT_CAPACITY: usize = 256;
 const MIN_MESH_CAPACITY: usize = 64;
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct GpuInstance {
     pub(crate) rows: [[f32; 4]; 3],
     pub(crate) material: u32,
@@ -63,7 +63,7 @@ impl GpuInstance {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct GpuMaterial {
     pub(crate) base_color: [f32; 3],
     pub(crate) metallic: f32,
@@ -329,7 +329,7 @@ impl StagedObjectGrowth {
     }
 }
 
-struct StagedObjectData {
+struct StagedObjectContents {
     materials: Vec<Material>,
     instances: Vec<GpuInstance>,
     cull_objects: Vec<GpuCullObject>,
@@ -559,7 +559,7 @@ impl GpuScene {
         let new_mesh_bounds: Vec<([f32; 3], f32)> =
             changes.meshes.iter().map(|(_, mesh)| compute_bounds(&mesh.positions)).collect();
         let total_meshes = self.meshes.len().saturating_add(changes.meshes.len());
-        let object_data = if changes.meshes.is_empty()
+        let object_contents = if changes.meshes.is_empty()
             && changes.materials.is_empty()
             && changes.objects.is_empty()
         {
@@ -677,10 +677,17 @@ impl GpuScene {
             } else {
                 None
             };
-            Some(StagedObjectData { materials, instances, cull_objects, normal, mirrored, growth })
+            Some(StagedObjectContents {
+                materials,
+                instances,
+                cull_objects,
+                normal,
+                mirrored,
+                growth,
+            })
         };
 
-        let growth = object_data.as_ref().and_then(|data| data.growth.as_ref());
+        let growth = object_contents.as_ref().and_then(|data| data.growth.as_ref());
         let reservations = reserve_changes(
             memory,
             &geometry_plan,
@@ -737,7 +744,7 @@ impl GpuScene {
         if has_static_changes {
             self.static_shadow_dirty = true;
         }
-        if let Some(data) = object_data {
+        if let Some(data) = object_contents {
             self.materials = data.materials;
             self.instances = data.instances;
             self.cull_objects = data.cull_objects;
@@ -1094,35 +1101,6 @@ impl GpuScene {
         pass.dispatch_workgroups(count.div_ceil(CULL_WORKGROUP_SIZE), 1, 1);
     }
 
-    fn write_shadow_cull_params(
-        &self,
-        gpu: &Gpu,
-        encoder: &mut wgpu::CommandEncoder,
-        (buffer, cascade_modes): (&wgpu::Buffer, [CascadeCullMode; MAX_SHADOW_CASCADES]),
-        planes: &[[[f32; 4]; 6]; MAX_SHADOW_CASCADES],
-        texel_sizes: [f32; MAX_SHADOW_CASCADES],
-    ) {
-        let count = self.object_count();
-        if count == 0 {
-            return;
-        }
-        let list_stride = u32::try_from(self.buffers.instance_capacity).unwrap_or(1);
-        let mut flags = 0u32;
-        if gpu.capabilities.multi_draw_indirect_count {
-            flags |= CULL_MULTI_DRAW_COUNT;
-        }
-        let params = ShadowCullParams {
-            planes: *planes,
-            texel_sizes,
-            object_count: count,
-            list_stride,
-            flags,
-            cascade_modes: pack_cascade_modes(cascade_modes),
-        };
-        gpu.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&params));
-        encoder.clear_buffer(&self.cull.shadow_draw_counts, 0, None);
-    }
-
     pub(crate) fn draw_shadow_indirect(
         &self,
         pass: &mut PassEncoder<'_>,
@@ -1227,6 +1205,35 @@ impl GpuScene {
         pass.set_vertex_buffer(1, self.geometry.attributes.slice(..));
         pass.set_index_buffer(self.geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
         self.draw_groups(pass, pipelines);
+    }
+
+    fn write_shadow_cull_params(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        (buffer, cascade_modes): (&wgpu::Buffer, [CascadeCullMode; MAX_SHADOW_CASCADES]),
+        planes: &[[[f32; 4]; 6]; MAX_SHADOW_CASCADES],
+        texel_sizes: [f32; MAX_SHADOW_CASCADES],
+    ) {
+        let count = self.object_count();
+        if count == 0 {
+            return;
+        }
+        let list_stride = u32::try_from(self.buffers.instance_capacity).unwrap_or(1);
+        let mut flags = 0u32;
+        if gpu.capabilities.multi_draw_indirect_count {
+            flags |= CULL_MULTI_DRAW_COUNT;
+        }
+        let params = ShadowCullParams {
+            planes: *planes,
+            texel_sizes,
+            object_count: count,
+            list_stride,
+            flags,
+            cascade_modes: pack_cascade_modes(cascade_modes),
+        };
+        gpu.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&params));
+        encoder.clear_buffer(&self.cull.shadow_draw_counts, 0, None);
     }
 
     fn draw_indirect_groups(

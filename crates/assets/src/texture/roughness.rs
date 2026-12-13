@@ -7,7 +7,7 @@ use super::{
     size::mip_sizes,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
     R,
     G,
@@ -26,13 +26,13 @@ impl Channel {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChannelSource<'a> {
     pub image: &'a DecodedImage,
     pub channel: Channel,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bake {
     Applied,
     NoNormalMap,
@@ -159,6 +159,8 @@ fn to_u8(v: f32) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use png::{BitDepth, ColorType, Encoder};
 
     use super::{
@@ -300,9 +302,9 @@ mod tests {
             None,
         )
         .expect_err("mismatched channel sizes must fail");
-        assert!(matches!(
+        assert_matches!(
             err,
             TextureError::ChannelSizes { roughness: (64, 64), metallic: (32, 32) }
-        ));
+        );
     }
 }

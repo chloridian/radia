@@ -22,7 +22,7 @@ const START_PIVOT_DISTANCE: f32 = 10.0;
 const MIN_PIVOT_DISTANCE: f32 = 1.0;
 const ZOOM_HEIGHT_MARGIN: f32 = 5.0;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Action {
     Idle,
     Fly,
@@ -30,14 +30,14 @@ enum Action {
     Pan,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Motion {
     Still,
     Moving { boost_time: f32 },
     Stopping { from: Vec3, elapsed: f32 },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 struct Held {
     forward: bool,
     back: bool,
@@ -70,7 +70,7 @@ impl Held {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Navigation {
     position: Vec3,
     yaw: f32,
@@ -111,22 +111,6 @@ impl Navigation {
         self.yaw = (-direction.x).atan2(-direction.z).rem_euclid(TAU);
         self.pitch = direction.y.asin().clamp(-MAX_PITCH, MAX_PITCH);
         self.pivot_distance = START_PIVOT_DISTANCE;
-    }
-
-    pub fn camera(&self, fov_y: f32) -> Camera {
-        Camera { position: self.position, rotation: self.rotation(), fov_y }
-    }
-
-    pub fn speed(&self) -> f32 {
-        self.speed
-    }
-
-    pub fn position(&self) -> Vec3 {
-        self.position
-    }
-
-    pub fn dragging(&self) -> bool {
-        self.action != Action::Idle
     }
 
     pub fn key(&mut self, key: KeyCode, pressed: bool) {
@@ -223,6 +207,22 @@ impl Navigation {
             }
         };
         self.position = self.limit(self.position + self.rotation() * displacement);
+    }
+
+    pub fn camera(&self, fov_y: f32) -> Camera {
+        Camera { position: self.position, rotation: self.rotation(), fov_y }
+    }
+
+    pub fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    pub fn position(&self) -> Vec3 {
+        self.position
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.action != Action::Idle
     }
 
     fn start(&mut self, button: MouseButton, pointer_y: f32) {

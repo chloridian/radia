@@ -8,7 +8,7 @@ use super::{
 };
 use crate::registry::RegistryError;
 
-#[derive(Clone, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SceneFileProblem {
     #[error("the scene has {count} entities, and the limit is {MAX_ENTITIES}")]
     TooManyEntities { count: usize },
@@ -36,7 +36,7 @@ pub enum SceneFileProblem {
     WrongAssetKind { entity: EntityLabel, role: &'static str, path: String, expected: &'static str },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityLabel(String);
 
 impl EntityLabel {

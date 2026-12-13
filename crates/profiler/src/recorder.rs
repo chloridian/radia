@@ -48,12 +48,6 @@ pub struct Profiler {
     workers: Workers,
 }
 
-impl Default for Profiler {
-    fn default() -> Self {
-        Self::with_workers(Workers::connect())
-    }
-}
-
 impl Profiler {
     fn with_workers(workers: Workers) -> Self {
         Self {
@@ -66,10 +60,6 @@ impl Profiler {
             ram: None,
             workers,
         }
-    }
-
-    pub fn recording(&self) -> bool {
-        self.recording
     }
 
     pub fn set_recording(&mut self, recording: bool) {
@@ -132,10 +122,17 @@ impl Profiler {
         }
     }
 
+    #[must_use]
+    pub fn recording(&self) -> bool {
+        self.recording
+    }
+
+    #[must_use]
     pub fn history(&self) -> &History {
         &self.history
     }
 
+    #[must_use]
     pub fn recent_frame_time(&self) -> Option<Duration> {
         let count = u32::try_from(self.recent.len()).ok().filter(|&count| count > 0)?;
         Some(self.recent.iter().sum::<Duration>() / count)
@@ -150,6 +147,12 @@ impl Profiler {
         let bytes = memory::process_memory();
         self.ram = Some(RamSample { read_at: now, bytes });
         bytes
+    }
+}
+
+impl Default for Profiler {
+    fn default() -> Self {
+        Self::with_workers(Workers::connect())
     }
 }
 

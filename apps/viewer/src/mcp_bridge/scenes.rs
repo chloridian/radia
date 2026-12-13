@@ -27,12 +27,6 @@ pub struct SceneRequests<P = Pending> {
     captures: Vec<P>,
 }
 
-impl<P> Default for SceneRequests<P> {
-    fn default() -> Self {
-        Self { opens: Vec::new(), lists: Vec::new(), loads: Vec::new(), captures: Vec::new() }
-    }
-}
-
 impl<P: Responder> SceneRequests<P> {
     pub fn can_open(&mut self) -> bool {
         self.prune();
@@ -166,9 +160,18 @@ impl<P: Responder> SceneRequests<P> {
     }
 }
 
+impl<P> Default for SceneRequests<P> {
+    fn default() -> Self {
+        Self { opens: Vec::new(), lists: Vec::new(), loads: Vec::new(), captures: Vec::new() }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::{self, Receiver, SyncSender};
+    use std::{
+        assert_matches,
+        sync::mpsc::{self, Receiver, SyncSender},
+    };
 
     use mcp::SceneLoadStatus;
 
@@ -239,10 +242,7 @@ mod tests {
         let loaded = scene_status_for(1, LoadPhase::Loaded);
         requests.finish_loads(Some(&loaded));
         let reply = reply_rx.try_recv().expect("expected loaded reply");
-        assert!(matches!(
-            reply,
-            Ok(Reply::Scene(state)) if state.name == "sponza" && state.status == SceneLoadStatus::Loaded
-        ));
+        assert_matches!(reply, Ok(Reply::Scene(state)) if state.name == "sponza" && state.status == SceneLoadStatus::Loaded);
     }
 
     #[test]

@@ -40,7 +40,7 @@ impl SceneAssembly {
         let mut new_materials = Vec::with_capacity(parts.materials.len());
 
         for (index, material) in parts.materials.iter().enumerate() {
-            if matches!(material.alpha_mode, AlphaMode::Blend) {
+            if material.alpha_mode == AlphaMode::Blend {
                 material_slots.push(MaterialSlot::Blend);
                 continue;
             }

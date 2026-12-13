@@ -17,16 +17,18 @@ use crate::{
     settings::{Environment, RenderSettings, RenderSize},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FrameId(u64);
 
 impl FrameId {
     pub const FIRST: Self = Self(1);
 
+    #[must_use]
     pub const fn next(self) -> Self {
         Self(self.0 + 1)
     }
 
+    #[must_use]
     pub const fn get(self) -> u64 {
         self.0
     }
@@ -44,19 +46,20 @@ impl From<FrameId> for RenderFrame {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SurfaceSize {
     pub width: NonZeroU32,
     pub height: NonZeroU32,
 }
 
 impl SurfaceSize {
+    #[must_use]
     pub fn new(width: u32, height: u32) -> Option<Self> {
         Some(Self { width: NonZeroU32::new(width)?, height: NonZeroU32::new(height)? })
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SurfaceRequestId(u64);
 
 impl SurfaceRequestId {
@@ -67,13 +70,13 @@ impl SurfaceRequestId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Output {
     Window,
     OffScreen,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Begin {
     pub frame: FrameId,
     pub generation: DeviceGeneration,
@@ -118,7 +121,7 @@ pub enum ToRender<O: Overlay> {
     CheckShaders,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotReady {
     OldGeneration,
     DeviceLost,
@@ -130,14 +133,14 @@ pub enum NotReady {
     OffScreenFailed,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Ready {
     pub frame: FrameId,
     pub generation: DeviceGeneration,
     pub result: Result<(), NotReady>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameOutcome {
     Presented(Instant),
     OffScreen,
@@ -169,7 +172,7 @@ pub struct FrameDone {
 }
 
 #[cfg(debug_assertions)]
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ShaderCheckError {
     #[error("{0}")]
     Shader(String),
@@ -180,7 +183,7 @@ pub enum ShaderCheckError {
 }
 
 #[cfg(debug_assertions)]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShaderCheck {
     pub result: Result<(), ShaderCheckError>,
     pub draw_error: Option<String>,

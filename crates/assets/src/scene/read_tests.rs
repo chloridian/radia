@@ -1,4 +1,4 @@
-use std::{ffi::OsString, fs, path::PathBuf};
+use std::{assert_matches, ffi::OsString, fs, path::PathBuf};
 
 use super::*;
 use crate::{
@@ -58,6 +58,8 @@ Entities:
       IsMain: true
       Fov: 60.0
 ";
+
+type Check = fn(&SceneError) -> bool;
 
 struct Fixture {
     dir: TempDir,
@@ -125,8 +127,6 @@ fn entity(number: u32, extra: &str) -> String {
 fn child(number: u32, parent: u32) -> String {
     entity(number, &format!("Parent: {}", id(parent)))
 }
-
-type Check = fn(&SceneError) -> bool;
 
 fn invalid(error: &SceneError, check: fn(&SceneFileProblem) -> bool) -> bool {
     matches!(error, SceneError::Invalid { source, .. } if check(source))
@@ -350,7 +350,7 @@ fn read_rejects_a_scene_outside_the_project() {
     fs::write(&path, scene(&[])).expect("writing the scene failed");
     let error = read_scene(&path, &fixture.project, &fixture.registry)
         .expect_err("a scene outside the project was read");
-    assert!(matches!(error, SceneError::OutsideProject { .. }), "{error:?}");
+    assert_matches!(error, SceneError::OutsideProject { .. }, "{error:?}");
 }
 
 #[test]
@@ -372,7 +372,7 @@ fn read_rejects_a_relative_path_that_leaves_the_project() {
     let relative = Path::new("..").join(folder).join("away.scn");
     let error = read_scene(&relative, &fixture.project, &fixture.registry)
         .expect_err("a scene outside the project was read");
-    assert!(matches!(error, SceneError::OutsideProject { .. }), "{error:?}");
+    assert_matches!(error, SceneError::OutsideProject { .. }, "{error:?}");
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn read_rejects_a_file_without_the_scene_extension() {
     fs::write(&path, scene(&[])).expect("writing the file failed");
     let error = read_scene(&path, &fixture.project, &fixture.registry)
         .expect_err("a non-scene file was read");
-    assert!(matches!(error, SceneError::NotAScene { .. }), "{error:?}");
+    assert_matches!(error, SceneError::NotAScene { .. }, "{error:?}");
 }
 
 #[test]
@@ -405,6 +405,6 @@ fn write_to_a_missing_folder_fails_without_creating_it() {
     let scene = fixture.read(CANONICAL.as_bytes()).expect("reading the canonical scene failed");
     let path = fixture.dir.0.join("nowhere").join("a.scn");
     let error = write_scene(&path, &scene.file).expect_err("a scene was written to nowhere");
-    assert!(matches!(error, SceneError::Write { .. }), "{error:?}");
+    assert_matches!(error, SceneError::Write { .. }, "{error:?}");
     assert!(!fixture.dir.0.join("nowhere").exists());
 }

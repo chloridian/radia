@@ -54,20 +54,20 @@ pub struct RenderStart {
     pub pipeline_cache_dir: Option<PathBuf>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThreadExit {
     Finished,
     Failed(String),
     Panicked,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseOutcome {
     Stopped,
     TimedOut,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendFailure {
     Full,
     Stopped,
@@ -115,10 +115,7 @@ impl<O: Overlay> RenderThread<O> {
         })
     }
 
-    pub fn receive(&self) -> Option<FromRender> {
-        self.receiver.try_recv().ok()
-    }
-
+    #[must_use]
     pub fn exited(&self) -> Option<ThreadExit> {
         match self.exit.try_recv() {
             Ok(exit) => Some(exit),
@@ -141,6 +138,11 @@ impl<O: Overlay> RenderThread<O> {
             }
             Err(RecvTimeoutError::Timeout) => CloseOutcome::TimedOut,
         }
+    }
+
+    #[must_use]
+    pub fn receive(&self) -> Option<FromRender> {
+        self.receiver.try_recv().ok()
     }
 }
 
@@ -246,9 +248,15 @@ struct Rendered {
     capture: Option<CaptureResult>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SurfaceRequestReason {
+    Lost,
+    Replaced,
+}
+
 enum SurfaceState {
     Active(WindowSurface),
-    Requested { request: SurfaceRequestId, replacing: bool },
+    Requested { request: SurfaceRequestId, reason: SurfaceRequestReason },
 }
 
 struct ActiveDevice {
@@ -357,11 +365,11 @@ impl ActiveDevice {
             Acquired::NotReady(reason) => Err(reason),
             Acquired::DeviceLost => Err(NotReady::DeviceLost),
             Acquired::SurfaceLost => {
-                self.request_surface(false, next_request, outbox)?;
+                self.request_surface(SurfaceRequestReason::Lost, next_request, outbox)?;
                 Err(NotReady::NoSurface)
             }
             Acquired::ReplaceSurface => {
-                self.request_surface(true, next_request, outbox)?;
+                self.request_surface(SurfaceRequestReason::Replaced, next_request, outbox)?;
                 Err(NotReady::NoSurface)
             }
             Acquired::Fatal(message) => return Err(Stop::Failed(message)),
@@ -388,7 +396,7 @@ impl ActiveDevice {
 
     fn request_surface(
         &mut self,
-        replacing: bool,
+        reason: SurfaceRequestReason,
         next_request: &mut SurfaceRequestId,
         outbox: &Outbox,
     ) -> Result<(), Stop> {
@@ -397,7 +405,7 @@ impl ActiveDevice {
         }
         let request = *next_request;
         *next_request = request.next();
-        self.surface = SurfaceState::Requested { request, replacing };
+        self.surface = SurfaceState::Requested { request, reason };
         outbox.send(FromRender::SurfaceRequest(request))
     }
 }
@@ -804,7 +812,7 @@ impl<O: Overlay> RenderLoop<O> {
                 self.attempt_recovery(reply, Instant::now())
             }
             LoopState::Active(active) => {
-                let SurfaceState::Requested { request, replacing } = active.surface else {
+                let SurfaceState::Requested { request, reason } = active.surface else {
                     return Err(Stop::Failed(
                         "a window surface arrived that wasn't requested".to_owned(),
                     ));
@@ -824,7 +832,7 @@ impl<O: Overlay> RenderLoop<O> {
                 let mut surface = WindowSurface::new(surface, &active.gpu)
                     .map_err(|error| Stop::Failed(error.to_string()))?;
                 active.window_format = surface.format();
-                if replacing {
+                if reason == SurfaceRequestReason::Replaced {
                     surface.mark_replaced();
                 }
                 active.surface = SurfaceState::Active(surface);

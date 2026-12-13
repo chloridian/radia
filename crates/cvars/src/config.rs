@@ -15,19 +15,19 @@ const PRESET_NAME: &str = "sg.preset";
 
 type Values = Vec<(usize, Value)>;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Config<'a> {
     pub defaults: &'a str,
     pub scalability: Option<ScalabilityConfig<'a>>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct ScalabilityConfig<'a> {
     pub groups: &'a str,
     pub presets: [&'a str; 4],
 }
 
-#[derive(Clone, Debug, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum ConfigError {
     #[error("{file}:{line}: {reason}")]
     Syntax { file: &'static str, line: usize, reason: String },
@@ -64,7 +64,7 @@ enum Scope {
     Presets,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct PerLevel<V> {
     low: V,
     medium: V,
@@ -92,7 +92,7 @@ impl<V> PerLevel<V> {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Found {
     line: usize,
     values: Values,
@@ -122,37 +122,30 @@ pub(crate) struct Scalability {
     default_preset: Level,
 }
 
-pub(crate) fn load<T: Copy>(
-    vars: &[Var<T>],
-    seed: T,
-    config: &Config<'_>,
-) -> Result<(T, Option<Scalability>), ConfigError> {
-    let mut checker = Checker { vars, scratch: seed };
-    let mut covered = parse_defaults(&mut checker, config.defaults)?;
-    let mut declared = checker.scratch;
-    let scalability = match &config.scalability {
-        Some(scalability) => {
-            Some(Scalability::parse(&mut checker, declared, &covered, scalability)?)
+impl Scalability {
+    pub(crate) fn resolve<T>(
+        &self,
+        vars: &[Var<T>],
+        layers: &[Layers],
+    ) -> Result<Vec<Option<Value>>, SetError> {
+        let mut scaled: Vec<Option<Value>> = vec![None; vars.len()];
+        let preset = level_of(vars, layers, self.preset_var, None, self.default_preset)?;
+        for (index, value) in self.presets.get(preset) {
+            put(&mut scaled, *index, value);
         }
-        None => None,
-    };
-    if let Some(scalability) = &scalability {
-        for group in &scalability.groups {
-            for (index, value) in group.levels.get(group.default) {
-                write(vars, &mut declared, *index, value)?;
-                if let Some(slot) = covered.get_mut(*index) {
-                    *slot = true;
+        let direct: Vec<bool> = scaled.iter().map(Option::is_some).collect();
+        for group in &self.groups {
+            let from_preset = scaled.get(group.var).and_then(Option::as_ref);
+            let level = level_of(vars, layers, group.var, from_preset, group.default)?;
+            for (index, value) in group.levels.get(level) {
+                if !direct.get(*index).copied().unwrap_or(false) {
+                    put(&mut scaled, *index, value);
                 }
             }
         }
+        Ok(scaled)
     }
-    if let Some((var, _)) = vars.iter().zip(&covered).find(|(_, covered)| !**covered) {
-        return Err(ConfigError::MissingDefault { name: var.name });
-    }
-    Ok((declared, scalability))
-}
 
-impl Scalability {
     fn parse<T: Copy>(
         checker: &mut Checker<'_, T>,
         mut declared: T,
@@ -175,29 +168,6 @@ impl Scalability {
             ultra: parse_preset(checker, Level::Ultra, ultra)?,
         };
         Ok(Self { groups, presets, preset_var, default_preset })
-    }
-
-    pub(crate) fn resolve<T>(
-        &self,
-        vars: &[Var<T>],
-        layers: &[Layers],
-    ) -> Result<Vec<Option<Value>>, SetError> {
-        let mut scaled: Vec<Option<Value>> = vec![None; vars.len()];
-        let preset = level_of(vars, layers, self.preset_var, None, self.default_preset)?;
-        for (index, value) in self.presets.get(preset) {
-            put(&mut scaled, *index, value);
-        }
-        let direct: Vec<bool> = scaled.iter().map(Option::is_some).collect();
-        for group in &self.groups {
-            let from_preset = scaled.get(group.var).and_then(Option::as_ref);
-            let level = level_of(vars, layers, group.var, from_preset, group.default)?;
-            for (index, value) in group.levels.get(level) {
-                if !direct.get(*index).copied().unwrap_or(false) {
-                    put(&mut scaled, *index, value);
-                }
-            }
-        }
-        Ok(scaled)
     }
 }
 
@@ -237,6 +207,36 @@ impl<T: Copy> Checker<'_, T> {
         (var.access)(&mut self.scratch).set(&value, &var.range).map_err(invalid)?;
         Ok((index, value))
     }
+}
+
+pub(crate) fn load<T: Copy>(
+    vars: &[Var<T>],
+    seed: T,
+    config: &Config<'_>,
+) -> Result<(T, Option<Scalability>), ConfigError> {
+    let mut checker = Checker { vars, scratch: seed };
+    let mut covered = parse_defaults(&mut checker, config.defaults)?;
+    let mut declared = checker.scratch;
+    let scalability = match &config.scalability {
+        Some(scalability) => {
+            Some(Scalability::parse(&mut checker, declared, &covered, scalability)?)
+        }
+        None => None,
+    };
+    if let Some(scalability) = &scalability {
+        for group in &scalability.groups {
+            for (index, value) in group.levels.get(group.default) {
+                write(vars, &mut declared, *index, value)?;
+                if let Some(slot) = covered.get_mut(*index) {
+                    *slot = true;
+                }
+            }
+        }
+    }
+    if let Some((var, _)) = vars.iter().zip(&covered).find(|(_, covered)| !**covered) {
+        return Err(ConfigError::MissingDefault { name: var.name });
+    }
+    Ok((declared, scalability))
 }
 
 fn parse_defaults<T: Copy>(

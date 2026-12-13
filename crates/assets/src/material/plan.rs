@@ -6,7 +6,7 @@ use std::{
 use super::{Image, Material};
 use crate::texture::TextureKind;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TextureJob {
     BaseColor { image: PathBuf },
     Normal { image: PathBuf },
@@ -15,6 +15,7 @@ pub enum TextureJob {
 }
 
 impl TextureJob {
+    #[must_use]
     pub fn kind(&self) -> TextureKind {
         match self {
             Self::BaseColor { .. } => TextureKind::BaseColor,
@@ -25,7 +26,7 @@ impl TextureJob {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MaterialTextures {
     pub base_color: Option<usize>,
     pub normal: Option<usize>,
@@ -33,12 +34,13 @@ pub struct MaterialTextures {
     pub occlusion: Option<usize>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TexturePlan {
     pub jobs: Vec<TextureJob>,
     pub materials: Vec<MaterialTextures>,
 }
 
+#[must_use]
 pub fn plan_textures(materials: &[Material], images: &[Image]) -> TexturePlan {
     let mut jobs = Vec::new();
     let mut index_by_job = HashMap::new();

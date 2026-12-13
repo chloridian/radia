@@ -44,7 +44,7 @@ const HORIZONTAL_BASIS_EPSILON_SQ: f32 = 1e-8;
 pub(crate) const SKY_MODE_PROCEDURAL: u32 = 0;
 pub(crate) const SKY_MODE_EQUIRECTANGULAR: u32 = 1;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct SkyParams {
     pub(crate) mode: u32,
     pub(crate) intensity: f32,
@@ -52,7 +52,7 @@ pub(crate) struct SkyParams {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct AtmosphereUniforms {
     pub(crate) inv_view_projection: [[f32; 4]; 4],
     pub(crate) camera_position: [f32; 3],
@@ -98,7 +98,7 @@ impl AtmosphereUniforms {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AtmosphereDirty {
     pub(crate) transmittance: bool,
     pub(crate) sky_view: bool,

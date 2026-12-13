@@ -52,7 +52,7 @@ const DETAILS: [(Details, &str); 3] = [
     (Details::Hierarchy, "Hierarchy"),
     (Details::Summary, "Summary"),
 ];
-const UNAVAILABLE_DETAILS: [&str; 2] = ["Raw Hierarchy", "Inverted Hierarchy"];
+const UNAVAILABLE_DETAILS: [&str; 2] = ["Raw hierarchy", "Inverted hierarchy"];
 
 #[derive(Debug, Error)]
 pub enum OpenError {
@@ -62,7 +62,7 @@ pub enum OpenError {
     Surface(#[from] wgpu::CreateSurfaceError),
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Details {
     #[default]
     Timeline,
@@ -112,10 +112,6 @@ impl ProfilerWindow {
             }
             _ => Ok(()),
         }
-    }
-
-    pub fn owns(&self, id: WindowId) -> bool {
-        self.open.as_ref().is_some_and(|open| open.window.id() == id)
     }
 
     pub fn window_event(&mut self, event: &WindowEvent) -> bool {
@@ -241,6 +237,10 @@ impl ProfilerWindow {
         open.drawn = None;
         open.dirty = true;
         Ok(())
+    }
+
+    pub fn owns(&self, id: WindowId) -> bool {
+        self.open.as_ref().is_some_and(|open| open.window.id() == id)
     }
 
     fn open(

@@ -22,11 +22,7 @@ pub(crate) enum YamlError {
     Malformed { line: u64, column: u64 },
 }
 
-pub(crate) fn at(line: u64, column: u64) -> String {
-    if line == 0 { String::new() } else { format!(" at line {line}, column {column}") }
-}
-
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct YamlLimits {
     pub(crate) bytes: u64,
     pub(crate) depth: usize,
@@ -39,6 +35,10 @@ impl YamlLimits {
         let defaults = Budget::default();
         Self { bytes, depth, nodes: defaults.max_nodes, events: defaults.max_events }
     }
+}
+
+pub(crate) fn at(line: u64, column: u64) -> String {
+    if line == 0 { String::new() } else { format!(" at line {line}, column {column}") }
 }
 
 pub(crate) fn read_yaml<T: DeserializeOwned>(

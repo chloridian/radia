@@ -9,38 +9,42 @@ pub const PROFILE_FRAMES: u32 = 2000;
 pub const MAX_READ_PIXELS: usize = 256;
 
 #[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(transparent)]
 pub struct ChangeId(u64);
 
 impl ChangeId {
+    #[must_use]
     pub const fn new(value: u64) -> Self {
         Self(value)
     }
 
+    #[must_use]
     pub const fn get(self) -> u64 {
         self.0
     }
 }
 
 #[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(transparent)]
 pub struct CaptureId(u64);
 
 impl CaptureId {
+    #[must_use]
     pub const fn new(value: u64) -> Self {
         Self(value)
     }
 
+    #[must_use]
     pub const fn get(self) -> u64 {
         self.0
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     Read(Read),
     GetChange(ChangeId),
@@ -59,13 +63,13 @@ pub enum Request {
     Quit,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SceneTarget {
     Name(String),
     Path(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Read {
     State { check_shaders: bool },
     Objects(Page),
@@ -75,7 +79,7 @@ pub enum Read {
     CVars,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     Camera(CameraChange),
     SetCVars(BTreeMap<String, CVarValue>),
@@ -83,39 +87,39 @@ pub enum Change {
     RenderSize(RenderSizeChange),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderSizeChange {
     Window,
     Fixed { width: u32, height: u32 },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CameraChange {
     View(String),
     Look { position: [f32; 3], forward: [f32; 3] },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Page {
     pub offset: usize,
     pub limit: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogQuery {
     pub after: u64,
     pub min_level: LogLevel,
     pub limit: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProfileQuery {
     pub frames: u32,
     pub recent: usize,
 }
 
 #[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum LogLevel {
@@ -127,7 +131,7 @@ pub enum LogLevel {
     Error,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum CVarValue {
     Bool(bool),
@@ -139,7 +143,7 @@ pub enum CVarValue {
     Vec4([f64; 4]),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptureTarget {
     #[default]
@@ -147,7 +151,7 @@ pub enum CaptureTarget {
     Texture(String),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptureChannel {
     #[default]
@@ -158,7 +162,7 @@ pub enum CaptureChannel {
     A,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CaptureArgs {
     #[schemars(
@@ -195,7 +199,7 @@ pub struct CaptureArgs {
     pub wait_for_loading: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadPixelsArgs {
     #[schemars(description = "ID of a saved capture returned by capture.")]
@@ -204,7 +208,7 @@ pub struct ReadPixelsArgs {
     pub pixels: Vec<[u32; 2]>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CompareCapturesArgs {
     #[schemars(description = "ID of the first saved capture.")]
@@ -217,7 +221,7 @@ pub struct CompareCapturesArgs {
     pub gain: Option<f32>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
     State(Box<State>),
     Change(ChangeId, ChangeStatus),
@@ -229,16 +233,16 @@ pub enum Reply {
     Logs(Logs),
     Profile(Box<Profile>),
     CVars(Vec<CVarState>),
-    Capture { info: Box<CaptureInfo>, png: Arc<[u8]> },
+    Capture { metadata: Box<CaptureMetadata>, png: Arc<[u8]> },
     Pixels(PixelRead),
-    Compare { info: Box<CompareInfo>, png: Vec<u8> },
+    Compare { report: Box<CompareReport>, png: Vec<u8> },
     Recording(bool),
     Benchmark(Box<BenchmarkStatus>),
     DeviceLossSimulated(u64),
     Quitting,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ChangeStatus {
     Waiting,
@@ -248,7 +252,7 @@ pub enum ChangeStatus {
     Unknown,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct State {
     pub frame: Option<u64>,
     pub build: &'static str,
@@ -266,7 +270,7 @@ pub struct State {
     pub device_recovering: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SavedViewState {
     pub name: String,
     pub position: [f32; 3],
@@ -274,19 +278,19 @@ pub struct SavedViewState {
     pub fov_degrees: Option<f32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SceneList {
     pub total: usize,
     pub scenes: Vec<SceneEntry>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SceneEntry {
     pub name: String,
     pub path: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SceneLoadStatus {
     Loading,
@@ -294,7 +298,7 @@ pub enum SceneLoadStatus {
     Failed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SceneState {
     pub name: String,
     pub path: Option<String>,
@@ -310,7 +314,7 @@ pub struct SceneState {
     pub cpu_budget_bytes: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EnvironmentState {
     pub mode: &'static str,
     pub path: Option<String>,
@@ -318,7 +322,7 @@ pub struct EnvironmentState {
     pub height: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CameraState {
     pub position: [f32; 3],
     pub forward: [f32; 3],
@@ -326,13 +330,13 @@ pub struct CameraState {
     pub speed: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Capabilities {
     pub wireframe: bool,
     pub timestamps: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CVarState {
     pub name: &'static str,
     pub help: &'static str,
@@ -345,14 +349,14 @@ pub struct CVarState {
     pub source: &'static str,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Objects {
     pub total: usize,
     pub next_offset: Option<usize>,
     pub objects: Vec<ObjectState>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ObjectState {
     pub id: u64,
     pub position: [f32; 3],
@@ -362,7 +366,7 @@ pub struct ObjectState {
     pub material: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Resources {
     pub frame: Option<u64>,
     pub textures: Vec<TextureResource>,
@@ -371,7 +375,7 @@ pub struct Resources {
     pub memory: Option<MemoryResource>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TextureResource {
     pub name: &'static str,
     pub width: u32,
@@ -383,7 +387,7 @@ pub struct TextureResource {
     pub copyable: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PassResource {
     pub name: &'static str,
     pub category: &'static str,
@@ -391,7 +395,7 @@ pub struct PassResource {
     pub writes: Vec<&'static str>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MemoryResource {
     pub total_bytes: u64,
     pub limit_bytes: u64,
@@ -400,21 +404,21 @@ pub struct MemoryResource {
     pub vram: VramState,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CategoryMemory {
     pub category: &'static str,
     pub used_bytes: u64,
     pub limit_bytes: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Logs {
     pub entries: Vec<LogEntry>,
     pub next_after: u64,
     pub removed: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LogEntry {
     pub number: u64,
     pub uptime_ms: u64,
@@ -423,7 +427,7 @@ pub struct LogEntry {
     pub message: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Profile {
     pub recording: bool,
     pub frames: usize,
@@ -442,7 +446,7 @@ pub struct Profile {
     pub recent: Vec<FrameState>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct StatsMs {
     pub mean: f64,
     pub p50: f64,
@@ -451,14 +455,14 @@ pub struct StatsMs {
     pub max: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PassMs {
     pub name: &'static str,
     pub mean_ms: f64,
     pub frames: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct VramState {
     pub estimated_bytes: u64,
     pub allocated_bytes: Option<u64>,
@@ -466,7 +470,7 @@ pub struct VramState {
     pub os_budget_bytes: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FrameState {
     pub frame: u64,
     pub frame_time_ms: Option<f64>,
@@ -475,7 +479,7 @@ pub struct FrameState {
     pub gpu_ms: Option<f64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PixelValue {
     Finite(f64),
     Nan,
@@ -484,10 +488,12 @@ pub enum PixelValue {
 }
 
 impl PixelValue {
+    #[must_use]
     pub fn from_f32(value: f32) -> Self {
         Self::from_f64(f64::from(value))
     }
 
+    #[must_use]
     pub fn from_f64(value: f64) -> Self {
         if value.is_nan() {
             Self::Nan
@@ -510,14 +516,14 @@ impl Serialize for PixelValue {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PixelSample {
     pub x: u32,
     pub y: u32,
     pub values: Vec<PixelValue>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PixelRead {
     pub capture: CaptureId,
     pub width: u32,
@@ -526,8 +532,8 @@ pub struct PixelRead {
     pub pixels: Vec<PixelSample>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct CaptureInfo {
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CaptureMetadata {
     pub capture: CaptureId,
     pub frame: u64,
     pub width: u32,
@@ -542,8 +548,8 @@ pub struct CaptureInfo {
     pub scene_loading: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct CompareInfo {
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CompareReport {
     pub a: CaptureId,
     pub b: CaptureId,
     pub width: u32,
@@ -558,7 +564,7 @@ pub struct CompareInfo {
     pub png_bytes: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum BenchmarkStatus {
     Idle,
@@ -568,7 +574,7 @@ pub enum BenchmarkStatus {
     Failed { error: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BenchmarkReport {
     pub frames: usize,
     pub frame_time: Option<StatsMs>,
@@ -590,7 +596,7 @@ pub struct BenchmarkReport {
     pub build: &'static str,
 }
 
-#[derive(Clone, Debug, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum ToolError {
     #[error("busy: too many requests are waiting, try again")]
     Busy,

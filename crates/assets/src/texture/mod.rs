@@ -25,7 +25,7 @@ const BLOCK: u32 = 4;
 const LANCZOS_LOBES: f64 = 3.0;
 const MAX_ADDED_ALPHA_SQUARED: f32 = 0.18;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextureKind {
     BaseColor,
     Normal,
@@ -33,41 +33,41 @@ pub enum TextureKind {
     Occlusion,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TexelFormat {
     Rgba8Srgb,
     Rg8,
     R8,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MipLevel {
     pub width: u32,
     pub height: u32,
     pub bytes: Vec<u8>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MipChain {
     pub format: TexelFormat,
     pub levels: Vec<MipLevel>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockFormat {
     Bc7Srgb,
     Bc5,
     Bc4,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledLevel {
     pub width: u32,
     pub height: u32,
     pub blocks: Vec<u8>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledTexture {
     pub format: BlockFormat,
     pub levels: Vec<CompiledLevel>,
@@ -97,6 +97,7 @@ pub enum TextureError {
     Canceled,
 }
 
+#[must_use]
 pub fn peak_bytes(kind: TextureKind, sources: &[ImageHeader]) -> u64 {
     let Some(&primary) = sources.first() else {
         return 0;

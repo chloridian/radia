@@ -10,7 +10,7 @@ use crate::{
 
 pub const HISTORY_FRAMES: usize = 2000;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameRecord {
     pub frame: RecordedFrame,
     pub rendered: RenderFrame,
@@ -37,12 +37,6 @@ impl FrameRecord {
 pub struct History {
     records: VecDeque<FrameRecord>,
     revision: u64,
-}
-
-impl Default for History {
-    fn default() -> Self {
-        Self { records: VecDeque::with_capacity(HISTORY_FRAMES), revision: 0 }
-    }
 }
 
 impl History {
@@ -95,20 +89,29 @@ impl History {
         }
     }
 
+    #[must_use]
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
+    #[must_use]
     pub fn records(&self) -> &VecDeque<FrameRecord> {
         &self.records
     }
 
+    #[must_use]
     pub fn get(&self, frame: RecordedFrame) -> Option<&FrameRecord> {
         self.records.get(self.index(frame)?)
     }
 
     fn index(&self, frame: RecordedFrame) -> Option<usize> {
         self.records.binary_search_by_key(&frame, |record| record.frame).ok()
+    }
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self { records: VecDeque::with_capacity(HISTORY_FRAMES), revision: 0 }
     }
 }
 

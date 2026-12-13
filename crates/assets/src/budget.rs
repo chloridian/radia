@@ -9,28 +9,17 @@ use crate::cancel::CancelToken;
 
 const CANCEL_POLL: Duration = Duration::from_millis(20);
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct CpuBudget(Arc<Shared>);
 
 impl CpuBudget {
+    #[must_use]
     pub fn new(total_bytes: u64) -> Self {
         Self(Arc::new(Shared {
             total: total_bytes,
             state: Mutex::new(State::default()),
             freed: Condvar::new(),
         }))
-    }
-
-    pub fn total(&self) -> u64 {
-        self.0.total
-    }
-
-    pub fn in_use(&self) -> u64 {
-        self.lock().used
-    }
-
-    pub fn has_waiters(&self) -> bool {
-        self.lock().waiters > 0
     }
 
     pub fn reserve(&self, bytes: u64, cancel: &CancelToken) -> Result<Reservation, BudgetError> {
@@ -63,6 +52,22 @@ impl CpuBudget {
         result
     }
 
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        self.0.total
+    }
+
+    #[must_use]
+    pub fn in_use(&self) -> u64 {
+        self.lock().used
+    }
+
+    #[must_use]
+    pub fn has_waiters(&self) -> bool {
+        self.lock().waiters > 0
+    }
+
+    #[must_use]
     pub fn try_reserve(&self, bytes: u64) -> Option<Reservation> {
         let mut state = self.lock();
         self.take_if_fits(&mut state, bytes).then(|| Reservation { budget: self.clone(), bytes })
@@ -113,15 +118,16 @@ pub struct Reservation {
 }
 
 impl Reservation {
-    pub fn bytes(&self) -> u64 {
-        self.bytes
-    }
-
     pub fn shrink_to(&mut self, bytes: u64) {
         let target = bytes.min(self.bytes);
         let diff = self.bytes - target;
         self.bytes = target;
         self.budget.release(diff);
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.bytes
     }
 }
 
@@ -133,7 +139,7 @@ impl Drop for Reservation {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum BudgetError {
     #[error("the job needs {requested} bytes, more than the whole budget of {total} bytes")]
     TooLarge { requested: u64, total: u64 },

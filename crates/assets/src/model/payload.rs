@@ -13,7 +13,7 @@ const VERTEX_BYTES: usize = 24;
 const INDEX_BYTES: usize = 4;
 const MAX_RESERVED_BYTES: usize = MAX_VERTICES * VERTEX_BYTES + MAX_INDICES * INDEX_BYTES;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum PayloadError {
     #[error("the model payload ends early")]
     Truncated,
@@ -250,18 +250,6 @@ impl Reader<'_> {
 }
 
 impl CompiledModel {
-    pub fn to_bytes(&self) -> Result<Vec<u8>, PayloadError> {
-        let mut writer = Writer(Vec::with_capacity(self.reserved_bytes()));
-        writer.count(self.material_count)?;
-        writer.count(self.meshes.len())?;
-        self.meshes.iter().try_for_each(|mesh| writer.mesh(mesh))?;
-        writer.count(self.instances.len())?;
-        self.instances.iter().try_for_each(|instance| writer.instance(instance))?;
-        writer.count(self.cameras.len())?;
-        self.cameras.iter().try_for_each(|camera| writer.camera(camera))?;
-        Ok(writer.0)
-    }
-
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PayloadError> {
         let mut reader = Reader { bytes: LeBytes(bytes), vertices: 0, indices: 0 };
         let material_count = reader.count()?;
@@ -284,6 +272,18 @@ impl CompiledModel {
             return Err(PayloadError::TrailingBytes);
         }
         Ok(Self { meshes, instances, cameras, material_count })
+    }
+
+    pub fn to_bytes(&self) -> Result<Vec<u8>, PayloadError> {
+        let mut writer = Writer(Vec::with_capacity(self.reserved_bytes()));
+        writer.count(self.material_count)?;
+        writer.count(self.meshes.len())?;
+        self.meshes.iter().try_for_each(|mesh| writer.mesh(mesh))?;
+        writer.count(self.instances.len())?;
+        self.instances.iter().try_for_each(|instance| writer.instance(instance))?;
+        writer.count(self.cameras.len())?;
+        self.cameras.iter().try_for_each(|camera| writer.camera(camera))?;
+        Ok(writer.0)
     }
 
     fn reserved_bytes(&self) -> usize {
@@ -390,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn payload_round_trips() {
+    fn model_payload_reads_back_what_was_written() {
         let bare = CompiledModel {
             meshes: vec![CompiledMesh {
                 name: None,

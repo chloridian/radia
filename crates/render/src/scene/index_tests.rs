@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use glam::{Affine3A, Vec3};
 
 use super::{
@@ -256,7 +258,7 @@ fn too_many_textures_are_rejected() {
         ..SceneChanges::default()
     };
     let error = index.check(&overflow, &limits).expect_err("too many textures were accepted");
-    assert!(matches!(error, SceneError::TooManyTextures { .. }), "returned {error:?}");
+    assert_matches!(error, SceneError::TooManyTextures { .. }, "returned {error:?}");
 }
 
 #[test]

@@ -93,6 +93,7 @@ impl<S: 'static> CVar<S> {
         Self::typed(name, help, Range::Any, C::kind(), field)
     }
 
+    #[must_use]
     pub fn scene(mut self) -> Self {
         self.scene = true;
         self
@@ -140,13 +141,13 @@ impl<T: 'static> Section<T> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
     User,
     Session,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Default,
     Scalability,
@@ -155,7 +156,7 @@ pub enum Source {
     Session,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub name: &'static str,
     pub help: &'static str,
@@ -165,16 +166,16 @@ pub struct Entry {
     pub source: Source,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LayerValues(Vec<Option<Value>>);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CfgIssue {
     pub line: usize,
     pub reason: String,
 }
 
-#[derive(Clone, Debug, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum RegistryError {
     #[error("\"{0}\" isn't a valid name: use lowercase dotted segments of a-z, 0-9 and _")]
     InvalidName(&'static str),
@@ -186,7 +187,7 @@ pub enum RegistryError {
     Config(#[from] ConfigError),
 }
 
-#[derive(Clone, Debug, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum SetError {
     #[error("no variable is named \"{0}\"")]
     UnknownName(String),
@@ -246,14 +247,7 @@ impl<T: Copy + Default + 'static> Registry<T> {
 }
 
 impl<T: Copy + 'static> Registry<T> {
-    pub fn settings(&self) -> &T {
-        &self.settings
-    }
-
-    pub fn defaults(&self) -> &T {
-        &self.defaults
-    }
-
+    /// Applies every value or none: a failure leaves the registry unchanged.
     pub fn set<N: AsRef<str>>(
         &mut self,
         layer: Layer,
@@ -273,6 +267,7 @@ impl<T: Copy + 'static> Registry<T> {
         self.commit(layers)
     }
 
+    /// Applies every value or none: a failure leaves the registry unchanged.
     pub fn set_text<N: AsRef<str>, V: AsRef<str>>(
         &mut self,
         layer: Layer,
@@ -339,10 +334,6 @@ impl<T: Copy + 'static> Registry<T> {
         text
     }
 
-    pub fn user_revision(&self) -> u64 {
-        self.user_revision
-    }
-
     pub fn set_changed(&mut self, layer: Layer, edited: &T) -> Result<(), SetError> {
         let (mut current, mut edited) = (self.settings, *edited);
         let mut layers = self.layers.clone();
@@ -393,10 +384,6 @@ impl<T: Copy + 'static> Registry<T> {
         self.commit(layers)
     }
 
-    pub fn layer(&self, layer: Layer) -> LayerValues {
-        LayerValues(self.layers.iter().map(|layered| layered.get(layer).cloned()).collect())
-    }
-
     pub fn restore(&mut self, layer: Layer, values: LayerValues) -> Result<(), SetError> {
         let mut layers = self.layers.clone();
         for (layered, value) in layers.iter_mut().zip(values.0) {
@@ -420,6 +407,22 @@ impl<T: Copy + 'static> Registry<T> {
                 source: layered.source(scaled.is_some()),
             })
             .collect()
+    }
+
+    pub fn settings(&self) -> &T {
+        &self.settings
+    }
+
+    pub fn defaults(&self) -> &T {
+        &self.defaults
+    }
+
+    pub fn user_revision(&self) -> u64 {
+        self.user_revision
+    }
+
+    pub fn layer(&self, layer: Layer) -> LayerValues {
+        LayerValues(self.layers.iter().map(|layered| layered.get(layer).cloned()).collect())
     }
 
     fn parse_entry(
@@ -499,7 +502,7 @@ pub(crate) struct Var<T> {
     pub(crate) access: Access<T>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Layers {
     scene: Option<Value>,
     pub(crate) user: Option<Value>,

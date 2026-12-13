@@ -23,10 +23,6 @@ pub struct Menu {
 }
 
 impl Menu {
-    pub fn top_for_first_row(center: f32) -> f32 {
-        center - BORDER - ROW / 2.0
-    }
-
     pub fn show(
         context: &Context,
         id: Id,
@@ -84,5 +80,9 @@ impl Menu {
             }
         });
         Self { clicked, dismissed: area.response.clicked_elsewhere() }
+    }
+
+    pub fn top_for_first_row(center: f32) -> f32 {
+        center - BORDER - ROW / 2.0
     }
 }

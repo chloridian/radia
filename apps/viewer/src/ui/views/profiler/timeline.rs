@@ -27,8 +27,8 @@ const ZOOM_PER_SCROLL: f32 = 0.002;
 const ZOOM_PER_PIXEL: f32 = 0.01;
 const MIN_RANGE: f64 = 1e-6;
 const NANOS: f64 = 1e9;
-const MAIN_THREAD: &str = "Main Thread";
-const RENDER_THREAD: &str = "Render Thread";
+const MAIN_THREAD: &str = "Main thread";
+const RENDER_THREAD: &str = "Render thread";
 const GPU_LANE: &str = "GPU";
 const FIXED_LANES: [&str; 3] = [MAIN_THREAD, RENDER_THREAD, GPU_LANE];
 const GPU_LANE_INDEX: usize = 2;
@@ -52,9 +52,21 @@ struct Block {
     end: f64,
 }
 
+impl Block {
+    fn duration(&self) -> f64 {
+        self.end - self.start
+    }
+}
+
 struct Lane {
     name: Arc<str>,
     blocks: Vec<Block>,
+}
+
+pub struct Frames<'h> {
+    pub previous: Option<&'h FrameRecord>,
+    pub current: &'h FrameRecord,
+    pub next: Option<&'h FrameRecord>,
 }
 
 #[derive(Default)]
@@ -64,17 +76,7 @@ pub struct Timeline {
     selected: Option<(BlockKey, &'static str)>,
 }
 
-pub struct Frames<'h> {
-    pub previous: Option<&'h FrameRecord>,
-    pub current: &'h FrameRecord,
-    pub next: Option<&'h FrameRecord>,
-}
-
 impl Timeline {
-    pub fn selected_span(&self) -> Option<&'static str> {
-        self.selected.filter(|(key, _)| key.thread != GPU_LANE_INDEX).map(|(_, name)| name)
-    }
-
     pub fn clear_selection(&mut self) {
         self.selected = None;
     }
@@ -224,11 +226,52 @@ impl Timeline {
         }
         super::details_menu(ui, rect, menu, details);
     }
+
+    pub fn selected_span(&self) -> Option<&'static str> {
+        self.selected.filter(|(key, _)| key.thread != GPU_LANE_INDEX).map(|(_, name)| name)
+    }
 }
 
-impl Block {
-    fn duration(&self) -> f64 {
-        self.end - self.start
+struct Place {
+    zero: u64,
+    frame: RecordedFrame,
+    current: bool,
+}
+
+impl Place {
+    fn block(&self, span: &Span, thread: usize, index: usize) -> Block {
+        let opacity = if self.current { 1.0 } else { NEIGHBOR_OPACITY };
+        let (color, text) = match span.kind {
+            SpanKind::Work(category) => (palette::category(category), palette::BLOCK_TEXT),
+            SpanKind::Wait => (palette::WAITING, theme::TEXT_TERTIARY),
+        };
+        let start = seconds(span.start, self.zero);
+        Block {
+            key: BlockKey { frame: self.frame, thread, span: index },
+            name: span.name(),
+            current: self.current,
+            color: color.gamma_multiply(opacity),
+            text: text.gamma_multiply(opacity),
+            depth: span.depth,
+            start,
+            end: start + span.duration().as_secs_f64(),
+        }
+    }
+
+    fn gpu_block(&self, pass: &GpuPass, origin: f64, index: usize) -> Block {
+        let opacity = if self.current { 1.0 } else { NEIGHBOR_OPACITY };
+        let color = pass.category().map_or(palette::GPU_OTHER, palette::gpu_category);
+        let start = origin + pass.start.as_secs_f64();
+        Block {
+            key: BlockKey { frame: self.frame, thread: GPU_LANE_INDEX, span: index },
+            name: pass.entry.name,
+            current: self.current,
+            color: color.gamma_multiply(opacity),
+            text: palette::BLOCK_TEXT.gamma_multiply(opacity),
+            depth: pass.entry.depth,
+            start,
+            end: start + pass.duration.as_secs_f64(),
+        }
     }
 }
 
@@ -441,49 +484,6 @@ fn lanes(frames: &Frames<'_>, zero: u64) -> Vec<Lane> {
         }
     }
     lanes
-}
-
-struct Place {
-    zero: u64,
-    frame: RecordedFrame,
-    current: bool,
-}
-
-impl Place {
-    fn block(&self, span: &Span, thread: usize, index: usize) -> Block {
-        let opacity = if self.current { 1.0 } else { NEIGHBOR_OPACITY };
-        let (color, text) = match span.kind {
-            SpanKind::Work(category) => (palette::category(category), palette::BLOCK_TEXT),
-            SpanKind::Wait => (palette::WAITING, theme::TEXT_TERTIARY),
-        };
-        let start = seconds(span.start, self.zero);
-        Block {
-            key: BlockKey { frame: self.frame, thread, span: index },
-            name: span.name(),
-            current: self.current,
-            color: color.gamma_multiply(opacity),
-            text: text.gamma_multiply(opacity),
-            depth: span.depth,
-            start,
-            end: start + span.duration().as_secs_f64(),
-        }
-    }
-
-    fn gpu_block(&self, pass: &GpuPass, origin: f64, index: usize) -> Block {
-        let opacity = if self.current { 1.0 } else { NEIGHBOR_OPACITY };
-        let color = pass.category().map_or(palette::GPU_OTHER, palette::gpu_category);
-        let start = origin + pass.start.as_secs_f64();
-        Block {
-            key: BlockKey { frame: self.frame, thread: GPU_LANE_INDEX, span: index },
-            name: pass.entry.name,
-            current: self.current,
-            color: color.gamma_multiply(opacity),
-            text: palette::BLOCK_TEXT.gamma_multiply(opacity),
-            depth: pass.entry.depth,
-            start,
-            end: start + pass.duration.as_secs_f64(),
-        }
-    }
 }
 
 fn gpu_origin(record: &FrameRecord, zero: u64) -> f64 {

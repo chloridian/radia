@@ -11,20 +11,20 @@ use windows_sys::Win32::System::{
 #[cfg(target_os = "linux")]
 const BYTES_PER_KIB: u64 = 1024;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Vram {
     pub estimated: u64,
     pub allocator: Option<Allocated>,
     pub os: Option<OsBudget>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Allocated {
     pub allocated: u64,
     pub reserved: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OsBudget {
     pub usage: u64,
     pub budget: u64,

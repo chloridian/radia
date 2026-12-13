@@ -6,7 +6,7 @@ use std::{
 use glam::{Vec2, Vec3, Vec4};
 use thiserror::Error;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Bool(bool),
     Int(i64),
@@ -31,14 +31,14 @@ impl Display for Value {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Range {
     Any,
     Int(RangeInclusive<i64>),
     Float(RangeInclusive<f64>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Bool,
     Int,
@@ -50,7 +50,7 @@ pub enum Kind {
     Color,
 }
 
-#[derive(Clone, Debug, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum ValueError {
     #[error("expected {0}")]
     WrongType(&'static str),
@@ -82,7 +82,7 @@ pub trait Enumeration: Copy + PartialEq + 'static {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Level {
     Low,
     #[default]

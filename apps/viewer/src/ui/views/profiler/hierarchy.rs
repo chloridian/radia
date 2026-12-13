@@ -21,11 +21,11 @@ const THREAD_WIDTH: f32 = 140.0;
 const COLUMNS: [(&str, f32); 5] =
     [("Total", 70.0), ("Self", 70.0), ("Total ms", 70.0), ("Self ms", 70.0), ("Calls", 48.0)];
 const THREADS: [(Thread, &str); 2] =
-    [(Thread::Main, "Main Thread"), (Thread::Render, "Render Thread")];
+    [(Thread::Main, "Main thread"), (Thread::Render, "Render thread")];
 
 type Path = Vec<(&'static str, bool)>;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 enum Thread {
     #[default]
     Main,
@@ -54,10 +54,6 @@ pub struct Hierarchy {
 }
 
 impl Hierarchy {
-    pub fn selected_span(&self) -> Option<&'static str> {
-        self.selected.as_ref().and_then(|path| path.last().map(|&(name, _)| name))
-    }
-
     pub fn clear_selection(&mut self) {
         self.selected = None;
     }
@@ -187,6 +183,10 @@ impl Hierarchy {
         }
         super::details_menu(ui, header, menu, details);
         self.thread_menu(ui, header);
+    }
+
+    pub fn selected_span(&self) -> Option<&'static str> {
+        self.selected.as_ref().and_then(|path| path.last().map(|&(name, _)| name))
     }
 
     fn thread_menu(&mut self, ui: &egui::Ui, header: Rect) {

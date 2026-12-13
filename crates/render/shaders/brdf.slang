@@ -4,7 +4,7 @@ import common;
 
 public static const float minNDotV = 1e-4;
 public static const float minRoughness = 0.045;
-public static const float brdfEpsilon = 1e-7;
+static const float brdfEpsilon = 1e-7;
 static const float dielectricF0 = 0.04;
 
 public struct IblIrradiance

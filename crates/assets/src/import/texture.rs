@@ -193,7 +193,7 @@ fn compiled_texture_bytes(texture: &CompiledTexture) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path};
+    use std::{assert_matches, fs, path::Path};
 
     use png::{BitDepth, ColorType, Encoder};
 
@@ -278,7 +278,7 @@ mod tests {
         let err = importer
             .import_texture(&TextureJob::BaseColor { image }, &CancelToken::new())
             .expect_err("over-budget job must fail");
-        assert!(matches!(err, ImportError::TooLarge(_)));
+        assert_matches!(err, ImportError::TooLarge(_));
     }
 
     #[test]
@@ -292,7 +292,7 @@ mod tests {
         let err = importer
             .import_texture(&TextureJob::BaseColor { image }, &cancel)
             .expect_err("canceled import must fail");
-        assert!(matches!(err, ImportError::Canceled));
+        assert_matches!(err, ImportError::Canceled);
     }
 
     #[test]
@@ -304,7 +304,7 @@ mod tests {
         let err = importer
             .import_texture(&TextureJob::BaseColor { image: path.clone() }, &CancelToken::new())
             .expect_err("corrupt PNG must fail");
-        assert!(matches!(err, ImportError::Texture { path: err_path, .. } if err_path == path));
+        assert_matches!(err, ImportError::Texture { path: err_path, .. } if err_path == path);
     }
 
     #[test]

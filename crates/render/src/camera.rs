@@ -1,6 +1,6 @@
 use glam::{Mat4, Quat, Vec3, camera::rh::proj::directx};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera {
     pub position: Vec3,
     pub rotation: Quat,

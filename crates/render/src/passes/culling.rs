@@ -25,7 +25,7 @@ pub(crate) const CULL_HIZ_ENABLED: u32 = 1 << 3;
 
 const MIN_PLANE_NORMAL_LEN: f32 = 1e-12;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub(crate) enum IndirectList {
     P1Normal = 0,
@@ -47,7 +47,7 @@ impl IndirectList {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Pod, Zeroable)]
 pub(crate) struct DrawIndexedIndirectArgs {
     pub(crate) index_count: u32,
     pub(crate) instance_count: u32,
@@ -57,7 +57,7 @@ pub(crate) struct DrawIndexedIndirectArgs {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Pod, Zeroable)]
 pub(crate) struct GpuMeshSpan {
     pub(crate) first_index: u32,
     pub(crate) index_count: u32,
@@ -68,7 +68,7 @@ pub(crate) struct GpuMeshSpan {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Pod, Zeroable)]
 pub(crate) struct GpuCullObject {
     pub(crate) world_bounds: [f32; 4],
     pub(crate) instance_index: u32,
@@ -78,7 +78,7 @@ pub(crate) struct GpuCullObject {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct CullParams {
     pub(crate) planes: [[f32; 4]; 6],
     pub(crate) view_projection: [[f32; 4]; 4],
@@ -93,17 +93,6 @@ pub(crate) struct CullParams {
     pub(crate) list_stride: u32,
     pub(crate) flags: u32,
     pub(crate) _pad: [u32; 3],
-}
-
-pub(crate) struct CullFrameInput<'c> {
-    pub(crate) camera: &'c Camera,
-    pub(crate) aspect: f32,
-    pub(crate) hiz_width: u32,
-    pub(crate) hiz_height: u32,
-    pub(crate) hiz_mips: u32,
-    pub(crate) object_count: u32,
-    pub(crate) list_stride: u32,
-    pub(crate) multi_draw_count: bool,
 }
 
 impl CullParams {
@@ -136,6 +125,17 @@ impl CullParams {
         let phase2 = Self { flags: base_flags | CULL_PHASE_2 | CULL_HIZ_ENABLED, ..phase1 };
         (phase1, phase2)
     }
+}
+
+pub(crate) struct CullFrameInput<'c> {
+    pub(crate) camera: &'c Camera,
+    pub(crate) aspect: f32,
+    pub(crate) hiz_width: u32,
+    pub(crate) hiz_height: u32,
+    pub(crate) hiz_mips: u32,
+    pub(crate) object_count: u32,
+    pub(crate) list_stride: u32,
+    pub(crate) multi_draw_count: bool,
 }
 
 #[derive(Clone)]
@@ -228,6 +228,14 @@ impl HiZBuild {
     }
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HiZTexels {
+    mip: u32,
+    min: [u32; 2],
+    max: [u32; 2],
+}
+
 #[must_use]
 pub(crate) fn world_bounding_sphere(
     transform: &Affine3A,
@@ -278,14 +286,6 @@ pub(crate) fn hiz_mip_count(width: u32, height: u32) -> u32 {
 pub(crate) fn hiz_mip_size(width: u32, height: u32, mip: u32) -> (u32, u32) {
     let shift = mip.min(u32::BITS - 1);
     ((width >> shift).max(1), (height >> shift).max(1))
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct HiZTexels {
-    mip: u32,
-    min: [u32; 2],
-    max: [u32; 2],
 }
 
 #[cfg(test)]

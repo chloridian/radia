@@ -27,6 +27,7 @@ const COMMAND_CAPACITY: usize = 4;
 
 type CheckResult = Arc<Mutex<Option<(u64, Result<(), ShaderCheckError>)>>>;
 
+#[derive(Debug)]
 pub(crate) enum Reload<P = Pipelines> {
     Built(P, Sources),
     Failed(ShaderError),
@@ -467,7 +468,7 @@ fn build(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::{assert_matches, cell::Cell};
 
     use super::*;
 
@@ -529,7 +530,7 @@ mod tests {
         assert_eq!(builds.get(), 0);
 
         let built = watch.check(now, || Ok(tree("v3")), building(&builds));
-        assert!(matches!(built, Some(Reload::Built(1, _))));
+        assert_matches!(built, Some(Reload::Built(1, _)));
         assert_eq!(builds.get(), 1);
 
         assert!(watch.check(now, || Ok(tree("v3")), building(&builds)).is_none());
@@ -569,7 +570,7 @@ mod tests {
                 .is_none()
         );
         let failed = watch.check(start + UNREADABLE_LIMIT, || Err(unreadable()), never_built);
-        assert!(matches!(failed, Some(Reload::Failed(ShaderError::Unreadable { .. }))));
+        assert_matches!(failed, Some(Reload::Failed(ShaderError::Unreadable { .. })));
         assert!(
             watch
                 .check(
@@ -581,7 +582,7 @@ mod tests {
         );
 
         let cleared = watch.check(start + Duration::from_secs(4), || Ok(tree("v1")), never_built);
-        assert!(matches!(cleared, Some(Reload::Cleared)));
+        assert_matches!(cleared, Some(Reload::Cleared));
 
         let again = start + Duration::from_secs(5);
         assert!(watch.check(again, || Err(unreadable()), never_built).is_none());
@@ -604,7 +605,7 @@ mod tests {
 
         assert!(watch.check(now, || Ok(tree("bad")), failing(&builds, &err)).is_none());
         let failed = watch.check(now, || Ok(tree("bad")), failing(&builds, &err));
-        assert!(matches!(failed, Some(Reload::Failed(ref e)) if e == &err));
+        assert_matches!(failed, Some(Reload::Failed(ref e)) if e == &err);
         assert_eq!(builds.get(), 1);
 
         assert!(watch.check(now, || Ok(tree("bad")), building(&builds)).is_none());
@@ -612,21 +613,21 @@ mod tests {
 
         let too_large = ShaderError::TooLarge { file: "passes/opaque.slang".to_owned() };
         let transient = watch.check(now, || Err(too_large.clone()), never_built);
-        assert!(matches!(transient, Some(Reload::Failed(ref e)) if e == &too_large));
+        assert_matches!(transient, Some(Reload::Failed(ref e)) if e == &too_large);
 
         let retained = watch.check(now, || Ok(tree("bad")), never_built);
-        assert!(matches!(retained, Some(Reload::Failed(ref e)) if e == &err));
+        assert_matches!(retained, Some(Reload::Failed(ref e)) if e == &err);
         assert_eq!(builds.get(), 1);
 
         assert!(watch.check(now, || Ok(tree("good")), never_built).is_none());
         let rebuilt = watch.check(now, || Ok(tree("good")), building(&builds));
-        assert!(matches!(rebuilt, Some(Reload::Built(2, _))));
+        assert_matches!(rebuilt, Some(Reload::Built(2, _)));
         assert_eq!(builds.get(), 2);
 
         let transient = watch.check(now, || Err(too_large.clone()), never_built);
-        assert!(matches!(transient, Some(Reload::Failed(ref e)) if e == &too_large));
+        assert_matches!(transient, Some(Reload::Failed(ref e)) if e == &too_large);
         let cleared = watch.check(now, || Ok(tree("good")), never_built);
-        assert!(matches!(cleared, Some(Reload::Cleared)));
+        assert_matches!(cleared, Some(Reload::Cleared));
         assert_eq!(builds.get(), 2);
     }
 
@@ -648,7 +649,7 @@ mod tests {
         let unchanged = || Ok(tree("v2"));
         assert!(watch.check(now, unchanged, building(&builds)).is_none());
         let rebuilt = watch.check(now, unchanged, building(&builds));
-        assert!(matches!(rebuilt, Some(Reload::Built(2, _))));
+        assert_matches!(rebuilt, Some(Reload::Built(2, _)));
         assert_eq!(builds.get(), 2);
     }
 
@@ -664,7 +665,7 @@ mod tests {
 
         let err = compile_error("syntax error");
         let (reload, result) = watch.check_now(|| Ok(tree("bad")), failing(&builds, &err));
-        assert!(matches!(reload, Some(Reload::Failed(ref e)) if e == &err));
+        assert_matches!(reload, Some(Reload::Failed(ref e)) if e == &err);
         assert!(result.is_err());
         assert_eq!(builds.get(), 1);
 
@@ -674,12 +675,12 @@ mod tests {
         assert_eq!(builds.get(), 1);
 
         let (reload, result) = watch.check_now(|| Ok(tree("fixed")), building(&builds));
-        assert!(matches!(reload, Some(Reload::Built(2, _))));
+        assert_matches!(reload, Some(Reload::Built(2, _)));
         assert_eq!(result, Ok(()));
         assert_eq!(builds.get(), 2);
 
         let (reload, result) = watch.check_now(|| Err(unreadable()), never_built);
-        assert!(matches!(reload, Some(Reload::Failed(ShaderError::Unreadable { .. }))));
+        assert_matches!(reload, Some(Reload::Failed(ShaderError::Unreadable { .. })));
         assert!(result.is_err());
     }
 }

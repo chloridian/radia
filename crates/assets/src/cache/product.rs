@@ -19,7 +19,7 @@ const HEADER_BYTES: usize = 56;
 const MAX_PRODUCT_BYTES: u64 = 1 << 30;
 const ABANDONED_TEMP_AGE: Duration = Duration::from_secs(60 * 60);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Defect {
     Short,
     Magic,
@@ -315,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn product_round_trips() {
+    fn every_product_kind_reads_back_what_was_written() {
         let dir = TempDir::new();
         let cache = dir.cache();
         for (index, kind) in ProductKind::ALL.into_iter().enumerate() {

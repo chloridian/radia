@@ -1,6 +1,4 @@
 mod assembly;
-#[cfg(test)]
-mod assembly_tests;
 
 pub use assembly::{ModelParts, SceneAssembly, SkippedObject};
 use render::{Material, MaterialId, Mesh, MeshId, Mobility, SceneChanges, SceneObject};
@@ -41,3 +39,6 @@ pub fn scene_changes(world: &World, assets: Assets) -> SceneChanges {
         .collect();
     SceneChanges { meshes, textures: Vec::new(), materials, objects }
 }
+
+#[cfg(test)]
+mod assembly_tests;

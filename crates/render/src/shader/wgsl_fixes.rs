@@ -8,7 +8,7 @@ const VERTEX_ENTRY: &str = "@vertex";
 const POSITION_FIELD: &str = "@builtin(position) ";
 const INVARIANT: &str = "@invariant ";
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Error)]
 pub(crate) enum WgslFixError {
     #[error(
         "{program}: Slang emitted a resource array as `array<texture_...>` instead of `binding_array<...>`"

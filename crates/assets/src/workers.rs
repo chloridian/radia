@@ -28,10 +28,10 @@ pub const JOB_CAPACITY: usize = 65_536;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SceneId(pub u64);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Job {
     Model { asset: Asset, root: PathBuf },
     Texture(TextureJob),
@@ -44,7 +44,7 @@ pub enum Loaded {
     Texture { scene: SceneId, job: TextureJob, result: Result<TextureImport, ImportError> },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum SubmitError {
     #[error("the asset job queue is full")]
     Full,
@@ -52,7 +52,7 @@ pub enum SubmitError {
     Closed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseOutcome {
     Stopped,
     TimedOut,
@@ -71,6 +71,54 @@ impl AssetWorkers {
         wake: Wake,
     ) -> io::Result<(Self, Receiver<Loaded>)> {
         Self::start_with(importer, count, wake, HANDOFF_CAPACITY)
+    }
+
+    pub fn submit(
+        &self,
+        scene: SceneId,
+        cancel: &CancelToken,
+        job: Job,
+    ) -> Result<(), SubmitError> {
+        let mut queue = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if queue.closed {
+            return Err(SubmitError::Closed);
+        }
+        if queue.jobs.len() >= JOB_CAPACITY {
+            return Err(SubmitError::Full);
+        }
+        queue.jobs.push_back(Queued { scene, cancel: cancel.clone(), job });
+        self.shared.ready.notify_one();
+        Ok(())
+    }
+
+    pub fn close(mut self, limit: Duration) -> CloseOutcome {
+        stop_queue(&self.shared);
+        let deadline = Instant::now().checked_add(limit);
+        for _ in 0..self.handles.len() {
+            let remaining = deadline
+                .map_or(limit, |deadline| deadline.saturating_duration_since(Instant::now()));
+            match self.exit.recv_timeout(remaining) {
+                Ok(()) => {}
+                Err(RecvTimeoutError::Timeout) => return CloseOutcome::TimedOut,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        for handle in self.handles.drain(..) {
+            if handle.join().is_err() {
+                error!("asset worker thread panicked");
+            }
+        }
+        CloseOutcome::Stopped
+    }
+
+    #[must_use]
+    pub fn importer(&self) -> &Importer {
+        &self.shared.importer
+    }
+
+    #[must_use]
+    pub fn panicked_jobs(&self) -> u64 {
+        self.shared.panicked_jobs.load(Ordering::Relaxed)
     }
 
     fn start_with(
@@ -112,52 +160,6 @@ impl AssetWorkers {
             }
         }
         Ok((Self { shared, exit: exit_rx, handles }, handoff_rx))
-    }
-
-    pub fn submit(
-        &self,
-        scene: SceneId,
-        cancel: &CancelToken,
-        job: Job,
-    ) -> Result<(), SubmitError> {
-        let mut queue = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        if queue.closed {
-            return Err(SubmitError::Closed);
-        }
-        if queue.jobs.len() >= JOB_CAPACITY {
-            return Err(SubmitError::Full);
-        }
-        queue.jobs.push_back(Queued { scene, cancel: cancel.clone(), job });
-        self.shared.ready.notify_one();
-        Ok(())
-    }
-
-    pub fn importer(&self) -> &Importer {
-        &self.shared.importer
-    }
-
-    pub fn panicked_jobs(&self) -> u64 {
-        self.shared.panicked_jobs.load(Ordering::Relaxed)
-    }
-
-    pub fn close(mut self, limit: Duration) -> CloseOutcome {
-        stop_queue(&self.shared);
-        let deadline = Instant::now().checked_add(limit);
-        for _ in 0..self.handles.len() {
-            let remaining = deadline
-                .map_or(limit, |deadline| deadline.saturating_duration_since(Instant::now()));
-            match self.exit.recv_timeout(remaining) {
-                Ok(()) => {}
-                Err(RecvTimeoutError::Timeout) => return CloseOutcome::TimedOut,
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-        }
-        for handle in self.handles.drain(..) {
-            if handle.join().is_err() {
-                error!("asset worker thread panicked");
-            }
-        }
-        CloseOutcome::Stopped
     }
 }
 
@@ -286,6 +288,7 @@ fn job_label(job: &Job) -> String {
 #[cfg(test)]
 mod tests {
     use std::{
+        assert_matches,
         fs::File,
         io::BufWriter,
         path::{Path, PathBuf},
@@ -380,7 +383,7 @@ mod tests {
             Loaded::Model { .. } => panic!("expected texture result"),
         }
         assert_eq!(workers.close(Duration::from_secs(3)), CloseOutcome::Stopped);
-        assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected | TryRecvError::Empty)));
+        assert_matches!(rx.try_recv(), Err(TryRecvError::Disconnected | TryRecvError::Empty));
     }
 
     #[test]
@@ -458,6 +461,6 @@ mod tests {
         let importer = Importer::new(None, CpuBudget::new(1 << 30));
         let (workers, rx) = AssetWorkers::start(importer, 2, wake).unwrap();
         drop(workers);
-        assert!(matches!(rx.recv(), Err(RecvError)));
+        assert_matches!(rx.recv(), Err(RecvError));
     }
 }

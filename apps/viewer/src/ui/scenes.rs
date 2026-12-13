@@ -136,8 +136,9 @@ fn show_current_scene(
     ui.horizontal_wrapped(|ui| {
         let can_reopen = scene_status.is_some() && !benchmark_running;
         let reopen_tip = if benchmark_running { BENCHMARK_DISABLED } else { "No scene is open" };
-        let reopen =
-            ui.add_enabled(can_reopen, Button::new("Reopen")).on_disabled_hover_text(reopen_tip);
+        let reopen = ui
+            .add_enabled(can_reopen, Button::new("Reopen scene"))
+            .on_disabled_hover_text(reopen_tip);
         if reopen.clicked()
             && let Some(status) = scene_status
         {
@@ -226,7 +227,7 @@ fn show_project_section(
     ui.strong("Available scenes");
     ui.horizontal(|ui| {
         ui.add(TextEdit::singleline(&mut picker.filter).hint_text("Filter scenes…"));
-        if !picker.filter.is_empty() && ui.button("Clear").clicked() {
+        if !picker.filter.is_empty() && ui.button("Clear filter").clicked() {
             picker.filter.clear();
         }
     });

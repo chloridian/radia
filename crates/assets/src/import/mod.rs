@@ -40,8 +40,18 @@ pub struct Importer {
 }
 
 impl Importer {
+    #[must_use]
     pub fn new(cache: Option<Cache>, budget: CpuBudget) -> Self {
         Self { cache, budget, cache_warned: AtomicBool::new(false) }
+    }
+
+    pub fn evict_cache(&self, budget_bytes: u64, keep: &HashSet<(ProductKind, ProductKey)>) {
+        let Some(cache) = self.cache.as_ref() else {
+            return;
+        };
+        if let Err(error) = cache.evict(budget_bytes, keep) {
+            self.cache_failed(&error);
+        }
     }
 
     pub fn budget(&self) -> &CpuBudget {
@@ -70,18 +80,9 @@ impl Importer {
         }
         Some(ProductKey::derive(&hashes, version, settings))
     }
-
-    pub fn evict_cache(&self, budget_bytes: u64, keep: &HashSet<(ProductKind, ProductKey)>) {
-        let Some(cache) = self.cache.as_ref() else {
-            return;
-        };
-        if let Err(error) = cache.evict(budget_bytes, keep) {
-            self.cache_failed(&error);
-        }
-    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportNote {
     UnusableImage { index: usize, problem: ImageProblem },
     BakeSkipped { normal: (u32, u32), roughness: (u32, u32) },

@@ -14,7 +14,7 @@ use crate::{
 const CHANNEL_MESSAGES: usize = 64;
 const PENDING_FOR: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerSpan {
     pub thread: Arc<str>,
     pub span: Span,
@@ -49,6 +49,11 @@ impl Workers {
         let (sender, receiver) = mpsc::sync_channel(CHANNEL_MESSAGES);
         let receiver = cpu::connect_workers(sender).then_some(receiver);
         Self { receiver, pending: Vec::new() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detached() -> Self {
+        Self { receiver: None, pending: Vec::new() }
     }
 
     pub(crate) fn place_pending(&self, record: &mut FrameRecord) {
@@ -89,10 +94,5 @@ impl Workers {
     #[cfg(test)]
     pub(crate) fn is_idle(&self) -> bool {
         self.pending.is_empty()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn detached() -> Self {
-        Self { receiver: None, pending: Vec::new() }
     }
 }

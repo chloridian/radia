@@ -334,7 +334,10 @@ mod tests {
         history.invalidate();
         assert!(history.take_reset());
 
-        // 4 full-res R32Float textures (2 value + 2 linear depth) = 16 bytes/pixel.
-        assert_eq!(scalar_taa_history_bytes(1920, 1080), 1920 * 1080 * 16);
+        let value_textures = 2;
+        let linear_depth_textures = 2;
+        let bytes_per_r32_float_texel = 4;
+        let bytes_per_pixel = (value_textures + linear_depth_textures) * bytes_per_r32_float_texel;
+        assert_eq!(scalar_taa_history_bytes(1920, 1080), 1920 * 1080 * bytes_per_pixel);
     }
 }

@@ -24,7 +24,7 @@ pub enum CacheError {
     SourceChanged { path: PathBuf },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProductKind {
     Texture,
     Model,
@@ -51,21 +51,19 @@ impl ProductKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ContentHash([u8; 32]);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProductKey([u8; 32]);
 
 impl ProductKey {
+    #[must_use]
     pub const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-
+    #[must_use]
     pub fn derive(sources: &[ContentHash], importer_version: u32, settings: &[u8]) -> Self {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&(sources.len() as u64).to_le_bytes());
@@ -75,6 +73,11 @@ impl ProductKey {
         hasher.update(&importer_version.to_le_bytes());
         hasher.update(settings);
         Self(*hasher.finalize().as_bytes())
+    }
+
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 }
 
@@ -87,7 +90,7 @@ impl Display for ProductKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EvictReport {
     pub removed_files: u64,
     pub removed_bytes: u64,
@@ -101,6 +104,7 @@ pub struct Cache {
 }
 
 #[cfg(target_os = "windows")]
+#[must_use]
 pub fn default_root() -> Option<PathBuf> {
     absolute_var("LOCALAPPDATA").map(|local| local.join("Radia").join("cache"))
 }

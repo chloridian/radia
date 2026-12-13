@@ -46,20 +46,6 @@ void markVisible(uint id)
     nextVisible[id >> 5u].or(1u << (id & 31u));
 }
 
-void emitCounted(uint list, DrawIndexedIndirectArgs draw)
-{
-    let slot = drawCounts[list].add(1u);
-    if (slot < params.listStride)
-    {
-        indirectDraws[list * params.listStride + slot] = draw;
-    }
-}
-
-void writeSlot(uint list, uint id, DrawIndexedIndirectArgs draw)
-{
-    indirectDraws[list * params.listStride + id] = draw;
-}
-
 float2 projectAxisNdc(float coord, float depth, float radius, float proj)
 {
     let distanceSquared = coord * coord + depth * depth;
@@ -126,6 +112,7 @@ bool hizVisible(float3 center, float radius)
 [numthreads(64, 1, 1)]
 void cullPhase1Main(uint3 id : SV_DispatchThreadID)
 {
+    let lists = DrawLists(indirectDraws, drawCounts, params.listStride);
     if (id.x >= params.objectCount)
     {
         return;
@@ -144,8 +131,8 @@ void cullPhase1Main(uint3 id : SV_DispatchThreadID)
         if (visible)
         {
             let draw = DrawIndexedIndirectArgs.of(mesh, object.instanceIndex);
-            emitCounted(mirrored ? listPhase1Mirrored : listPhase1Normal, draw);
-            emitCounted(mirrored ? listOpaqueMirrored : listOpaqueNormal, draw);
+            lists.emitCounted(mirrored ? listPhase1Mirrored : listPhase1Normal, draw);
+            lists.emitCounted(mirrored ? listOpaqueMirrored : listOpaqueNormal, draw);
         }
     }
     else
@@ -164,10 +151,10 @@ void cullPhase1Main(uint3 id : SV_DispatchThreadID)
                 normalDraw = draw;
             }
         }
-        writeSlot(listPhase1Normal, id.x, normalDraw);
-        writeSlot(listPhase1Mirrored, id.x, mirroredDraw);
-        writeSlot(listOpaqueNormal, id.x, normalDraw);
-        writeSlot(listOpaqueMirrored, id.x, mirroredDraw);
+        lists.writeSlot(listPhase1Normal, id.x, normalDraw);
+        lists.writeSlot(listPhase1Mirrored, id.x, mirroredDraw);
+        lists.writeSlot(listOpaqueNormal, id.x, normalDraw);
+        lists.writeSlot(listOpaqueMirrored, id.x, mirroredDraw);
     }
 }
 
@@ -175,6 +162,7 @@ void cullPhase1Main(uint3 id : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void cullPhase2Main(uint3 id : SV_DispatchThreadID)
 {
+    let lists = DrawLists(indirectDraws, drawCounts, params.listStride);
     if (id.x >= params.objectCount)
     {
         return;
@@ -198,8 +186,8 @@ void cullPhase2Main(uint3 id : SV_DispatchThreadID)
         if (emitPhase2)
         {
             let draw = DrawIndexedIndirectArgs.of(mesh, object.instanceIndex);
-            emitCounted(mirrored ? listPhase2Mirrored : listPhase2Normal, draw);
-            emitCounted(mirrored ? listOpaqueMirrored : listOpaqueNormal, draw);
+            lists.emitCounted(mirrored ? listPhase2Mirrored : listPhase2Normal, draw);
+            lists.emitCounted(mirrored ? listOpaqueMirrored : listOpaqueNormal, draw);
         }
     }
     else
@@ -217,9 +205,9 @@ void cullPhase2Main(uint3 id : SV_DispatchThreadID)
             {
                 normalDraw = draw;
             }
-            writeSlot(mirrored ? listOpaqueMirrored : listOpaqueNormal, id.x, draw);
+            lists.writeSlot(mirrored ? listOpaqueMirrored : listOpaqueNormal, id.x, draw);
         }
-        writeSlot(listPhase2Normal, id.x, normalDraw);
-        writeSlot(listPhase2Mirrored, id.x, mirroredDraw);
+        lists.writeSlot(listPhase2Normal, id.x, normalDraw);
+        lists.writeSlot(listPhase2Mirrored, id.x, mirroredDraw);
     }
 }

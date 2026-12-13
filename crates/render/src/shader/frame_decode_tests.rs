@@ -22,13 +22,6 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 }
 ";
 
-struct Golden {
-    bits: u32,
-    normal: [f32; 3],
-    tangent: [f32; 3],
-    handedness: f32,
-}
-
 const GOLDENS: [Golden; 8] = [
     Golden {
         bits: 0x001ffffe,
@@ -70,8 +63,15 @@ const GOLDENS: [Golden; 8] = [
     },
 ];
 
+struct Golden {
+    bits: u32,
+    normal: [f32; 3],
+    tangent: [f32; 3],
+    handedness: f32,
+}
+
 fn compile_kernel() -> String {
-    let path = env::temp_dir().join(format!("radia-frame-decode-{}.slang", process::id()));
+    let path = env::temp_dir().join(format!("frame-decode-{}.slang", process::id()));
     fs::write(&path, KERNEL).expect("writing the kernel failed");
     let program = path.to_str().expect("the temp path isn't UTF-8");
     let mut results = compile_all(&slangc(), &[program], |_| Vec::new());

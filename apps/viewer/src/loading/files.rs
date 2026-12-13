@@ -22,7 +22,7 @@ const SHADOW_TEST_SCENE_NAME: &str = "shadow_test";
 const CULLING_STRESS_SCENE_NAME: &str = "culling_stress";
 const SCENE_SUFFIX: &str = ".scn";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ticket(u64);
 
 impl Ticket {
@@ -36,7 +36,7 @@ impl Ticket {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SceneTarget {
     Name(String),
     Path(PathBuf),
@@ -71,7 +71,7 @@ pub struct OpenedProject {
     pub recent_projects: Vec<PathBuf>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum OpenError {
     #[error("{0}")]
     NotFound(String),
@@ -79,7 +79,7 @@ pub enum OpenError {
     Invalid(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum RequestError {
     #[error("too many scene requests are waiting")]
     Busy,

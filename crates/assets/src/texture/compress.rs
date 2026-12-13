@@ -209,6 +209,8 @@ fn compress_bc4_level(
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     fn constant_chain(width: u32, height: u32, format: TexelFormat) -> MipChain {
@@ -297,7 +299,7 @@ mod tests {
 
         for chain in [empty, bad_l0, missing_last, short_bytes] {
             let err = compress(&chain, &cancel).expect_err("invalid chain is rejected");
-            assert!(matches!(err, TextureError::InvalidChain));
+            assert_matches!(err, TextureError::InvalidChain);
         }
     }
 
@@ -336,6 +338,6 @@ mod tests {
         cancel.cancel();
         let chain = constant_chain(64, 64, TexelFormat::Rgba8Srgb);
         let err = compress(&chain, &cancel).expect_err("canceled compress must fail");
-        assert!(matches!(err, TextureError::Canceled));
+        assert_matches!(err, TextureError::Canceled);
     }
 }

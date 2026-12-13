@@ -2,7 +2,7 @@ use std::{cmp::Reverse, mem, time::Duration};
 
 use crate::cpu::Span;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Node {
     pub name: &'static str,
     pub wait: bool,
@@ -17,6 +17,7 @@ struct Merged {
     children: Vec<usize>,
 }
 
+#[must_use]
 pub fn hierarchy(spans: &[Span]) -> Vec<Node> {
     let (mut merged, roots) = build_tree(spans);
     compute_own_times(&mut merged);

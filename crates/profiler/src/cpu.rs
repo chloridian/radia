@@ -21,7 +21,7 @@ thread_local! {
     static THREAD: RefCell<ThreadSpans> = RefCell::new(ThreadSpans::new());
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Category {
     Rendering,
     Scripts,
@@ -35,6 +35,7 @@ impl Category {
     pub const ALL: [Self; 6] =
         [Self::Rendering, Self::Scripts, Self::Streaming, Self::Networking, Self::Ui, Self::Others];
 
+    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Rendering => "Rendering",
@@ -54,6 +55,7 @@ pub enum Marker {
 }
 
 impl Marker {
+    #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Work { name, .. } | Self::Wait { name } => name,
@@ -61,19 +63,20 @@ impl Marker {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpanKind {
     Work(Category),
     Wait,
 }
 
 impl SpanKind {
+    #[must_use]
     pub fn is_wait(self) -> bool {
         self == Self::Wait
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
     pub marker: &'static Marker,
     pub start: u64,
@@ -83,24 +86,28 @@ pub struct Span {
 }
 
 impl Span {
+    #[must_use]
     pub fn name(&self) -> &'static str {
         self.marker.name()
     }
 
+    #[must_use]
     pub fn end(&self) -> u64 {
         self.start.saturating_add(u64::from(self.duration))
     }
 
+    #[must_use]
     pub fn duration(&self) -> Duration {
         Duration::from_nanos(u64::from(self.duration))
     }
 
+    #[must_use]
     pub fn is_wait(&self) -> bool {
         self.kind.is_wait()
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CpuFrame {
     spans: Box<[Span]>,
     dropped: u32,
@@ -112,28 +119,31 @@ impl CpuFrame {
         Self { spans: spans.into(), dropped: 0 }
     }
 
-    pub fn spans(&self) -> &[Span] {
-        &self.spans
-    }
-
-    pub fn dropped(&self) -> u32 {
-        self.dropped
-    }
-
-    pub fn start(&self) -> Option<u64> {
-        self.spans.iter().map(|span| span.start).min()
-    }
-
-    pub fn end(&self) -> Option<u64> {
-        self.spans.iter().map(Span::end).max()
-    }
-
     pub fn total_work(&self) -> Duration {
         self.spans
             .iter()
             .filter(|span| span.depth == 0 && !span.is_wait())
             .map(Span::duration)
             .sum()
+    }
+
+    #[must_use]
+    pub fn spans(&self) -> &[Span] {
+        &self.spans
+    }
+
+    #[must_use]
+    pub fn dropped(&self) -> u32 {
+        self.dropped
+    }
+
+    #[must_use]
+    pub fn start(&self) -> Option<u64> {
+        self.spans.iter().map(|span| span.start).min()
+    }
+
+    pub fn end(&self) -> Option<u64> {
+        self.spans.iter().map(Span::end).max()
     }
 }
 
@@ -295,6 +305,7 @@ pub fn record_wait(marker: &'static Marker, start: Instant, end: Instant) {
     THREAD.with_borrow_mut(|thread| thread.wait(marker, start, end));
 }
 
+#[must_use]
 pub fn nanos(instant: Instant) -> u64 {
     let since = instant.saturating_duration_since(epoch());
     u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)

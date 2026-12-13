@@ -24,6 +24,35 @@ const CONFIG: Config<'static> = Config {
     }),
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Scalability {
+    pub preset: Level,
+    pub shadow: Level,
+    pub post_process: Level,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Settings {
+    pub scalability: Scalability,
+    pub render: RenderSettings,
+    pub environment: Environment,
+    pub fov_degrees: f32,
+    pub max_fps: u32,
+    pub vsync: bool,
+    pub panels: bool,
+    pub profiler_window: bool,
+}
+
+impl Settings {
+    pub fn fov_y(&self) -> f32 {
+        self.fov_degrees.to_radians()
+    }
+
+    pub fn frame_limit(&self) -> Option<u32> {
+        (self.max_fps != 0).then_some(self.max_fps)
+    }
+}
+
 fn scalability_cvars() -> Vec<CVar<Settings>> {
     vec![
         CVar::enumeration("sg.preset", "Graphics preset: sets every scalability group.", |s| {
@@ -46,35 +75,6 @@ fn viewer_cvars() -> Vec<CVar<Settings>> {
         CVar::bool("ui.panels", "Shows the tool panels.", |s| &mut s.panels),
         CVar::bool("ui.profiler_window", "Shows the profiler window.", |s| &mut s.profiler_window),
     ]
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Scalability {
-    pub preset: Level,
-    pub shadow: Level,
-    pub post_process: Level,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Settings {
-    pub scalability: Scalability,
-    pub render: RenderSettings,
-    pub environment: Environment,
-    pub fov_degrees: f32,
-    pub max_fps: u32,
-    pub vsync: bool,
-    pub panels: bool,
-    pub profiler_window: bool,
-}
-
-impl Settings {
-    pub fn fov_y(&self) -> f32 {
-        self.fov_degrees.to_radians()
-    }
-
-    pub fn frame_limit(&self) -> Option<u32> {
-        (self.max_fps != 0).then_some(self.max_fps)
-    }
 }
 
 pub fn registry() -> anyhow::Result<Registry<Settings>> {

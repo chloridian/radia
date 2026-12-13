@@ -15,7 +15,7 @@ const GEOMETRY_LIMIT: u64 = 512 * MIB;
 const TEXTURES_LIMIT: u64 = 1536 * MIB;
 const DEFAULT_CATEGORY_LIMIT: u64 = 64 * MIB;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemoryCategory {
     RenderTargets,
     Scene,
@@ -39,6 +39,7 @@ impl MemoryCategory {
         Self::Overlay,
     ];
 
+    #[must_use]
     pub fn limit(self) -> u64 {
         match self {
             Self::RenderTargets => RENDER_TARGETS_LIMIT,
@@ -66,10 +67,10 @@ impl MemoryCategory {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub(crate) struct GpuSerial(u64);
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Submissions {
     submitted: GpuSerial,
     completed: Arc<AtomicU64>,
@@ -100,7 +101,7 @@ impl Submissions {
     }
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Error)]
 pub enum MemoryError {
     #[error(
         "{name} needs {bytes} bytes, but {category:?} memory has {used} of {limit} bytes in use"
@@ -188,6 +189,8 @@ impl GpuMemory {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -195,9 +198,9 @@ mod tests {
         let mut memory = GpuMemory::default();
         let kept = memory.reserve("kept", MemoryCategory::Scene, 60 * MIB).unwrap();
         let error = memory.reserve("too big", MemoryCategory::Scene, 8 * MIB).unwrap_err();
-        assert!(matches!(error, MemoryError::CategoryFull { .. }));
+        assert_matches!(error, MemoryError::CategoryFull { .. });
         let error = memory.reserve("overflow", MemoryCategory::Scene, u64::MAX).unwrap_err();
-        assert!(matches!(error, MemoryError::CategoryFull { .. }));
+        assert_matches!(error, MemoryError::CategoryFull { .. });
         assert_eq!(memory.used(MemoryCategory::Scene), 60 * MIB);
         assert_eq!(memory.total(), 60 * MIB);
         memory.release_unused(kept);
@@ -226,7 +229,7 @@ mod tests {
             memory.reserve("existing", MemoryCategory::RenderTargets, 512 * MIB).unwrap();
         memory.set_device_limit(Some(256 * MIB));
         let error = memory.reserve("new", MemoryCategory::Scene, MIB).unwrap_err();
-        assert!(matches!(error, MemoryError::TotalFull { .. }));
+        assert_matches!(error, MemoryError::TotalFull { .. });
         assert_eq!(memory.total(), 512 * MIB);
         memory.release_unused(existing);
         assert!(memory.reserve("new", MemoryCategory::Scene, MIB).is_ok());
