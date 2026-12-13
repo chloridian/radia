@@ -17,8 +17,8 @@ pub(crate) const SKY_WORKGROUP_SIZE: u32 = 8;
 pub(crate) const AERIAL_WORKGROUP_SIZE: u32 = 4;
 pub(crate) const SOLAR_EXPOSURE_SCALE: f32 = 1.35;
 pub(crate) const AERIAL_MAX_DISTANCE_KM: f32 = 32.0;
-pub(crate) const DEFAULT_AUREOLE_INTENSITY: f32 = 0.0008;
-pub(crate) const DEFAULT_AUREOLE_G: f32 = 0.98;
+pub(crate) const DEFAULT_AUREOLE_INTENSITY: f32 = 1.0;
+pub(crate) const DEFAULT_AUREOLE_G: f32 = 0.992;
 pub(crate) const ATMOSPHERE_LUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 const ATMOSPHERE_NAME: &str = "atmosphere LUTs";

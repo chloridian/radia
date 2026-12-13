@@ -2,7 +2,7 @@ import common;
 import atmosphere;
 import fullscreen;
 
-static const float bloomInputCap = 12.0;
+static const float bloomInputCap = 24.0;
 
 struct BloomParams
 {

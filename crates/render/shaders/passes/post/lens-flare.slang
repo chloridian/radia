@@ -52,50 +52,81 @@ float apertureDistance(float2 offset)
 {
     let p = abs(offset);
     let hex = max(dot(p, float2(0.8660254, 0.5)), p.y);
-    return lerp(length(offset), hex, 0.55);
+    return lerp(length(offset), hex, 0.72);
 }
 
-float3 bokehGhost(
-    float2 uv,
-    float2 center,
-    float2 aspectScale,
-    float radius,
-    float ringWeight,
-    float3 tint)
+float3 pinpointGhost(float2 uv, float2 center, float2 aspectScale, float radius, float3 tint)
 {
-    let d = apertureDistance((uv - center) * aspectScale) / max(radius, 1e-4);
-    let body = smoothstep(1.0, 0.15, d);
-    let rim = exp(-pow((d - 0.82) * 5.5, 2.0)) * ringWeight;
-    let falloff = body * body * 0.35 + rim;
-    return tint * falloff;
+    let d = length((uv - center) * aspectScale) / max(radius, 1e-4);
+    let core = exp(-d * d * 4.5);
+    let soft = exp(-d * 2.2) * 0.2;
+    return tint * (core + soft);
 }
 
-float3 starburst(float2 uv, float2 sunUv, float2 aspectScale)
+float3 softDiscGhost(float2 uv, float2 center, float2 aspectScale, float radius, float3 tint)
+{
+    let d = length((uv - center) * aspectScale) / max(radius, 1e-4);
+    let body = smoothstep(1.0, 0.08, d);
+    let rim = exp(-pow((d - 0.88) * 9.0, 2.0)) * 0.25;
+    return tint * (body * body * 0.45 + rim);
+}
+
+float3 chromaticHexRing(float2 uv, float2 center, float2 aspectScale, float radius)
+{
+    let offset = (uv - center) * aspectScale;
+    let dR = apertureDistance(offset) / max(radius * 1.045, 1e-4);
+    let dG = apertureDistance(offset) / max(radius, 1e-4);
+    let dB = apertureDistance(offset) / max(radius * 0.955, 1e-4);
+
+    let ringR = exp(-pow((dR - 0.92) * 14.0, 2.0));
+    let ringG = exp(-pow((dG - 0.92) * 14.0, 2.0));
+    let ringB = exp(-pow((dB - 0.92) * 14.0, 2.0));
+    let fill = smoothstep(1.0, 0.15, dG) * 0.08;
+
+    let coated = ringR * float3(1.0, 0.68, 0.34)
+        + ringG * float3(0.36, 0.92, 0.82)
+        + ringB * float3(0.46, 0.52, 1.0)
+        + fill * float3(0.55, 0.76, 0.96);
+    return coated;
+}
+
+float3 ciliaryCorona(float2 uv, float2 sunUv, float2 aspectScale)
 {
     let delta = (uv - sunUv) * aspectScale;
     let dist = length(delta);
     let angle = atan2(delta.y, delta.x);
-    let glint = exp(-dist * 24.0) * 0.32;
-    let primaryRays = pow(abs(cos(angle * 3.0)), 24.0) * exp(-dist * 7.0) * 0.22;
-    let secondaryRays = pow(abs(cos(angle * 3.0 + 0.5235988)), 32.0) * exp(-dist * 11.0) * 0.08;
-    return float3(1.0, 0.94, 0.84) * (glint + primaryRays + secondaryRays);
+    let innerCore = exp(-dist * 15.0) * 0.65 + exp(-dist * 5.5) * 0.20;
+    let fine12 = pow(abs(cos(angle * 6.0)), 48.0);
+    let fine18 = pow(abs(cos(angle * 9.0 + 0.37)), 56.0);
+    let harmonic = 0.65 + 0.35 * sin(angle * 5.0 + 1.1);
+    let shimmer = (fine12 * exp(-dist * 18.0) * 0.11 + fine18 * exp(-dist * 25.0) * 0.07) * harmonic;
+    let streakX = exp(-abs(delta.x) * 4.5);
+    let streakY = exp(-abs(delta.y) * 62.0);
+    let wideSheen = exp(-abs(delta.y) * 20.0) * exp(-abs(delta.x) * 3.0);
+    let anamorphic = float3(0.76, 0.88, 1.0) * (streakX * streakY * 0.22)
+        + float3(1.0, 0.94, 0.86) * (wideSheen * 0.06);
+    return float3(1.0, 0.94, 0.82) * innerCore + float3(1.0, 0.91, 0.78) * shimmer + anamorphic;
 }
 
-float3 chromaticHalo(float2 uv, float2 sunUv, float2 aspectScale)
+float3 iridescentHalo(float2 uv, float2 sunUv, float2 aspectScale)
 {
     let toCenter = float2(0.5) - sunUv;
-    let haloCenter = float2(0.5) + toCenter * 0.2;
+    let haloCenter = float2(0.5) + toCenter * 0.18;
     let delta = (uv - haloCenter) * aspectScale;
     let dist = length(delta);
     let antiSolarDir = toCenter * aspectScale;
     let antiLen = length(antiSolarDir);
     let directional = antiLen > 1e-5
-        ? smoothstep(-0.35, 0.85, dot(delta / max(dist, 1e-5), antiSolarDir / antiLen))
-        : 0.5;
-    let ringR = exp(-pow((dist - 0.39) * 32.0, 2.0));
-    let ringG = exp(-pow((dist - 0.38) * 32.0, 2.0));
-    let ringB = exp(-pow((dist - 0.37) * 32.0, 2.0));
-    return float3(ringR, ringG, ringB) * (0.055 * directional);
+        ? smoothstep(-0.15, 0.88, dot(delta / max(dist, 1e-5), antiSolarDir / antiLen))
+        : 0.0;
+
+    let ringR = exp(-pow((dist - 0.415) * 72.0, 2.0));
+    let ringG = exp(-pow((dist - 0.400) * 72.0, 2.0));
+    let ringB = exp(-pow((dist - 0.384) * 72.0, 2.0));
+    let rainbow = ringR * float3(1.0, 0.65, 0.30)
+        + ringG * float3(0.35, 0.92, 0.88)
+        + ringB * float3(0.48, 0.44, 1.0);
+    return rainbow * (0.095 * directional);
 }
 
 [shader("vertex")]
@@ -122,17 +153,19 @@ float4 fragmentMain(FullscreenOutput input) : SV_Target
     let aspectScale = float2(params.aspect, 1.0);
     let sunUv = params.sunScreenUv;
     let axis = float2(0.5) - sunUv;
+    let offAxis = smoothstep(0.02, 0.25, length(axis));
 
-    var flare = starburst(uv, sunUv, aspectScale);
-    flare += bokehGhost(uv, sunUv + axis * 0.45, aspectScale, 0.032, 0.35, float3(1.0, 0.84, 0.62)) * 0.20;
-    flare += bokehGhost(uv, sunUv + axis * 0.85, aspectScale, 0.055, 0.45, float3(0.68, 0.86, 1.0)) * 0.14;
-    flare += bokehGhost(uv, sunUv + axis * 1.35, aspectScale, 0.024, 0.30, float3(1.0, 0.90, 0.72)) * 0.18;
-    flare += bokehGhost(uv, sunUv + axis * 1.75, aspectScale, 0.075, 0.55, float3(0.62, 0.84, 0.96)) * 0.11;
-    flare += bokehGhost(uv, sunUv + axis * 2.25, aspectScale, 0.042, 0.40, float3(0.76, 0.72, 0.98)) * 0.10;
-    flare += chromaticHalo(uv, sunUv, aspectScale);
+    var flare = ciliaryCorona(uv, sunUv, aspectScale);
+    var optical = pinpointGhost(uv, sunUv + axis * 0.52, aspectScale, 0.0085, float3(1.0, 0.84, 0.52)) * 0.26;
+    optical += softDiscGhost(uv, sunUv + axis * 0.92, aspectScale, 0.046, float3(1.0, 0.72, 0.42)) * 0.07;
+    optical += pinpointGhost(uv, sunUv + axis * 1.28, aspectScale, 0.010, float3(0.32, 0.95, 0.82)) * 0.22;
+    optical += softDiscGhost(uv, sunUv + axis * 1.62, aspectScale, 0.058, float3(0.45, 0.78, 1.0)) * 0.06;
+    optical += chromaticHexRing(uv, sunUv + axis * 2.08, aspectScale, 0.085) * 0.09;
+    optical += iridescentHalo(uv, sunUv, aspectScale) * 0.65;
+    flare += optical * offAxis;
 
     let edgeDist = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
-    let vignette = smoothstep(0.54, 0.32, edgeDist);
+    let vignette = smoothstep(0.54, 0.30, edgeDist);
     let scaled = flare * params.sunColor * (occlusion * params.sunVisibility * params.intensity * vignette);
     return float4(max(scaled, 0.0), 1.0);
 }

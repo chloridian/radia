@@ -1,7 +1,7 @@
 import common;
 import fullscreen;
 
-static const float bloomUpsampleScatter = 0.55;
+static const float bloomUpsampleScatter = 0.68;
 
 struct BloomParams
 {
