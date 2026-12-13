@@ -67,6 +67,7 @@ public struct Surface
     public float roughness;
     public float3 normal;
     public float ao;
+    public float materialAo;
 
     public float3 shade(
         float3 toView,
@@ -87,7 +88,7 @@ public struct Surface
         let diffuseColor = baseColor * (1.0 - metallic);
         let fresnel = schlickFresnel(f0, vDotH);
         let specular = ggxDistribution(nDotH, alpha) * smithVisibility(nDotV, nDotL, alpha) * fresnel;
-        let microShadow = saturate(2.0 * ao - 1.0 + nDotL);
+        let microShadow = saturate(2.0 * materialAo - 1.0 + nDotL);
         let direct = (diffuseColor / pi + specular) * lightColor * nDotL * (shadow * microShadow);
 
         let fssEss = f0 * envBrdf.x + envBrdf.y;

@@ -167,7 +167,9 @@ Surface surfaceAt(VertexOutput input, float3 geometric)
     surface.metallic = material.metallic * packed.g;
     surface.roughness = specularAntialiasedRoughness(roughness, geometric);
     surface.normal = material.normalTexture != 0u ? mapped : geometric;
-    surface.ao = min(lerp(1.0, occlusion, material.occlusionStrength), gtaoOcclusion);
+    let materialAo = lerp(1.0, occlusion, material.occlusionStrength);
+    surface.ao = min(materialAo, gtaoOcclusion);
+    surface.materialAo = materialAo;
     return surface;
 }
 

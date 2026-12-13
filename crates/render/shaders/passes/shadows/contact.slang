@@ -170,13 +170,13 @@ void computeMain(uint3 workgroup : SV_GroupID, uint tid : SV_GroupIndex)
         let depthX = loadDepthBorder(readCoord);
         let depthY = loadDepthBorder(readCoord + offsetXy);
 
-        depthThicknessScale[i] = abs(params.farDepthValue - depthX);
-
+        let rawThicknessScale = abs(params.farDepthValue - depthX);
         let absBilinear = abs(bilinear);
-        let useBilinear = abs(depthY - depthX) < depthThicknessScale[i] * params.bilinearThreshold;
+        let useBilinear = abs(depthY - depthX) < rawThicknessScale * params.bilinearThreshold;
         let interpDepth = useBilinear ? lerp(depthX, depthY, absBilinear) : depthX;
 
-        samplingDepth[i] = depthX;
+        depthThicknessScale[i] = abs(params.farDepthValue - interpDepth);
+        samplingDepth[i] = interpDepth;
         shadowingDepth[i] = interpDepth;
 
         sampleDistance[i] = pixelDistance + float(waveSize * i) * direction;
