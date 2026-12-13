@@ -298,6 +298,9 @@ pub(crate) fn compute_shadow_frame(
     let cascade_count = csm.max_cascades.clamp(1, MAX_SHADOW_CASCADES as u32);
     let splits = compute_split_distances(cascade_count, csm.distance, csm.split_lambda);
     let identity = Mat4::IDENTITY.to_cols_array_2d();
+    let off_frustum =
+        Mat4::from_cols(Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, Vec4::new(2.0, 2.0, 2.0, 1.0))
+            .to_cols_array_2d();
     if !input.enabled {
         history.invalidate();
         return ShadowFrame {
@@ -345,10 +348,10 @@ pub(crate) fn compute_shadow_frame(
     });
     let sun_cos_threshold = SUN_ANGLE_REFRESH_DEGREES.to_radians().cos();
 
-    let mut view_projections = [identity; MAX_SHADOW_CASCADES];
+    let mut view_projections = [off_frustum; MAX_SHADOW_CASCADES];
     let mut texel_sizes = [1.0; MAX_SHADOW_CASCADES];
     let mut depth_ranges = [1.0; MAX_SHADOW_CASCADES];
-    let mut cascades = [ShadowCascadeUniform { view_projection: identity }; MAX_SHADOW_CASCADES];
+    let mut cascades = [ShadowCascadeUniform { view_projection: off_frustum }; MAX_SHADOW_CASCADES];
     let mut planes = [[[0.0; 4]; 6]; MAX_SHADOW_CASCADES];
     let mut cascade_modes = [CascadeCullMode::Skip; MAX_SHADOW_CASCADES];
 
@@ -374,7 +377,13 @@ pub(crate) fn compute_shadow_frame(
         let snapped_y = (ls_y / texel_size).round() * texel_size;
 
         if let Some(bounds) = projected_bounds {
-            let unreachable_z = split_near > bounds.max_camera_z + SCENE_Z_MARGIN;
+            let reach_near = if c == 0 {
+                Camera::NEAR
+            } else {
+                let prev_near = if c == 1 { Camera::NEAR } else { splits[c - 2] };
+                split_near - (split_near - prev_near) * csm.blend_fraction
+            };
+            let unreachable_z = reach_near > bounds.max_camera_z + SCENE_Z_MARGIN;
             let disjoint_xy = snapped_x + radius < bounds.min_ls_x
                 || snapped_x - radius > bounds.max_ls_x
                 || snapped_y + radius < bounds.min_ls_y
