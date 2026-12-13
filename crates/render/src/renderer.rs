@@ -56,9 +56,10 @@ use crate::{
             env_cube_mip_size,
         },
         shadows::{
-            CascadeCullMode, ContactShadowParams, MAX_BEND_DISPATCHES, MAX_SHADOW_CASCADES,
-            ShadowCascadeUniform, ShadowFrame, ShadowFrameInput, ShadowMaskParams, ShadowUniforms,
-            build_bend_dispatches, compute_shadow_frame,
+            CascadeCullMode, CascadeHistory, ContactShadowParams, MAX_BEND_DISPATCHES,
+            MAX_SHADOW_CASCADES, ShadowCascadeUniform, ShadowDenoiseParams, ShadowFrame,
+            ShadowFrameInput, ShadowMaskParams, ShadowUniforms, build_bend_dispatches,
+            compute_shadow_frame,
         },
         sky::{
             AERIAL_SIZE, AERIAL_WORKGROUP_SIZE, AtmosphereDirty, AtmosphereError,
@@ -75,7 +76,7 @@ use crate::{
     pipeline_cache::PipelineCache,
     pipelines::{
         self, BRIGHTNESS, CONTACT_SHADOWS, DEPTH, DEPTH_NORMALS, DISPLAY, DrawPipelines, HIZ,
-        Layouts, Pipelines, SCENE_COLOR, SHADOW_MASK,
+        Layouts, Pipelines, SCENE_COLOR, SHADOW_DEPTH, SHADOW_MASK,
     },
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
@@ -154,8 +155,9 @@ struct ShadowMapTargets {
 
 impl ShadowMapTargets {
     fn new(gpu: &Gpu, memory: &mut GpuMemory, resolution: u32) -> Result<Self, ShadowMapError> {
-        let texel =
-            u64::from(DEPTH.block_copy_size(Some(wgpu::TextureAspect::DepthOnly)).unwrap_or(4));
+        let texel = u64::from(
+            SHADOW_DEPTH.block_copy_size(Some(wgpu::TextureAspect::DepthOnly)).unwrap_or(2),
+        );
         let layer_bytes = u64::from(resolution) * u64::from(resolution) * texel;
         let total_bytes = layer_bytes * MAX_SHADOW_CASCADES as u64;
         let reservation =
@@ -171,13 +173,13 @@ impl ShadowMapTargets {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: DEPTH,
+            format: SHADOW_DEPTH,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let array_view = active.create_view(&wgpu::TextureViewDescriptor {
             label: Some("sun shadow active array"),
-            format: Some(DEPTH),
+            format: Some(SHADOW_DEPTH),
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             base_mip_level: 0,
             mip_level_count: Some(1),
@@ -188,7 +190,7 @@ impl ShadowMapTargets {
         let layer_view = |texture: &wgpu::Texture, layer: u32, label| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 label: Some(label),
-                format: Some(DEPTH),
+                format: Some(SHADOW_DEPTH),
                 dimension: Some(wgpu::TextureViewDimension::D2),
                 base_mip_level: 0,
                 mip_level_count: Some(1),
@@ -350,8 +352,25 @@ struct ShadowMaskGroupKey {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ShadowDenoiseGroupKey {
+    taa_write_index: usize,
+    depth: PooledTextureId,
+    depth_normals: PooledTextureId,
+    denoised: PooledTextureId,
+}
+
+struct ShadowDenoiseBindings<'a> {
+    uniforms: &'a wgpu::Buffer,
+    taa_write_index: usize,
+    input_shadow: &'a wgpu::TextureView,
+    depth: &'a PooledView,
+    depth_normals: &'a PooledView,
+    denoised: &'a PooledView,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ShadowGroupKey {
-    shadow_mask: Option<usize>,
+    shadow_mask: Option<PooledTextureId>,
     contact: Option<PooledTextureId>,
     gtao: Option<usize>,
     cloud_shadow: bool,
@@ -359,7 +378,7 @@ struct ShadowGroupKey {
 
 struct ShadowGroupBindings<'a> {
     shadow_uniforms: &'a wgpu::Buffer,
-    shadow_mask_key: Option<usize>,
+    shadow_mask_key: Option<PooledTextureId>,
     shadow_mask_view: &'a wgpu::TextureView,
     contact_id: Option<PooledTextureId>,
     contact_view: &'a wgpu::TextureView,
@@ -391,6 +410,7 @@ pub(crate) struct Renderer {
     contact_shadow_uniform_stride: u32,
     shadow_mask_uniforms: wgpu::Buffer,
     shadow_taa_uniforms: wgpu::Buffer,
+    shadow_denoise_uniforms: wgpu::Buffer,
     shadow_cascade_uniforms: [wgpu::Buffer; MAX_SHADOW_CASCADES],
     shadow_cascade_groups: [wgpu::BindGroup; MAX_SHADOW_CASCADES],
     atmosphere_uniforms: wgpu::Buffer,
@@ -421,8 +441,10 @@ pub(crate) struct Renderer {
     contact_shadow_build_groups: HashMap<(PooledTextureId, PooledTextureId), wgpu::BindGroup>,
     shadow_mask_groups: HashMap<ShadowMaskGroupKey, wgpu::BindGroup>,
     shadow_taa_groups: HashMap<(PooledTextureId, PooledTextureId, usize), wgpu::BindGroup>,
+    shadow_denoise_groups: HashMap<ShadowDenoiseGroupKey, wgpu::BindGroup>,
     shadow_groups: HashMap<ShadowGroupKey, wgpu::BindGroup>,
     cached_shadow_map: CachedShadowMap,
+    cascade_history: CascadeHistory,
     shadow_taa_history: ScalarTaaHistory,
     gtao_taa_history: ScalarTaaHistory,
     shadow_frame_index: u32,
@@ -529,6 +551,12 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let shadow_denoise_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow denoise uniforms"),
+            size: size_of::<ShadowDenoiseParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let shadow_cascade_uniforms: [wgpu::Buffer; MAX_SHADOW_CASCADES] = array::from_fn(|_| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow cascade uniforms"),
@@ -604,6 +632,7 @@ impl Renderer {
             contact_shadow_uniform_stride,
             shadow_mask_uniforms,
             shadow_taa_uniforms,
+            shadow_denoise_uniforms,
             shadow_cascade_uniforms,
             shadow_cascade_groups,
             atmosphere_uniforms,
@@ -634,8 +663,10 @@ impl Renderer {
             contact_shadow_build_groups: HashMap::new(),
             shadow_mask_groups: HashMap::new(),
             shadow_taa_groups: HashMap::new(),
+            shadow_denoise_groups: HashMap::new(),
             shadow_groups: HashMap::new(),
             cached_shadow_map: CachedShadowMap::default(),
+            cascade_history: CascadeHistory::default(),
             shadow_taa_history: ScalarTaaHistory::new("shadow taa history"),
             gtao_taa_history: ScalarTaaHistory::new("gtao taa history"),
             shadow_frame_index: 0,
@@ -723,17 +754,22 @@ impl Renderer {
     ) -> (Option<Result<(), SceneError>>, UploadProgress) {
         profiler::scope!("Renderer.UpdateScene");
         self.memory.completed(self.submissions.completed());
+        let prev_bounds = self.scene.as_ref().and_then(GpuScene::world_aabb);
         let result = update.map(|update| {
             let changes = match update {
                 SceneUpdate::Replace(changes) => {
                     if let Some(old) = self.scene.take() {
                         old.release(&mut self.memory, self.submissions.last_submitted());
                     }
+                    self.cascade_history.invalidate();
                     self.shadow_taa_history.invalidate();
                     self.gtao_taa_history.invalidate();
                     changes
                 }
-                SceneUpdate::Add(changes) => changes,
+                SceneUpdate::Add(changes) => {
+                    self.cascade_history.invalidate();
+                    changes
+                }
             };
             let scene = match &mut self.scene {
                 Some(scene) => scene,
@@ -760,6 +796,10 @@ impl Renderer {
         let progress = self.scene.as_mut().map_or_else(UploadProgress::default, |scene| {
             scene.upload(gpu, &mut self.memory, &mut self.submissions)
         });
+        let next_bounds = self.scene.as_ref().and_then(GpuScene::world_aabb);
+        if next_bounds != prev_bounds {
+            self.cascade_history.invalidate();
+        }
         (result, progress)
     }
 
@@ -811,6 +851,7 @@ impl Renderer {
     pub(crate) fn cancel_capture_on_loss(&mut self) -> Option<CaptureResult> {
         let last_submitted = self.submissions.last_submitted();
         self.cached_shadow_map.release(&mut self.memory, last_submitted);
+        self.cascade_history.invalidate();
         self.shadow_taa_history.release(&mut self.memory, last_submitted);
         self.gtao_taa_history.release(&mut self.memory, last_submitted);
         self.atmosphere.release(&mut self.memory, last_submitted);
@@ -825,6 +866,7 @@ impl Renderer {
         self.gtao_taa_groups.clear();
         self.shadow_mask_groups.clear();
         self.shadow_taa_groups.clear();
+        self.shadow_denoise_groups.clear();
         self.shadow_groups.clear();
         self.prev_view_projection = None;
         self.prev_camera = None;
@@ -1187,6 +1229,10 @@ impl Renderer {
             )?;
             if shadow_map_rebuilt {
                 self.shadow_mask_groups.clear();
+                self.cascade_history.invalidate();
+            }
+            if target.reset_exposure || !self.prev_shadows_active {
+                self.cascade_history.invalidate();
             }
             let history_recreated = self.shadow_taa_history.ensure(
                 gpu,
@@ -1197,6 +1243,7 @@ impl Renderer {
             )?;
             if history_recreated {
                 self.shadow_taa_groups.clear();
+                self.shadow_denoise_groups.clear();
                 self.shadow_groups.clear();
             }
             let sun_changed = self
@@ -1234,25 +1281,35 @@ impl Renderer {
                     },
                 },
             );
+            let denoise_params = ShadowDenoiseParams::new(width, height);
             gpu.queue.write_buffer(&self.shadow_mask_uniforms, 0, bytemuck::bytes_of(&mask_params));
             gpu.queue.write_buffer(&self.shadow_taa_uniforms, 0, bytemuck::bytes_of(&taa_params));
+            gpu.queue.write_buffer(
+                &self.shadow_denoise_uniforms,
+                0,
+                bytemuck::bytes_of(&denoise_params),
+            );
         }
-        let shadow_frame = compute_shadow_frame(&ShadowFrameInput {
-            camera: target.camera,
-            aspect,
-            to_sun: environment.sun.to_light(),
-            sun_angular_radius: sun_angular_radius * settings.shadow.filter.penumbra_scale,
-            enabled: shadows_active,
-            contact_enabled: contact_active,
-            temporal_frame,
-            csm: CascadeSettings {
-                resolution: self
-                    .cached_shadow_map
-                    .targets()
-                    .map_or(settings.shadow.csm.resolution, |targets| targets.resolution),
-                ..settings.shadow.csm
+        let shadow_frame = compute_shadow_frame(
+            &ShadowFrameInput {
+                camera: target.camera,
+                aspect,
+                to_sun: environment.sun.to_light(),
+                sun_angular_radius: sun_angular_radius * settings.shadow.filter.penumbra_scale,
+                enabled: shadows_active,
+                contact_enabled: contact_active,
+                temporal_frame,
+                csm: CascadeSettings {
+                    resolution: self
+                        .cached_shadow_map
+                        .targets()
+                        .map_or(settings.shadow.csm.resolution, |targets| targets.resolution),
+                    ..settings.shadow.csm
+                },
+                scene_bounds: self.scene.as_ref().and_then(GpuScene::world_aabb),
             },
-        });
+            &mut self.cascade_history,
+        );
         gpu.queue.write_buffer(
             &self.shadow_uniforms,
             0,
@@ -1425,6 +1482,7 @@ impl Renderer {
         let contact_shadow_build_group = OnceCell::new();
         let shadow_mask_group = OnceCell::new();
         let shadow_taa_group = OnceCell::new();
+        let shadow_denoise_group = OnceCell::new();
         let shadow_group = OnceCell::new();
         let cloud_shadow_group = OnceCell::new();
         let cloud_trace_group = OnceCell::new();
@@ -1458,6 +1516,8 @@ impl Renderer {
             .then(|| graph.texture("contact_shadows", desc(CONTACT_SHADOWS, width, height)));
         let raw_shadow_mask = shadows_active
             .then(|| graph.texture("raw_shadow_mask", desc(SHADOW_MASK, width, height)));
+        let denoised_shadow_mask = shadows_active
+            .then(|| graph.texture("shadow denoised", desc(SHADOW_MASK, width, height)));
         let bloom_mips: Vec<_> = bloom_sizes
             .iter()
             .enumerate()
@@ -1503,6 +1563,7 @@ impl Renderer {
         let contact_shadow_build_cell = &contact_shadow_build_group;
         let shadow_mask_cell = &shadow_mask_group;
         let shadow_taa_cell = &shadow_taa_group;
+        let shadow_denoise_cell = &shadow_denoise_group;
         let shadow_cell = &shadow_group;
         let cloud_shadow_cell = &cloud_shadow_group;
         let cloud_trace_cell = &cloud_trace_group;
@@ -1511,7 +1572,10 @@ impl Renderer {
             .then(|| self.clouds.targets().map(|targets| (targets.trace_size, targets.half_size)))
             .flatten();
         let viewport = letterbox(size, window);
-        let opaque_reads: Vec<_> = contact_shadows.into_iter().collect();
+        let mut opaque_reads: Vec<_> = contact_shadows.into_iter().collect();
+        if let Some(denoised) = denoised_shadow_mask {
+            opaque_reads.push(denoised);
+        }
         let depth_normals_reads: Vec<_> = depth_normals.into_iter().collect();
         let opaque_colors =
             [ColorTarget { texture: scene_color, load: ColorLoad::Clear(wgpu::Color::BLACK) }];
@@ -1762,6 +1826,29 @@ impl Renderer {
                         );
                     },
                 );
+                if let Some(denoised_shadow_mask) = denoised_shadow_mask {
+                    let mut denoise_reads = vec![depth];
+                    denoise_reads.extend(depth_normals);
+                    graph.compute(
+                        ComputePassDesc {
+                            marker: profiler::marker!("ShadowDenoise", shadows_and_depth),
+                            reads: &denoise_reads,
+                            writes: &[denoised_shadow_mask],
+                        },
+                        move |pass, _| {
+                            let Some(group) = shadow_denoise_cell.get() else {
+                                return;
+                            };
+                            pass.set_pipeline(&pipelines.shadow_denoise);
+                            pass.set_bind_group(0, group, &[]);
+                            pass.dispatch_workgroups(
+                                width.div_ceil(TAA_WORKGROUP_SIZE),
+                                height.div_ceil(TAA_WORKGROUP_SIZE),
+                                1,
+                            );
+                        },
+                    );
+                }
             }
             if clouds_active {
                 graph.compute(
@@ -2042,7 +2129,10 @@ impl Renderer {
             });
             self.shadow_taa_groups
                 .retain(|&(raw_id, depth_id, _), _| raw_id != id && depth_id != id);
-            self.shadow_groups.retain(|key, _| key.contact != Some(id));
+            self.shadow_denoise_groups
+                .retain(|key, _| key.depth != id && key.depth_normals != id && key.denoised != id);
+            self.shadow_groups
+                .retain(|key, _| key.shadow_mask != Some(id) && key.contact != Some(id));
         }
         let views = acquired?;
         let depth_pooled = plan.slot(depth).and_then(|slot| views.get(slot));
@@ -2128,6 +2218,9 @@ impl Renderer {
             && let Some(raw_shadow_pooled) = raw_shadow_mask
                 .and_then(|texture| plan.slot(texture))
                 .and_then(|slot| views.get(slot))
+            && let Some(denoised_shadow_pooled) = denoised_shadow_mask
+                .and_then(|texture| plan.slot(texture))
+                .and_then(|slot| views.get(slot))
             && let Some(depth_pooled) = depth_pooled
             && let Some(depth_normals_pooled) = depth_normals_pooled
             && let Some(stbn_scalar) = self.stbn.scalar_view()
@@ -2172,8 +2265,23 @@ impl Renderer {
                 .clone();
             shadow_taa_group.get_or_init(|| taa_group);
 
-            shadow_mask_key = Some(write_index);
-            shadow_mask_view = taa_views.curr_value;
+            let denoise_group = cached_shadow_denoise_group(
+                &mut self.shadow_denoise_groups,
+                &gpu.device,
+                &self.layouts.shadow_denoise,
+                ShadowDenoiseBindings {
+                    uniforms: &self.shadow_denoise_uniforms,
+                    taa_write_index: write_index,
+                    input_shadow: taa_views.curr_value,
+                    depth: depth_pooled,
+                    depth_normals: depth_normals_pooled,
+                    denoised: denoised_shadow_pooled,
+                },
+            );
+            shadow_denoise_group.get_or_init(|| denoise_group);
+
+            shadow_mask_key = Some(denoised_shadow_pooled.id);
+            shadow_mask_view = &denoised_shadow_pooled.view;
             shadow_contact_id = contact_id;
             shadow_contact_view = contact_view;
         }
@@ -2622,6 +2730,7 @@ impl Renderer {
                     self.clouds.noise_dirty = true;
                     self.clouds.history_needs_reset = true;
                     self.ibl.invalidate_all();
+                    self.cascade_history.invalidate();
                     self.shadow_taa_history.invalidate();
                     self.gtao_taa_history.invalidate();
                     info!("shaders reloaded");
@@ -2646,6 +2755,7 @@ impl Drop for Renderer {
         self.ibl.release(&mut self.memory, last_submitted);
         self.gtao.release(&mut self.memory, last_submitted);
         self.cached_shadow_map.release(&mut self.memory, last_submitted);
+        self.cascade_history.invalidate();
         self.shadow_taa_history.release(&mut self.memory, last_submitted);
         self.gtao_taa_history.release(&mut self.memory, last_submitted);
     }
@@ -2950,6 +3060,9 @@ fn record_shadow_passes(
     mut queries: Option<&mut FrameQueries>,
     ctx: ShadowRecordContext<'_>,
 ) {
+    if ctx.frame.cascade_modes.iter().all(|&mode| mode == CascadeCullMode::Skip) {
+        return;
+    }
     if let Some(scene) = ctx.scene {
         scene.prepare_shadow_cull(
             gpu,
@@ -3181,6 +3294,51 @@ fn cached_gtao_prefilter_group(
                     wgpu::BindGroupEntry {
                         binding: 6,
                         resource: wgpu::BindingResource::TextureView(&mip_views[3]),
+                    },
+                ],
+            })
+        })
+        .clone()
+}
+
+fn cached_shadow_denoise_group(
+    groups: &mut HashMap<ShadowDenoiseGroupKey, wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    bindings: ShadowDenoiseBindings<'_>,
+) -> wgpu::BindGroup {
+    let key = ShadowDenoiseGroupKey {
+        taa_write_index: bindings.taa_write_index,
+        depth: bindings.depth.id,
+        depth_normals: bindings.depth_normals.id,
+        denoised: bindings.denoised.id,
+    };
+    groups
+        .entry(key)
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadow denoise"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: bindings.uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(bindings.input_shadow),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&bindings.depth.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&bindings.depth_normals.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&bindings.denoised.view),
                     },
                 ],
             })

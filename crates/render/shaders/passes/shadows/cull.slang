@@ -16,6 +16,8 @@ struct ShadowCullParams
 [[vk::binding(3, 0)]] RWStructuredBuffer<DrawIndexedIndirectArgs> indirectDraws;
 [[vk::binding(4, 0)]] RWStructuredBuffer<Atomic<uint>> drawCounts;
 
+static const float minCasterTexels[4] = { 1.5, 2.25, 3.5, 5.0 };
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void computeMain(uint3 id : SV_DispatchThreadID)
@@ -29,7 +31,6 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     let mesh = meshes[object.meshIndex];
     let multiDraw = (params.flags & cullMultiDrawCount) != 0u;
     let mirrored = (object.flags & flagMirrored) != 0u;
-    let isDynamic = (object.flags & flagDynamic) != 0u;
     let resident = (object.flags & flagResident) != 0u && mesh.resident != 0u;
     let draw = DrawIndexedIndirectArgs.of(mesh, object.instanceIndex);
     let empty = DrawIndexedIndirectArgs.empty();
@@ -41,10 +42,8 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         {
             continue;
         }
-        let mobilityOk = mode == 1u || (mode == 2u && !isDynamic) || (mode == 3u && isDynamic);
         let visible = resident
-            && mobilityOk
-            && object.worldBounds.w >= params.texelSizes[cascade] * 1.5
+            && object.worldBounds.w >= params.texelSizes[cascade] * minCasterTexels[cascade]
             && inFrustum(params.planes[cascade], object.worldBounds.xyz, object.worldBounds.w);
         let normalList = cascade * 2u;
         let mirroredList = normalList + 1u;

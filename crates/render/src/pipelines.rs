@@ -19,6 +19,7 @@ use crate::{
 pub(crate) const SCENE_COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const BRIGHTNESS: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const SHADOW_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
 pub(crate) const DEPTH_NORMALS: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 pub(crate) const HIZ: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const CONTACT_SHADOWS: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
@@ -53,6 +54,7 @@ pub(crate) struct Layouts {
     pub(crate) shadow_cull: wgpu::BindGroupLayout,
     pub(crate) contact_shadows: wgpu::BindGroupLayout,
     pub(crate) shadow_mask: wgpu::BindGroupLayout,
+    pub(crate) shadow_denoise: wgpu::BindGroupLayout,
     pub(crate) exposure_histogram: wgpu::BindGroupLayout,
     pub(crate) exposure_adapt: wgpu::BindGroupLayout,
     pub(crate) bloom: wgpu::BindGroupLayout,
@@ -418,6 +420,16 @@ impl Layouts {
                     compute_unfilterable_texture_3d(9),
                 ],
             ),
+            shadow_denoise: layout(
+                "shadow denoise",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_texture(2, wgpu::TextureSampleType::Depth),
+                    compute_texture(3, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_storage_texture(4, SHADOW_MASK),
+                ],
+            ),
             exposure_histogram: layout(
                 "exposure histogram",
                 &[
@@ -719,6 +731,7 @@ pub(crate) struct Pipelines {
     pub(crate) shadow_cull: wgpu::ComputePipeline,
     pub(crate) contact_shadows: wgpu::ComputePipeline,
     pub(crate) shadow_mask: wgpu::ComputePipeline,
+    pub(crate) shadow_denoise: wgpu::ComputePipeline,
     pub(crate) hiz_copy: wgpu::ComputePipeline,
     pub(crate) hiz_downsample: wgpu::ComputePipeline,
     pub(crate) gtao_prefilter_0_to_3: wgpu::ComputePipeline,
@@ -759,6 +772,7 @@ impl Pipelines {
             "shadow_cull",
             "contact_shadows",
             "shadow_mask",
+            "shadow_denoise",
             "hiz_copy",
             "hiz_downsample",
             "gtao_prefilter_0_to_3",
@@ -830,6 +844,7 @@ pub(crate) fn build(
     let shadow_depth_module = compile(device, sources, &shader::SHADOWS_DEPTH)?;
     let contact_shadows_module = compile(device, sources, &shader::SHADOWS_CONTACT)?;
     let shadow_mask_module = compile(device, sources, &shader::SHADOWS_MASK)?;
+    let shadow_denoise_module = compile(device, sources, &shader::SHADOWS_DENOISE)?;
     let scalar_taa_module = compile(device, sources, &shader::TAA)?;
     let sky_transmittance_module = compile(device, sources, &shader::SKY_TRANSMITTANCE)?;
     let sky_multiscatter_module = compile(device, sources, &shader::SKY_MULTISCATTER)?;
@@ -881,6 +896,8 @@ pub(crate) fn build(
     let contact_shadows_layout =
         pipeline_layout(device, "contact shadows", &[Some(&layouts.contact_shadows)]);
     let shadow_mask_layout = pipeline_layout(device, "shadow mask", &[Some(&layouts.shadow_mask)]);
+    let shadow_denoise_layout =
+        pipeline_layout(device, "shadow denoise", &[Some(&layouts.shadow_denoise)]);
     let hiz_copy_layout = pipeline_layout(device, "hiz copy", &[Some(&layouts.hiz_copy)]);
     let hiz_downsample_layout =
         pipeline_layout(device, "hiz downsample", &[Some(&layouts.hiz_downsample)]);
@@ -1082,7 +1099,7 @@ pub(crate) fn build(
                     conservative: false,
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH,
+                    format: SHADOW_DEPTH,
                     depth_write_enabled: Some(true),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: wgpu::StencilState::default(),
@@ -1206,6 +1223,12 @@ pub(crate) fn build(
             "shadow mask",
             &shadow_mask_layout,
             &shadow_mask_module,
+            "computeMain",
+        ),
+        shadow_denoise: compute(
+            "shadow denoise",
+            &shadow_denoise_layout,
+            &shadow_denoise_module,
             "computeMain",
         ),
         hiz_copy: compute("hiz copy", &hiz_copy_layout, &hiz, "copyDepthMain"),

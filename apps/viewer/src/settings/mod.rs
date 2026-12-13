@@ -227,8 +227,8 @@ mod tests {
         assert_eq!(
             defaults.shadow.filter,
             ShadowFilterSettings {
-                blocker_samples: 16,
-                pcf_samples: 12,
+                blocker_samples: 8,
+                pcf_samples: 8,
                 penumbra_scale: 1.0,
                 max_penumbra: 0.56,
                 min_texels: 1.5,
