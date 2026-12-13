@@ -106,8 +106,12 @@ mod tests {
     }
 
     fn views_of(entities: Vec<Entity>) -> Vec<View> {
-        let file =
-            SceneFile { scene_id: AssetId::generate(), scene_name: "Test".to_owned(), entities };
+        let file = SceneFile {
+            scene_id: AssetId::generate(),
+            scene_name: "Test".to_owned(),
+            time_of_day: None,
+            entities,
+        };
         let mut world = World::default();
         world
             .spawn_scene(PreparedScene::new(&file).expect("preparing the scene failed"))

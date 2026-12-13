@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::Context;
-use assets::MetaPolicy;
+use assets::{MetaPolicy, TimeOfDay};
 use cvars::{Layer, Registry, Value};
 use glam::{Vec2, Vec3};
 use mcp::{
@@ -105,6 +105,8 @@ pub struct Viewer {
     loader: Loader,
     environment: EnvironmentLoader,
     scene_celestial_bodies: SkyBodies,
+    scene_time_of_day: Option<TimeOfDay>,
+    last_time_of_day_step: Option<Instant>,
     scene_picker: ScenePickerState,
     folder_picker: FolderPicker,
     wake: WakeMain,
@@ -218,6 +220,8 @@ impl Viewer {
             loader,
             environment,
             scene_celestial_bodies: SkyBodies::DefaultSun,
+            scene_time_of_day: None,
+            last_time_of_day_step: None,
             scene_picker,
             folder_picker: FolderPicker::default(),
             wake,
@@ -614,8 +618,12 @@ impl Viewer {
         };
         let scene = self.loader.next_update(ready.frame);
         self.needs_device_frame = false;
+        self.advance_time_of_day(now);
         let mut environment = self.cvars.settings().environment;
         environment.celestial_bodies = self.scene_celestial_bodies;
+        if let Some(time_of_day) = self.scene_time_of_day {
+            scene_environment::apply_time_of_day(&mut environment, time_of_day);
+        }
         let frame = Frame {
             frame: ready.frame,
             generation: ready.generation,
@@ -949,6 +957,26 @@ impl Viewer {
         self.navigation.camera(self.cvars.settings().fov_y())
     }
 
+    fn advance_time_of_day(&mut self, now: Instant) {
+        let dt = if self.benchmark.is_running() {
+            1.0 / 60.0
+        } else {
+            let elapsed = self
+                .last_time_of_day_step
+                .map_or(0.0, |last| now.saturating_duration_since(last).as_secs_f32())
+                .min(0.25);
+            self.last_time_of_day_step = Some(now);
+            elapsed
+        };
+        if let Some(time_of_day) = &mut self.scene_time_of_day
+            && time_of_day.scale != 0.0
+            && dt > 0.0
+        {
+            time_of_day.hours =
+                (time_of_day.hours + dt * time_of_day.scale / 60.0).rem_euclid(24.0);
+        }
+    }
+
     fn target(&self) -> Option<(Output, SurfaceSize)> {
         if self.headless || (self.shown && self.window.is_minimized() == Some(true)) {
             let size =
@@ -1269,6 +1297,7 @@ impl Viewer {
                     .map_err(|error| format!("the scene's environment isn't valid: {error}"))?;
                 self.scene_celestial_bodies =
                     scene_environment::celestial_bodies(&scene, &entities);
+                self.scene_time_of_day = scene.file.time_of_day;
                 hdri_path = scene.sky.as_ref().map(|asset| asset.path.clone());
                 self.loader.open_scene(*scene, entities, &mut self.world)
             }
@@ -1277,6 +1306,7 @@ impl Viewer {
                     .map_err(|error| format!("failed to build the test scene: {error}"))?;
                 self.reset_environment();
                 self.scene_celestial_bodies = SkyBodies::DefaultSun;
+                self.scene_time_of_day = None;
                 let scene_changes = scene::scene_changes(&test_scene.world, test_scene.assets);
                 self.world = test_scene.world;
                 self.loader.open_test(scene_changes, default::views())
@@ -1286,6 +1316,7 @@ impl Viewer {
                     .map_err(|error| format!("failed to build the shadow test scene: {error}"))?;
                 self.reset_environment();
                 self.scene_celestial_bodies = SkyBodies::DefaultSun;
+                self.scene_time_of_day = None;
                 let scene_changes = scene::scene_changes(&shadows.world, shadows.assets);
                 self.world = shadows.world;
                 self.loader.open_procedural("shadow_test", scene_changes, shadows::views())
@@ -1296,6 +1327,7 @@ impl Viewer {
                 })?;
                 self.reset_environment();
                 self.scene_celestial_bodies = SkyBodies::DefaultSun;
+                self.scene_time_of_day = None;
                 let scene_changes = scene::scene_changes(&stress.world, stress.assets);
                 self.world = stress.world;
                 self.loader.open_procedural("culling_stress", scene_changes, culling::views())
@@ -1313,6 +1345,7 @@ impl Viewer {
             warn!(error = %format!("{error:#}"), "the + cvar entries weren't re-applied");
         }
         self.last_step = None;
+        self.last_time_of_day_step = None;
         Ok(open)
     }
 

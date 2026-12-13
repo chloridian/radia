@@ -42,7 +42,7 @@ pub use project::{Project, ProjectError, RecentProjects};
 pub use registry::{Asset, AssetId, AssetRegistry, ImportSettings, MetaPolicy, RegistryError};
 pub use scene::{
     ProjectScene, ProjectSceneError, Scene, SceneError, SceneFile, SceneFileProblem, SceneModel,
-    find_scene, list_scenes, read_scene, write_scene,
+    TimeOfDay, find_scene, list_scenes, read_scene, write_scene,
 };
 pub use texture::{
     Bake, BlockFormat, Channel, ChannelSource, CompiledLevel, CompiledTexture, DecodedImage,

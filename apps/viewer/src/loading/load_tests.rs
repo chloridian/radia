@@ -40,7 +40,12 @@ fn test_scene(models: &[(&str, f32)]) -> TestScene {
         placed.push(SceneModel { entity: entity.id, asset });
         entities.push(entity);
     }
-    let file = SceneFile { scene_id: AssetId::generate(), scene_name: "Test".to_owned(), entities };
+    let file = SceneFile {
+        scene_id: AssetId::generate(),
+        scene_name: "Test".to_owned(),
+        time_of_day: None,
+        entities,
+    };
     let prepared = PreparedScene::new(&file).expect("preparing the scene failed");
     let scene = Scene {
         name: "test-scene".to_owned(),

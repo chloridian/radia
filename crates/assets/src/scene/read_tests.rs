@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     project::Project,
     registry::{AssetRegistry, MetaPolicy},
-    scene::{CelestialBody, MAX_ENTITIES, MAX_PARENT_DEPTH},
+    scene::{CelestialBody, MAX_ENTITIES, MAX_PARENT_DEPTH, TimeOfDay},
     test_dir::TempDir,
 };
 
@@ -270,6 +270,51 @@ fn read_rejects_bad_scenes() {
             |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
         ),
         (
+            "time of day hours negative",
+            format!(
+                "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Hours: -0.1\n  Scale: 0\n  Tilt: 23.4\nEntities: []\n"
+            ),
+            |error| {
+                invalid(error, |problem| matches!(problem, SceneFileProblem::BadSceneValue { .. }))
+            },
+        ),
+        (
+            "time of day hours above 24",
+            format!(
+                "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Hours: 24.1\n  Scale: 0\n  Tilt: 23.4\nEntities: []\n"
+            ),
+            |error| {
+                invalid(error, |problem| matches!(problem, SceneFileProblem::BadSceneValue { .. }))
+            },
+        ),
+        (
+            "time of day hours NaN",
+            format!(
+                "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Hours: .nan\n  Scale: 0\n  Tilt: 23.4\nEntities: []\n"
+            ),
+            |error| {
+                invalid(error, |problem| matches!(problem, SceneFileProblem::BadSceneValue { .. }))
+            },
+        ),
+        (
+            "time of day scale out of range",
+            format!(
+                "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Hours: 12\n  Scale: 1441\n  Tilt: 23.4\nEntities: []\n"
+            ),
+            |error| {
+                invalid(error, |problem| matches!(problem, SceneFileProblem::BadSceneValue { .. }))
+            },
+        ),
+        (
+            "time of day tilt out of range",
+            format!(
+                "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Hours: 12\n  Scale: 0\n  Tilt: 61\nEntities: []\n"
+            ),
+            |error| {
+                invalid(error, |problem| matches!(problem, SceneFileProblem::BadSceneValue { .. }))
+            },
+        ),
+        (
             "duplicate entity ID",
             scene(&[entity(1, "Tag: A"), entity(2, "Tag: B"), entity(1, "Tag: C")]),
             |error| {
@@ -434,6 +479,18 @@ fn celestial_body_round_trips_through_yaml() {
         Some(CelestialBody { angular_diameter: 0.533 })
     );
     let yaml = loaded.file.to_yaml().expect("serializing celestial body failed");
+    assert_eq!(yaml, text);
+}
+
+#[test]
+fn time_of_day_round_trips_through_yaml() {
+    let fixture = Fixture::new();
+    let text = format!(
+        "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Hours: 10.5\n  Scale: 30.0\n  Tilt: 23.4\nEntities: []\n"
+    );
+    let loaded = fixture.read(text.as_bytes()).expect("reading time of day scene failed");
+    assert_eq!(loaded.file.time_of_day, Some(TimeOfDay { hours: 10.5, scale: 30.0, tilt: 23.4 }));
+    let yaml = loaded.file.to_yaml().expect("serializing time of day failed");
     assert_eq!(yaml, text);
 }
 

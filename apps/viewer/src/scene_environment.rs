@@ -1,7 +1,7 @@
-use assets::Scene;
+use assets::{Scene, TimeOfDay};
 use cvars::{Registry, SetError, Value};
 use glam::Vec3;
-use render::{CelestialBody, SkyBodies};
+use render::{CelestialBody, Environment, SkyBodies, sun_angles_for_time, sun_direction_for_time};
 use tracing::warn;
 use world::PreparedScene;
 
@@ -57,6 +57,20 @@ pub fn celestial_bodies(scene: &Scene, entities: &PreparedScene) -> SkyBodies {
     SkyBodies::from_scene(list)
 }
 
+pub fn apply_time_of_day(environment: &mut Environment, time_of_day: TimeOfDay) {
+    let (elevation, azimuth) = sun_angles_for_time(time_of_day.hours, time_of_day.tilt);
+    environment.sun.elevation_degrees = elevation;
+    environment.sun.azimuth_degrees = azimuth;
+    let direction = sun_direction_for_time(time_of_day.hours, time_of_day.tilt);
+    if let SkyBodies::Scene { bodies, count } = &mut environment.celestial_bodies {
+        for body in bodies[..*count].iter_mut().flatten() {
+            if body.lit {
+                body.direction = direction;
+            }
+        }
+    }
+}
+
 pub fn open(
     cvars: &mut Registry<Settings>,
     scene: Option<(&Scene, &PreparedScene)>,
@@ -97,8 +111,12 @@ mod tests {
     }
 
     fn scene(entities: Vec<Entity>) -> (Scene, PreparedScene) {
-        let file =
-            SceneFile { scene_id: AssetId::generate(), scene_name: "lit".to_owned(), entities };
+        let file = SceneFile {
+            scene_id: AssetId::generate(),
+            scene_name: "lit".to_owned(),
+            time_of_day: None,
+            entities,
+        };
         let prepared = PreparedScene::new(&file).expect("preparing the scene failed");
         let scene = Scene {
             name: "lit".to_owned(),
@@ -238,6 +256,25 @@ mod tests {
             Err(error) => panic!("the settings registry is invalid: {error}"),
         };
         assert_eq!(open(&mut cvars, Some((&scene, &prepared))), Ok(()));
+    }
+
+    #[test]
+    fn apply_time_of_day_overrides_sun_and_lit_celestial_body_only() {
+        let mut environment = Environment {
+            celestial_bodies: SkyBodies::from_scene([
+                CelestialBody { direction: Vec3::Y, angular_diameter_degrees: 0.533, lit: true },
+                CelestialBody { direction: Vec3::Z, angular_diameter_degrees: 1.0, lit: false },
+            ]),
+            ..Environment::default()
+        };
+        apply_time_of_day(&mut environment, TimeOfDay { hours: 6.0, scale: 0.0, tilt: 23.4 });
+        assert!(environment.sun.to_light().abs_diff_eq(Vec3::X, 1e-5));
+        let SkyBodies::Scene { bodies, count } = environment.celestial_bodies else {
+            panic!("expected scene celestial bodies");
+        };
+        assert_eq!(count, 2);
+        assert!(bodies[0].unwrap().direction.abs_diff_eq(Vec3::X, 1e-5));
+        assert!(bodies[1].unwrap().direction.abs_diff_eq(Vec3::Z, 1e-5));
     }
 
     #[test]

@@ -19,7 +19,12 @@ fn entity(translation_x: f32, parent: Option<Id>) -> Entity {
 }
 
 fn scene(entities: Vec<Entity>) -> SceneFile {
-    SceneFile { scene_id: AssetId::generate(), scene_name: "Test".to_owned(), entities }
+    SceneFile {
+        scene_id: AssetId::generate(),
+        scene_name: "Test".to_owned(),
+        time_of_day: None,
+        entities,
+    }
 }
 
 fn spawned(entities: Vec<Entity>) -> World {

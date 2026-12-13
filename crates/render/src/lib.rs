@@ -64,6 +64,7 @@ pub use settings::{
     RENDER_SCALE, RENDER_SIDE, RenderSettings, RenderSize, SUN_AZIMUTH_DEGREES,
     SUN_ELEVATION_DEGREES, ShadowBiasSettings, ShadowFilterSettings, ShadowSettings,
     ShadowTemporalSettings, SkyBodies, Sun, ToneMapper, ViewMode, environment_cvars, render_cvars,
+    sun_angles_for_time, sun_direction_for_time,
 };
 pub use shader::{ShaderError, ShaderMessage};
 pub use thread::{CloseOutcome, RenderStart, RenderThread, SendFailure, ThreadExit, WakeMain};

@@ -21,6 +21,9 @@ pub(crate) const MAX_ILLUMINANCE: f32 = 200_000.0;
 pub(crate) const MAX_HDRI_INTENSITY: f32 = 100_000.0;
 pub(crate) const MAX_HDRI_ROTATION_DEGREES: f32 = 360.0;
 pub(crate) const MAX_CELESTIAL_ANGULAR_DIAMETER_DEGREES: f32 = 45.0;
+pub(crate) const MAX_TIME_OF_DAY_HOURS: f32 = 24.0;
+pub(crate) const MAX_TIME_OF_DAY_SCALE: f32 = 1440.0;
+pub(crate) const MAX_TIME_OF_DAY_TILT_DEGREES: f32 = 60.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -44,6 +47,8 @@ impl fmt::Display for Id {
 pub struct SceneFile {
     pub scene_id: AssetId,
     pub scene_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_of_day: Option<TimeOfDay>,
     pub entities: Vec<Entity>,
 }
 
@@ -54,6 +59,14 @@ impl SceneFile {
             serde_saphyr::ser_options! { compact_list_indent: false },
         )
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "PascalCase")]
+pub struct TimeOfDay {
+    pub hours: f32,
+    pub scale: f32,
+    pub tilt: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
