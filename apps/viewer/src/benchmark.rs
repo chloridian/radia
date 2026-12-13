@@ -17,6 +17,7 @@ use crate::{
 
 pub const WARMUP_FRAMES: u32 = 300;
 pub const MEASURED_FRAMES: u32 = 1800;
+pub const BENCHMARK_FRAME_STEP_SECONDS: f32 = 1.0 / 60.0;
 pub const BENCHMARK_WIDTH: u32 = 1920;
 pub const BENCHMARK_HEIGHT: u32 = 1080;
 const BENCHMARK_SIZE: SurfaceSize = SurfaceSize {

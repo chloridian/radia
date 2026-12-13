@@ -11,6 +11,6 @@ mod views;
 
 pub use context::Ui;
 pub use overlay::{EguiOverlay, UiFrame};
-pub use panels::{Panels, show_panels};
+pub use panels::{Panels, TimeOfDayPanelState, show_panels};
 pub use scenes::{PanelAction, ScenePickerState};
 pub use views::{FrameTarget, ProfilerWindow};

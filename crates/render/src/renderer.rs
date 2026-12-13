@@ -44,14 +44,14 @@ use crate::{
             GtaoResources, GtaoTaaResetState, GtaoUniforms, should_reset_gtao_taa,
         },
         ibl::{
-            BRDF_LUT_SIZE, ENV_CUBE_FACES, ENV_CUBE_SIZE, EnvironmentMap, IBL_WORKGROUP_SIZE,
-            IblDirty, IblEnsureOutcome, IblError, IblOpaqueBindings, SkyIblResources,
-            env_cube_mip_size,
+            BRDF_LUT_SIZE, CAPTURE_SLICE_FACES, ENV_CUBE_FACES, ENV_CUBE_SIZE, EnvironmentMap,
+            IBL_WORKGROUP_SIZE, IblCadence, IblDirty, IblEnsureOutcome, IblEnvUpdate, IblError,
+            IblOpaqueBindings, IblSlice, SkyIblResources, env_cube_mip_size,
         },
         shadows::{
-            CACHED_CASCADE_COUNT, CACHED_CASCADE_START, CascadeCullMode, ContactShadowParams,
-            MAX_BEND_DISPATCHES, MAX_SHADOW_CASCADES, ShadowCache, ShadowCascadeUniform,
-            ShadowFrame, ShadowFrameInput, ShadowMaskParams, ShadowUniforms, build_bend_dispatches,
+            CascadeCullMode, ContactShadowParams, MAX_BEND_DISPATCHES, MAX_SHADOW_CASCADES,
+            ShadowCascadeUniform, ShadowFrame, ShadowFrameInput, ShadowMaskParams, ShadowUniforms,
+            build_bend_dispatches, compute_shadow_frame,
         },
         sky::{
             AERIAL_SIZE, AERIAL_WORKGROUP_SIZE, AtmosphereDirty, AtmosphereError,
@@ -80,20 +80,14 @@ const VRAM_INTERVAL: Duration = Duration::from_millis(500);
 const FALLBACK_CLEAR: wgpu::Color = wgpu::Color { r: 0.012, g: 0.013, b: 0.016, a: 1.0 };
 const FULLSCREEN_VERTICES: u32 = 3;
 const VIEWER_LOOP: &str = "ViewerLoop";
-const SHADOW_MAP_NAME: &str = "cached shadow map";
+const SHADOW_MAP_NAME: &str = "sun shadow map";
 const SUN_DIR_CHANGE_EPSILON_SQ: f32 = 1e-8;
 const DEPTH_NORMALS_CLEAR: wgpu::Color = wgpu::Color { r: 0.5, g: 0.5, b: 0.5, a: 0.0 };
-const SUN_SHADOW_DYNAMIC_MARKERS: [GpuMarker; CACHED_CASCADE_START] = [
+const SUN_SHADOW_CASCADE_MARKERS: [GpuMarker; MAX_SHADOW_CASCADES] = [
     profiler::marker!("SunShadowCascade0", shadows_and_depth),
     profiler::marker!("SunShadowCascade1", shadows_and_depth),
-];
-const SUN_SHADOW_STATIC_MARKERS: [GpuMarker; CACHED_CASCADE_COUNT] = [
-    profiler::marker!("SunShadowCascade2Static", shadows_and_depth),
-    profiler::marker!("SunShadowCascade3Static", shadows_and_depth),
-];
-const SUN_SHADOW_OVERLAY_MARKERS: [GpuMarker; CACHED_CASCADE_COUNT] = [
-    profiler::marker!("SunShadowCascade2Dynamic", shadows_and_depth),
-    profiler::marker!("SunShadowCascade3Dynamic", shadows_and_depth),
+    profiler::marker!("SunShadowCascade2", shadows_and_depth),
+    profiler::marker!("SunShadowCascade3", shadows_and_depth),
 ];
 
 #[repr(C)]
@@ -137,11 +131,9 @@ enum DrawError {
 }
 
 struct ShadowMapTargets {
-    active: wgpu::Texture,
+    _active: wgpu::Texture,
     array_view: wgpu::TextureView,
     active_layers: [wgpu::TextureView; MAX_SHADOW_CASCADES],
-    static_cache: wgpu::Texture,
-    static_layers: [wgpu::TextureView; CACHED_CASCADE_COUNT],
     resolution: u32,
     reservation: Reservation,
 }
@@ -151,7 +143,7 @@ impl ShadowMapTargets {
         let texel =
             u64::from(DEPTH.block_copy_size(Some(wgpu::TextureAspect::DepthOnly)).unwrap_or(4));
         let layer_bytes = u64::from(resolution) * u64::from(resolution) * texel;
-        let total_bytes = layer_bytes * (MAX_SHADOW_CASCADES + CACHED_CASCADE_COUNT) as u64;
+        let total_bytes = layer_bytes * MAX_SHADOW_CASCADES as u64;
         let reservation =
             memory.reserve(SHADOW_MAP_NAME, MemoryCategory::RenderTargets, total_bytes)?;
         let scope = ErrorScope::push(&gpu.device);
@@ -166,23 +158,7 @@ impl ShadowMapTargets {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: DEPTH,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let static_cache = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("sun shadow static cache"),
-            size: wgpu::Extent3d {
-                width: resolution,
-                height: resolution,
-                depth_or_array_layers: CACHED_CASCADE_COUNT as u32,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let array_view = active.create_view(&wgpu::TextureViewDescriptor {
@@ -209,22 +185,11 @@ impl ShadowMapTargets {
         };
         let active_layers: [wgpu::TextureView; MAX_SHADOW_CASCADES] =
             array::from_fn(|layer| layer_view(&active, layer as u32, "sun shadow active layer"));
-        let static_layers: [wgpu::TextureView; CACHED_CASCADE_COUNT] = array::from_fn(|layer| {
-            layer_view(&static_cache, layer as u32, "sun shadow static layer")
-        });
         if let Some(error) = scope.pop() {
             memory.release_unused(reservation);
             return Err(ShadowMapError::Create(error.to_string()));
         }
-        Ok(Self {
-            active,
-            array_view,
-            active_layers,
-            static_cache,
-            static_layers,
-            resolution,
-            reservation,
-        })
+        Ok(Self { _active: active, array_view, active_layers, resolution, reservation })
     }
 }
 
@@ -424,7 +389,6 @@ pub(crate) struct Renderer {
     shadow_taa_groups: HashMap<(PooledTextureId, PooledTextureId, usize), wgpu::BindGroup>,
     shadow_groups: HashMap<ShadowGroupKey, wgpu::BindGroup>,
     cached_shadow_map: CachedShadowMap,
-    shadow_cache: ShadowCache,
     shadow_taa_history: ScalarTaaHistory,
     gtao_taa_history: ScalarTaaHistory,
     shadow_frame_index: u32,
@@ -621,7 +585,6 @@ impl Renderer {
             shadow_taa_groups: HashMap::new(),
             shadow_groups: HashMap::new(),
             cached_shadow_map: CachedShadowMap::default(),
-            shadow_cache: ShadowCache::default(),
             shadow_taa_history: ScalarTaaHistory::new("shadow taa history"),
             gtao_taa_history: ScalarTaaHistory::new("gtao taa history"),
             shadow_frame_index: 0,
@@ -712,7 +675,6 @@ impl Renderer {
                     }
                     self.shadow_taa_history.invalidate();
                     self.gtao_taa_history.invalidate();
-                    self.shadow_cache.invalidate();
                     changes
                 }
                 SceneUpdate::Add(changes) => changes,
@@ -798,7 +760,6 @@ impl Renderer {
         self.atmosphere.release(&mut self.memory, last_submitted);
         self.ibl.release(&mut self.memory, last_submitted);
         self.gtao.release(&mut self.memory, last_submitted);
-        self.shadow_cache.invalidate();
         self.gtao_prefilter_groups.clear();
         self.gtao_main_groups.clear();
         self.gtao_taa_groups.clear();
@@ -1030,10 +991,14 @@ impl Renderer {
         } else {
             self.atmosphere.prepare(sun_dir, solar_irradiance, altitude_km, view_projection)
         };
+        let ibl_cadence =
+            if capture.is_some() { IblCadence::Immediate } else { IblCadence::TimeSliced };
         let ibl_dirty = self.ibl.prepare(
-            atmosphere_dirty.sky_view,
+            sun_dir,
+            solar_irradiance,
             environment.hdri_intensity,
             environment.hdri_rotation_degrees,
+            ibl_cadence,
         );
         let temporal_frame = self.shadow_frame_index % 64;
         if shadows_active {
@@ -1045,7 +1010,6 @@ impl Renderer {
             )?;
             if shadow_map_rebuilt {
                 self.shadow_mask_groups.clear();
-                self.shadow_cache.invalidate();
             }
             let history_recreated = self.shadow_taa_history.ensure(
                 gpu,
@@ -1096,10 +1060,7 @@ impl Renderer {
             gpu.queue.write_buffer(&self.shadow_mask_uniforms, 0, bytemuck::bytes_of(&mask_params));
             gpu.queue.write_buffer(&self.shadow_taa_uniforms, 0, bytemuck::bytes_of(&taa_params));
         }
-        let (static_revision, has_dynamic) = self.scene.as_ref().map_or((0, false), |scene| {
-            (scene.static_shadow_revision(), scene.has_dynamic_objects())
-        });
-        let shadow_frame = self.shadow_cache.compute(&ShadowFrameInput {
+        let shadow_frame = compute_shadow_frame(&ShadowFrameInput {
             camera: target.camera,
             aspect,
             to_sun: environment.sun.to_light(),
@@ -1107,8 +1068,6 @@ impl Renderer {
             enabled: shadows_active,
             contact_enabled: contact_active,
             temporal_frame,
-            static_revision,
-            has_dynamic,
             csm: CascadeSettings {
                 resolution: self
                     .cached_shadow_map
@@ -2169,7 +2128,6 @@ impl Renderer {
                     self.shader_error = None;
                     self.atmosphere.invalidate();
                     self.ibl.invalidate_all();
-                    self.shadow_cache.invalidate();
                     self.shadow_taa_history.invalidate();
                     self.gtao_taa_history.invalidate();
                     info!("shaders reloaded");
@@ -2302,57 +2260,100 @@ fn record_ibl_passes(
             ],
         );
     }
-    if dirty.env {
-        let (capture_pipeline, capture_group) = if ibl.is_equirectangular() {
-            (&pipelines.ibl_env_capture_equirect, &groups.env_capture_equirect)
-        } else {
-            (&pipelines.ibl_env_capture, &groups.env_capture)
-        };
-        dispatch_compute_pass(
-            encoder,
-            queries.as_deref_mut(),
-            profiler::marker!("IblEnvCapture", other),
-            capture_pipeline,
-            capture_group,
-            [
-                ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
-                ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
-                ENV_CUBE_FACES,
-            ],
-        );
-        {
-            let marker = profiler::marker!("IblPrefilter", other);
-            let timestamp_writes =
-                queries.as_deref_mut().and_then(|q| q.pass(marker, 0)).map(|writes| {
-                    wgpu::ComputePassTimestampWrites {
-                        query_set: writes.query_set,
-                        beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
-                        end_of_pass_write_index: writes.end_of_pass_write_index,
-                    }
+    match dirty.env {
+        IblEnvUpdate::None => {}
+        IblEnvUpdate::Full => {
+            let (capture_pipeline, capture_group) = if ibl.is_equirectangular() {
+                (&pipelines.ibl_env_capture_equirect, &groups.env_capture_equirect)
+            } else {
+                (&pipelines.ibl_env_capture, &groups.env_capture_full)
+            };
+            dispatch_compute_pass(
+                encoder,
+                queries.as_deref_mut(),
+                profiler::marker!("IblEnvCapture", other),
+                capture_pipeline,
+                capture_group,
+                [
+                    ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                    ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                    ENV_CUBE_FACES,
+                ],
+            );
+            {
+                let marker = profiler::marker!("IblPrefilter", other);
+                let timestamp_writes =
+                    queries.as_deref_mut().and_then(|q| q.pass(marker, 0)).map(|writes| {
+                        wgpu::ComputePassTimestampWrites {
+                            query_set: writes.query_set,
+                            beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+                            end_of_pass_write_index: writes.end_of_pass_write_index,
+                        }
+                    });
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some(marker.name),
+                    timestamp_writes,
                 });
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(marker.name),
-                timestamp_writes,
-            });
-            pass.set_pipeline(&pipelines.ibl_prefilter);
-            for (slot, group) in groups.prefilter.iter().enumerate() {
-                let side = env_cube_mip_size((slot + 1) as u32);
-                pass.set_bind_group(0, group, &[]);
-                pass.dispatch_workgroups(
+                pass.set_pipeline(&pipelines.ibl_prefilter);
+                for (slot, group) in groups.prefilter.iter().enumerate() {
+                    let side = env_cube_mip_size((slot + 1) as u32);
+                    pass.set_bind_group(0, group, &[]);
+                    pass.dispatch_workgroups(
+                        side.div_ceil(IBL_WORKGROUP_SIZE),
+                        side.div_ceil(IBL_WORKGROUP_SIZE),
+                        ENV_CUBE_FACES,
+                    );
+                }
+            }
+            dispatch_compute_pass(
+                encoder,
+                queries,
+                profiler::marker!("IblIrradianceSh", other),
+                &pipelines.ibl_irradiance_sh,
+                &groups.irradiance_sh,
+                [1, 1, 1],
+            );
+        }
+        IblEnvUpdate::Step(IblSlice::CaptureFaces { first, count }) => {
+            let slice_index = (first / CAPTURE_SLICE_FACES) as usize;
+            dispatch_compute_pass(
+                encoder,
+                queries,
+                profiler::marker!("IblEnvCapture", other),
+                &pipelines.ibl_env_capture,
+                &groups.env_capture_slices[slice_index],
+                [
+                    ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                    ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                    count,
+                ],
+            );
+        }
+        IblEnvUpdate::Step(IblSlice::PrefilterMip(slot)) => {
+            let side = env_cube_mip_size((slot + 1) as u32);
+            dispatch_compute_pass(
+                encoder,
+                queries,
+                profiler::marker!("IblPrefilter", other),
+                &pipelines.ibl_prefilter,
+                &groups.prefilter[slot],
+                [
                     side.div_ceil(IBL_WORKGROUP_SIZE),
                     side.div_ceil(IBL_WORKGROUP_SIZE),
                     ENV_CUBE_FACES,
-                );
-            }
+                ],
+            );
         }
-        dispatch_compute_pass(
-            encoder,
-            queries,
-            profiler::marker!("IblIrradianceSh", other),
-            &pipelines.ibl_irradiance_sh,
-            &groups.irradiance_sh,
-            [1, 1, 1],
-        );
+        IblEnvUpdate::Step(IblSlice::IrradianceSh) => {
+            dispatch_compute_pass(
+                encoder,
+                queries,
+                profiler::marker!("IblIrradianceSh", other),
+                &pipelines.ibl_irradiance_sh,
+                &groups.irradiance_sh,
+                [1, 1, 1],
+            );
+        }
     }
 }
 
@@ -2391,7 +2392,7 @@ fn record_shadow_passes(
             encoder,
             &ctx.frame.planes,
             ctx.frame.uniforms.texel_sizes,
-            ctx.frame.primary_modes,
+            ctx.frame.cascade_modes,
         );
         let marker = profiler::marker!("SunShadowCull", shadows_and_depth);
         let timestamp_writes =
@@ -2409,8 +2410,8 @@ fn record_shadow_passes(
         scene.encode_shadow_cull(&mut pass, &ctx.pipelines.shadow_cull);
     }
 
-    for (cascade, marker) in SUN_SHADOW_DYNAMIC_MARKERS.into_iter().enumerate() {
-        if ctx.frame.primary_modes[cascade] == CascadeCullMode::Skip {
+    for (cascade, marker) in SUN_SHADOW_CASCADE_MARKERS.into_iter().enumerate() {
+        if ctx.frame.cascade_modes[cascade] == CascadeCullMode::Skip {
             continue;
         }
         record_shadow_depth_pass(
@@ -2424,93 +2425,6 @@ fn record_shadow_passes(
                 cascade,
             },
         );
-    }
-
-    for (slot, marker) in SUN_SHADOW_STATIC_MARKERS.into_iter().enumerate() {
-        if ctx.frame.static_rebuild[slot] {
-            let cascade = CACHED_CASCADE_START + slot;
-            record_shadow_depth_pass(
-                encoder,
-                queries.as_deref_mut(),
-                &ctx,
-                ShadowDepthTarget {
-                    marker,
-                    view: &ctx.targets.static_layers[slot],
-                    load: wgpu::LoadOp::Clear(1.0),
-                    cascade,
-                },
-            );
-        }
-    }
-
-    for slot in 0..CACHED_CASCADE_COUNT {
-        if ctx.frame.copy_static[slot] {
-            let cascade = (CACHED_CASCADE_START + slot) as u32;
-            encoder.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &ctx.targets.static_cache,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d { x: 0, y: 0, z: slot as u32 },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: &ctx.targets.active,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d { x: 0, y: 0, z: cascade },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d {
-                    width: ctx.targets.resolution,
-                    height: ctx.targets.resolution,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
-    }
-
-    if ctx.frame.has_dynamic_overlay()
-        && let Some(scene) = ctx.scene
-    {
-        scene.prepare_shadow_dynamic_cull(
-            gpu,
-            encoder,
-            &ctx.frame.planes,
-            ctx.frame.uniforms.texel_sizes,
-            ctx.frame.dynamic_modes,
-        );
-        let marker = profiler::marker!("SunShadowCullDynamic", shadows_and_depth);
-        let timestamp_writes =
-            queries.as_deref_mut().and_then(|q| q.pass(marker, 0)).map(|writes| {
-                wgpu::ComputePassTimestampWrites {
-                    query_set: writes.query_set,
-                    beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
-                    end_of_pass_write_index: writes.end_of_pass_write_index,
-                }
-            });
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(marker.name),
-                timestamp_writes,
-            });
-            scene.encode_shadow_dynamic_cull(&mut pass, &ctx.pipelines.shadow_cull);
-        }
-
-        for (slot, marker) in SUN_SHADOW_OVERLAY_MARKERS.into_iter().enumerate() {
-            let cascade = CACHED_CASCADE_START + slot;
-            if ctx.frame.dynamic_modes[cascade] == CascadeCullMode::DynamicOnly {
-                record_shadow_depth_pass(
-                    encoder,
-                    queries.as_deref_mut(),
-                    &ctx,
-                    ShadowDepthTarget {
-                        marker,
-                        view: &ctx.targets.active_layers[cascade],
-                        load: wgpu::LoadOp::Load,
-                        cascade,
-                    },
-                );
-            }
-        }
     }
 }
 

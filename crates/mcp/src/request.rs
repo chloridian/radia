@@ -85,6 +85,7 @@ pub enum Change {
     SetCVars(BTreeMap<String, CVarValue>),
     ResetCVars { user: bool },
     RenderSize(RenderSizeChange),
+    TimeOfDay { hours: Option<f32>, scale: Option<f32> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,6 +259,7 @@ pub struct State {
     pub build: &'static str,
     pub scene: Option<SceneState>,
     pub environment: EnvironmentState,
+    pub time_of_day: Option<TimeOfDayState>,
     pub camera: CameraState,
     pub saved_views: Vec<SavedViewState>,
     pub cvars: BTreeMap<&'static str, CVarValue>,
@@ -268,6 +270,13 @@ pub struct State {
     pub benchmark_running: bool,
     pub device_generation: Option<u64>,
     pub device_recovering: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct TimeOfDayState {
+    pub hours: f32,
+    pub scale: f32,
+    pub tilt: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

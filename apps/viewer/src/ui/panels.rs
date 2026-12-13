@@ -2,13 +2,11 @@ use std::{net::SocketAddr, ops::RangeInclusive};
 
 use egui::{
     Button, Checkbox, CollapsingHeader, ComboBox, Grid, Label, RichText, ScrollArea, Slider,
+    SliderClamping,
 };
 use glam::Vec3;
 use profiler::Profiler;
-use render::{
-    EV100, HDRI_INTENSITY, HDRI_ROTATION_DEGREES, ILLUMINANCE, SUN_AZIMUTH_DEGREES,
-    SUN_ELEVATION_DEGREES, ToneMapper, ViewMode,
-};
+use render::{EV100, HDRI_INTENSITY, HDRI_ROTATION_DEGREES, ILLUMINANCE, ToneMapper, ViewMode};
 use world::World;
 
 use super::scenes::{self, PanelAction, ScenePickerState};
@@ -36,6 +34,17 @@ const VIEW_MODES: [(ViewMode, &str); 11] = [
 ];
 const DEFAULT_FRAME_LIMIT: u32 = 60;
 const MIN_FRAME_LIMIT: u32 = 30;
+const TIME_OF_DAY_SLIDER_HOURS: RangeInclusive<f32> = 0.0..=24.0;
+const TIME_OF_DAY_SLIDER_SPEED: RangeInclusive<f32> = -60.0..=60.0;
+const BENCHMARK_DISABLED: &str = "Unavailable while a benchmark is running";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimeOfDayPanelState {
+    pub hours: f32,
+    pub scale: f32,
+    pub is_override: bool,
+    pub has_scene_clock: bool,
+}
 
 pub struct Panels<'a> {
     pub settings: &'a Settings,
@@ -49,6 +58,7 @@ pub struct Panels<'a> {
     pub mcp_address: Option<SocketAddr>,
     pub scene_status: Option<&'a SceneStatus>,
     pub environment: EnvironmentUiStatus<'a>,
+    pub time_of_day: TimeOfDayPanelState,
     pub views: &'a [View],
     pub benchmark_running: bool,
 }
@@ -82,6 +92,7 @@ pub fn show_panels(
                     ui,
                     &mut edited,
                     panels.environment,
+                    panels.time_of_day,
                     panels.benchmark_running,
                     &mut actions,
                 );
@@ -123,6 +134,7 @@ fn settings_editor(
     ui: &mut egui::Ui,
     edited: &mut Settings,
     environment: EnvironmentUiStatus<'_>,
+    time_of_day: TimeOfDayPanelState,
     benchmark_running: bool,
     actions: &mut Vec<PanelAction>,
 ) {
@@ -182,14 +194,73 @@ fn settings_editor(
         ui.label("Color");
         color(ui, &mut sun.color);
         ui.end_row();
-        ui.label("Elevation");
-        ui.add(
-            Slider::new(&mut sun.elevation_degrees, f32_range(&SUN_ELEVATION_DEGREES)).suffix("°"),
-        );
+        let mut hours = time_of_day.hours;
+        ui.label("Time of day");
+        let hours_slider = ui
+            .add_enabled(
+                !benchmark_running,
+                Slider::new(&mut hours, TIME_OF_DAY_SLIDER_HOURS)
+                    .clamping(SliderClamping::Never)
+                    .custom_formatter(|value, _| format_hours_hhmm(value))
+                    .custom_parser(parse_hours_hhmm),
+            )
+            .on_disabled_hover_text(BENCHMARK_DISABLED);
+        if hours_slider.changed() && hours != time_of_day.hours {
+            actions.push(PanelAction::SetTimeOfDay {
+                hours: Some(hours.clamp(0.0, 24.0)),
+                scale: None,
+            });
+        }
         ui.end_row();
-        ui.label("Azimuth");
-        ui.add(Slider::new(&mut sun.azimuth_degrees, f32_range(&SUN_AZIMUTH_DEGREES)).suffix("°"));
+
+        let mut scale = time_of_day.scale;
+        ui.label("Speed");
+        let speed_slider = ui
+            .add_enabled(
+                !benchmark_running,
+                Slider::new(&mut scale, TIME_OF_DAY_SLIDER_SPEED)
+                    .clamping(SliderClamping::Never)
+                    .fixed_decimals(1)
+                    .suffix(" min/s"),
+            )
+            .on_disabled_hover_text(BENCHMARK_DISABLED);
+        if speed_slider.changed() && scale != time_of_day.scale {
+            actions.push(PanelAction::SetTimeOfDay {
+                hours: None,
+                scale: Some(scale.clamp(-1440.0, 1440.0)),
+            });
+        }
         ui.end_row();
+    });
+    ui.horizontal(|ui| {
+        let paused = time_of_day.scale == 0.0;
+        let toggle_label = if paused { "Resume" } else { "Pause" };
+        let toggle = ui
+            .add_enabled(!benchmark_running, Button::new(toggle_label))
+            .on_disabled_hover_text(BENCHMARK_DISABLED);
+        if toggle.clicked() {
+            if paused {
+                actions.push(PanelAction::ResumeTimeOfDay);
+            } else {
+                actions.push(PanelAction::SetTimeOfDay { hours: None, scale: Some(0.0) });
+            }
+        }
+        if time_of_day.has_scene_clock {
+            let sync_disabled_hint = if benchmark_running {
+                BENCHMARK_DISABLED
+            } else {
+                "Already synced to live UTC time"
+            };
+            let sync = ui
+                .add_enabled(
+                    !benchmark_running && time_of_day.is_override,
+                    Button::new("Sync to live"),
+                )
+                .on_disabled_hover_text(sync_disabled_hint);
+            if sync.clicked() {
+                actions.push(PanelAction::SyncTimeOfDay);
+            }
+        }
     });
     ui.separator();
     ui.label("Environment");
@@ -204,7 +275,7 @@ fn settings_editor(
                     .on_hover_text(active.path.display().to_string());
                 let clear = ui
                     .add_enabled(!benchmark_running, Button::new("Clear sky"))
-                    .on_disabled_hover_text("Unavailable while a benchmark is running");
+                    .on_disabled_hover_text(BENCHMARK_DISABLED);
                 if clear.clicked() {
                     actions.push(PanelAction::ClearEnvironment);
                 }
@@ -291,6 +362,25 @@ fn color(ui: &mut egui::Ui, color: &mut Vec3) {
     }
 }
 
+fn format_hours_hhmm(value: f64) -> String {
+    let total_minutes = (value.rem_euclid(24.0) * 60.0).round() as u32 % (24 * 60);
+    format!("{:02}:{:02}", total_minutes / 60, total_minutes % 60)
+}
+
+fn parse_hours_hhmm(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    if let Some((hours, minutes)) = trimmed.split_once(':') {
+        let h: u32 = hours.trim().parse().ok()?;
+        let m: u32 = minutes.trim().parse().ok()?;
+        if h > 24 || m >= 60 || (h == 24 && m > 0) {
+            return None;
+        }
+        return Some(f64::from(h) + f64::from(m) / 60.0);
+    }
+    let parsed: f64 = trimmed.parse().ok()?;
+    (0.0..=24.0).contains(&parsed).then_some(parsed)
+}
+
 fn objects(ui: &mut egui::Ui, world: &World) {
     Grid::new("objects").num_columns(3).striped(true).show(ui, |ui| {
         for object in world.snapshot() {
@@ -305,4 +395,66 @@ fn objects(ui: &mut egui::Ui, world: &World) {
             ui.end_row();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_panel_does_not_emit_time_of_day_override_without_user_input() {
+        let context = egui::Context::default();
+        let settings = Settings::default();
+        let world = World::default();
+        let profiler = Profiler::default();
+        let mut picker = ScenePickerState::default();
+        for hours in [10.123_456, 10.124_012, 23.999_9] {
+            let panels = Panels {
+                settings: &settings,
+                speed: 1.0,
+                position: Vec3::ZERO,
+                draw_error: None,
+                world: &world,
+                profiler: &profiler,
+                profiler_error: None,
+                mcp_error: None,
+                mcp_address: None,
+                scene_status: None,
+                environment: EnvironmentUiStatus { active: None, loading: None, error: None },
+                time_of_day: TimeOfDayPanelState {
+                    hours,
+                    scale: 2.0,
+                    is_override: false,
+                    has_scene_clock: true,
+                },
+                views: &[],
+                benchmark_running: false,
+            };
+            let mut output = None;
+            let mut full_output = context.run_ui(egui::RawInput::default(), |ui| {
+                output = Some(show_panels(ui, &panels, &mut picker));
+            });
+            full_output.textures_delta.clear();
+            let actions = output.expect("panel did not run").actions;
+            assert!(
+                actions.is_empty(),
+                "passive frame at hours={hours} emitted unexpected actions"
+            );
+        }
+    }
+
+    #[test]
+    fn hours_format_and_parse_round_trip() {
+        assert_eq!(format_hours_hhmm(0.0), "00:00");
+        assert_eq!(format_hours_hhmm(6.5), "06:30");
+        assert_eq!(format_hours_hhmm(23.75), "23:45");
+        assert_eq!(format_hours_hhmm(24.0), "00:00");
+
+        assert_eq!(parse_hours_hhmm("06:30"), Some(6.5));
+        assert_eq!(parse_hours_hhmm("14.25"), Some(14.25));
+        assert_eq!(parse_hours_hhmm("24:00"), Some(24.0));
+        assert_eq!(parse_hours_hhmm("24:01"), None);
+        assert_eq!(parse_hours_hhmm("12:60"), None);
+        assert_eq!(parse_hours_hhmm("-1"), None);
+    }
 }

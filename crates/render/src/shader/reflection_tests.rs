@@ -16,7 +16,7 @@ use crate::{
         bloom::{BloomParams, LensFlareParams, ToneMapParams},
         culling::{CullParams, DrawIndexedIndirectArgs, GpuCullObject, GpuMeshSpan},
         gtao::GtaoUniforms,
-        ibl::{IRRADIANCE_SH_BYTES, PrefilterParams},
+        ibl::{CaptureSkyParams, IRRADIANCE_SH_BYTES, PrefilterParams},
         shadows::{
             ContactShadowParams, ShadowCascadeUniform, ShadowCullParams, ShadowMaskParams,
             ShadowUniforms,
@@ -149,6 +149,7 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
                 view_rows => 3
             }),
         ),
+        ("CaptureSkyParams", layout!(CaptureSkyParams { face_offset, face_count })),
         ("PrefilterParams", layout!(PrefilterParams { roughness, mip_size })),
         (
             "ShadowMaskParams",

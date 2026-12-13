@@ -1,4 +1,4 @@
-use std::ops::RangeInclusive;
+use std::{f32::consts::TAU, ops::RangeInclusive};
 
 use cvars::{CVar, Enumeration};
 use glam::Vec3;
@@ -229,8 +229,6 @@ pub struct CascadeSettings {
     pub split_lambda: f32,
     pub blend_fraction: f32,
     pub fade_fraction: f32,
-    pub cache: bool,
-    pub cache_margin: f32,
     pub caster_padding: f32,
 }
 
@@ -323,6 +321,29 @@ impl RenderSettings {
     pub fn exposure(&self) -> f32 {
         1.0 / (SATURATION_EXPOSURE_SCALE * 2f32.powf(self.ev100))
     }
+}
+
+#[must_use]
+pub fn time_of_day_hours_at(unix_secs_utc: f64, scale: f32) -> f32 {
+    let hours = (unix_secs_utc * f64::from(scale) / 60.0).rem_euclid(24.0) as f32;
+    if hours >= 24.0 { 0.0 } else { hours }
+}
+
+#[must_use]
+pub fn sun_direction_for_time(hours: f32, tilt_degrees: f32) -> Vec3 {
+    let angle = ((hours - 6.0) / 24.0) * TAU;
+    let tilt = tilt_degrees.to_radians();
+    let (sin_angle, cos_angle) = angle.sin_cos();
+    let (sin_tilt, cos_tilt) = tilt.sin_cos();
+    Vec3::new(cos_angle, sin_angle * cos_tilt, sin_angle * sin_tilt).normalize()
+}
+
+#[must_use]
+pub fn sun_angles_for_time(hours: f32, tilt_degrees: f32) -> (f32, f32) {
+    let to_light = sun_direction_for_time(hours, tilt_degrees);
+    let elevation = to_light.y.clamp(-1.0, 1.0).asin().to_degrees();
+    let azimuth = to_light.x.atan2(to_light.z).to_degrees().rem_euclid(360.0);
+    (elevation, azimuth)
 }
 
 #[must_use]
@@ -446,17 +467,6 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
             "Fraction of the shadow distance over which cascade shadows fade out.",
             0.0..=0.5,
             |s| &mut s.shadow.csm.fade_fraction,
-        ),
-        CVar::bool(
-            "r.shadow.csm.cache",
-            "Reuse the static shadow casters of the far cascades across frames.",
-            |s| &mut s.shadow.csm.cache,
-        ),
-        CVar::float(
-            "r.shadow.csm.cache_margin",
-            "Radius scale of cached cascades; larger values rebuild less often at lower texel density.",
-            1.0..=2.0,
-            |s| &mut s.shadow.csm.cache_margin,
         ),
         CVar::float(
             "r.shadow.csm.caster_padding",
@@ -697,6 +707,50 @@ mod tests {
                 "{elevation_degrees} {azimuth_degrees}: {to_light}"
             );
         }
+    }
+
+    #[test]
+    fn time_of_day_hours_at_handles_utc_scale_wrap_and_precision() {
+        assert_eq!(time_of_day_hours_at(1_797_169_046.0, 0.0), 0.0);
+
+        let noon = time_of_day_hours_at(12.0 * 60.0, 1.0);
+        assert!((noon - 12.0).abs() < 1e-5, "{noon}");
+
+        let wrapped = time_of_day_hours_at(25.0 * 60.0, 1.0);
+        assert!((wrapped - 1.0).abs() < 1e-5, "{wrapped}");
+
+        let reverse = time_of_day_hours_at(60.0, -2.0);
+        assert!((reverse - 22.0).abs() < 1e-5, "{reverse}");
+
+        let base_unix = 1_797_169_046.0_f64;
+        let t0 = time_of_day_hours_at(base_unix, 60.0);
+        let t1 = time_of_day_hours_at(base_unix + 0.5, 60.0);
+        let delta = (t1 - t0).rem_euclid(24.0);
+        assert!((delta - 0.5).abs() < 1e-5, "expected 0.5h delta, got {delta}");
+    }
+
+    #[test]
+    fn sun_direction_for_time_matches_cardinal_hours_and_tilt() {
+        let sunrise = sun_direction_for_time(6.0, 23.4);
+        assert!(sunrise.abs_diff_eq(Vec3::X, 1e-5), "{sunrise}");
+        let sunset = sun_direction_for_time(18.0, 23.4);
+        assert!(sunset.abs_diff_eq(Vec3::NEG_X, 1e-5), "{sunset}");
+        let zenith_noon = sun_direction_for_time(12.0, 0.0);
+        assert!(zenith_noon.abs_diff_eq(Vec3::Y, 1e-5), "{zenith_noon}");
+        let tilted_noon = sun_direction_for_time(12.0, 23.4);
+        let (elev, azim) = sun_angles_for_time(12.0, 23.4);
+        assert!((elev - (90.0 - 23.4)).abs() < 1e-3, "{elev}");
+        assert!(azim.abs() < 1e-3 || (azim - 360.0).abs() < 1e-3, "{azim}");
+        let round_trip = Sun {
+            elevation_degrees: elev,
+            azimuth_degrees: azim,
+            color: Vec3::ONE,
+            illuminance: 1.0,
+        }
+        .to_light();
+        assert!(round_trip.abs_diff_eq(tilted_noon, 1e-5), "{round_trip} vs {tilted_noon}");
+        let midnight = sun_direction_for_time(0.0, 0.0);
+        assert!(midnight.abs_diff_eq(Vec3::NEG_Y, 1e-5), "{midnight}");
     }
 
     #[test]

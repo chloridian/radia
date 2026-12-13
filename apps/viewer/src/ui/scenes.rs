@@ -37,6 +37,9 @@ pub enum PanelAction {
     ShowProjectFolder,
     JumpToView(String),
     ClearEnvironment,
+    SetTimeOfDay { hours: Option<f32>, scale: Option<f32> },
+    ResumeTimeOfDay,
+    SyncTimeOfDay,
     RestoreDefaults,
 }
 

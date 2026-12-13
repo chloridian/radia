@@ -5,7 +5,7 @@ use thiserror::Error;
 use super::{
     Entity, Id, MAX_CELESTIAL_ANGULAR_DIAMETER_DEGREES, MAX_ENTITIES, MAX_FOV_DEGREES,
     MAX_HDRI_INTENSITY, MAX_HDRI_ROTATION_DEGREES, MAX_ILLUMINANCE, MAX_NAME_BYTES,
-    MAX_PARENT_DEPTH, SceneFile,
+    MAX_PARENT_DEPTH, MAX_TIME_OF_DAY_SCALE, MAX_TIME_OF_DAY_TILT_DEGREES, SceneFile, TimeOfDay,
 };
 use crate::registry::RegistryError;
 
@@ -31,6 +31,8 @@ pub enum SceneFileProblem {
     ParentChainTooDeep { entity: EntityLabel },
     #[error("{entity} has {problem}")]
     BadValue { entity: EntityLabel, problem: &'static str },
+    #[error("the scene has {problem}")]
+    BadSceneValue { problem: &'static str },
     #[error("{entity} refers to {role}: {source}")]
     UnknownAsset { entity: EntityLabel, role: &'static str, source: Box<RegistryError> },
     #[error("{entity} uses {path} as {role}, but it isn't {expected}")]
@@ -61,6 +63,9 @@ impl SceneFile {
             return Err(SceneFileProblem::TooManyEntities { count: self.entities.len() });
         }
         check_name("SceneName", &self.scene_name)?;
+        if let Some(time_of_day) = self.time_of_day {
+            check_time_of_day(time_of_day)?;
+        }
         let mut index = HashMap::with_capacity(self.entities.len());
         for (position, entity) in self.entities.iter().enumerate() {
             if index.insert(entity.id, position).is_some() {
@@ -185,6 +190,20 @@ fn check_values(entity: &Entity) -> Result<(), SceneFileProblem> {
         if !(0.0..=MAX_HDRI_ROTATION_DEGREES).contains(&sky.rotation) {
             return Err(bad("an HdriSky Rotation outside 0 to 360 degrees"));
         }
+    }
+    Ok(())
+}
+
+fn check_time_of_day(time_of_day: TimeOfDay) -> Result<(), SceneFileProblem> {
+    if !(-MAX_TIME_OF_DAY_SCALE..=MAX_TIME_OF_DAY_SCALE).contains(&time_of_day.scale) {
+        return Err(SceneFileProblem::BadSceneValue {
+            problem: "a TimeOfDay Scale outside -1440 to 1440",
+        });
+    }
+    if !(-MAX_TIME_OF_DAY_TILT_DEGREES..=MAX_TIME_OF_DAY_TILT_DEGREES).contains(&time_of_day.tilt) {
+        return Err(SceneFileProblem::BadSceneValue {
+            problem: "a TimeOfDay Tilt outside -60 to 60 degrees",
+        });
     }
     Ok(())
 }

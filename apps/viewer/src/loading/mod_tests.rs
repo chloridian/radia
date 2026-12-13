@@ -21,6 +21,7 @@ fn empty_scene(name: &str) -> (Scene, PreparedScene) {
     let file = SceneFile {
         scene_id: AssetId::generate(),
         scene_name: name.to_owned(),
+        time_of_day: None,
         entities: Vec::new(),
     };
     let entities = PreparedScene::new(&file).expect("preparing the scene failed");
