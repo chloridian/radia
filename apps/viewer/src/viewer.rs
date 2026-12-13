@@ -683,15 +683,23 @@ impl Viewer {
     fn run_ui(&mut self, size: SurfaceSize) -> UiFrame {
         let scene_status = self.loader.status();
         let views = self.loader.views();
-        let time_of_day = self.scene_time_of_day.map(|clock| {
-            let (hours, scale, _) = clock.resolve(current_unix_secs_utc());
+        let time_of_day = self.scene_time_of_day.map_or(
             TimeOfDayPanelState {
-                hours,
-                scale,
-                is_override: matches!(clock, TimeOfDayClock::Override { .. }),
-                has_scene_clock: self.scene_default_time_of_day.is_some(),
-            }
-        });
+                hours: DEFAULT_TIME_OF_DAY_HOURS,
+                scale: 0.0,
+                is_override: false,
+                has_scene_clock: false,
+            },
+            |clock| {
+                let (hours, scale, _) = clock.resolve(current_unix_secs_utc());
+                TimeOfDayPanelState {
+                    hours,
+                    scale,
+                    is_override: matches!(clock, TimeOfDayClock::Override { .. }),
+                    has_scene_clock: self.scene_default_time_of_day.is_some(),
+                }
+            },
+        );
         let panels = Panels {
             settings: self.cvars.settings(),
             speed: self.navigation.speed(),
