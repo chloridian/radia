@@ -72,6 +72,7 @@ pub(crate) struct Layouts {
     pub(crate) sky_pass: wgpu::BindGroupLayout,
     pub(crate) ibl_brdf_lut: wgpu::BindGroupLayout,
     pub(crate) ibl_env_capture: wgpu::BindGroupLayout,
+    pub(crate) ibl_env_capture_equirect: wgpu::BindGroupLayout,
     pub(crate) ibl_prefilter: wgpu::BindGroupLayout,
     pub(crate) ibl_irradiance_sh: wgpu::BindGroupLayout,
 }
@@ -520,6 +521,16 @@ impl Layouts {
                     compute_texture(1, wgpu::TextureSampleType::Float { filterable: true }),
                     compute_filtering_sampler(2),
                     compute_storage_texture_2d_array(3, IBL_LUT_FORMAT),
+                    compute_uniform(4),
+                ],
+            ),
+            ibl_env_capture_equirect: layout(
+                "ibl env capture equirect",
+                &[
+                    compute_uniform(0),
+                    compute_texture(1, wgpu::TextureSampleType::Float { filterable: true }),
+                    compute_filtering_sampler(2),
+                    compute_storage_texture_2d_array(3, IBL_LUT_FORMAT),
                 ],
             ),
             ibl_prefilter: layout(
@@ -737,6 +748,11 @@ pub(crate) fn build(
         pipeline_layout(device, "ibl brdf lut", &[Some(&layouts.ibl_brdf_lut)]);
     let ibl_env_capture_layout =
         pipeline_layout(device, "ibl env capture", &[Some(&layouts.ibl_env_capture)]);
+    let ibl_env_capture_equirect_layout = pipeline_layout(
+        device,
+        "ibl env capture equirect",
+        &[Some(&layouts.ibl_env_capture_equirect)],
+    );
     let ibl_prefilter_layout =
         pipeline_layout(device, "ibl prefilter", &[Some(&layouts.ibl_prefilter)]);
     let ibl_irradiance_sh_layout =
@@ -1095,7 +1111,7 @@ pub(crate) fn build(
         ),
         ibl_env_capture_equirect: compute(
             "ibl env capture equirect",
-            &ibl_env_capture_layout,
+            &ibl_env_capture_equirect_layout,
             &ibl_env_capture_equirect_module,
             "computeMain",
         ),

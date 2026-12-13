@@ -1,6 +1,7 @@
 use std::{array, mem, num::NonZeroU64, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
 use thiserror::Error;
 
 use crate::{
@@ -16,6 +17,8 @@ pub(crate) const BRDF_LUT_SIZE: u32 = 128;
 pub(crate) const ENV_CUBE_SIZE: u32 = 128;
 pub(crate) const ENV_CUBE_MIPS: u32 = 7;
 pub(crate) const ENV_CUBE_FACES: u32 = 6;
+pub(crate) const CAPTURE_SLICE_FACES: u32 = 3;
+pub(crate) const CAPTURE_SLICE_COUNT: usize = (ENV_CUBE_FACES / CAPTURE_SLICE_FACES) as usize;
 pub(crate) const IRRADIANCE_SH_MIP: u32 = 3;
 pub(crate) const PREFILTER_MIP_COUNT: usize = (ENV_CUBE_MIPS - 1) as usize;
 pub(crate) const IBL_WORKGROUP_SIZE: u32 = 8;
@@ -28,6 +31,9 @@ const EQUIRECT_NAME: &str = "environment map texture";
 const RGBA16F_BYTES_PER_PIXEL: usize = 8;
 const HDRI_INTENSITY_EPSILON: f32 = 1e-6;
 const HDRI_ROTATION_EPSILON: f32 = 1e-5;
+const SUN_FULL_REBUILD_DEGREES: f32 = 5.0;
+const SUN_SLICE_EPSILON_DEGREES: f32 = 0.05;
+const CAPTURE_PARAM_SLOTS: usize = 1 + CAPTURE_SLICE_COUNT;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum EnvironmentMapError {
@@ -88,6 +94,14 @@ impl EnvironmentMap {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct CaptureSkyParams {
+    pub(crate) face_offset: u32,
+    pub(crate) face_count: u32,
+    pub(crate) _pad: [u32; 2],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct PrefilterParams {
     pub(crate) roughness: f32,
     pub(crate) mip_size: u32,
@@ -95,15 +109,61 @@ pub(crate) struct PrefilterParams {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IblSlice {
+    CaptureFaces { first: u32, count: u32 },
+    PrefilterMip(usize),
+    IrradianceSh,
+}
+
+impl IblSlice {
+    #[must_use]
+    pub(crate) fn first() -> Self {
+        Self::CaptureFaces { first: 0, count: CAPTURE_SLICE_FACES }
+    }
+
+    #[must_use]
+    pub(crate) fn next(self) -> Option<Self> {
+        match self {
+            Self::CaptureFaces { first, count } => {
+                let next_first = first + count;
+                if next_first < ENV_CUBE_FACES {
+                    Some(Self::CaptureFaces {
+                        first: next_first,
+                        count: (ENV_CUBE_FACES - next_first).min(CAPTURE_SLICE_FACES),
+                    })
+                } else {
+                    Some(Self::PrefilterMip(0))
+                }
+            }
+            Self::PrefilterMip(slot) => {
+                if slot + 1 < PREFILTER_MIP_COUNT {
+                    Some(Self::PrefilterMip(slot + 1))
+                } else {
+                    Some(Self::IrradianceSh)
+                }
+            }
+            Self::IrradianceSh => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IblEnvUpdate {
+    None,
+    Full,
+    Step(IblSlice),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IblDirty {
     pub(crate) brdf_lut: bool,
-    pub(crate) env: bool,
+    pub(crate) env: IblEnvUpdate,
 }
 
 impl IblDirty {
     #[must_use]
     pub(crate) fn any(self) -> bool {
-        self.brdf_lut || self.env
+        self.brdf_lut || self.env != IblEnvUpdate::None
     }
 }
 
@@ -117,7 +177,8 @@ pub(crate) enum IblError {
 
 pub(crate) struct IblBindGroups {
     pub(crate) brdf_lut: wgpu::BindGroup,
-    pub(crate) env_capture: wgpu::BindGroup,
+    pub(crate) env_capture_full: wgpu::BindGroup,
+    pub(crate) env_capture_slices: [wgpu::BindGroup; CAPTURE_SLICE_COUNT],
     pub(crate) env_capture_equirect: wgpu::BindGroup,
     pub(crate) prefilter: [wgpu::BindGroup; PREFILTER_MIP_COUNT],
     pub(crate) irradiance_sh: wgpu::BindGroup,
@@ -153,6 +214,8 @@ struct IblTargets {
     _fallback_equirect: wgpu::Texture,
     fallback_equirect_view: wgpu::TextureView,
     irradiance_sh: wgpu::Buffer,
+    capture_params: wgpu::Buffer,
+    capture_param_stride: u64,
     _prefilter_params: wgpu::Buffer,
     env_sampler: wgpu::Sampler,
     equirect_sampler: wgpu::Sampler,
@@ -167,6 +230,9 @@ pub(crate) struct SkyIblResources {
     environment_uploaded: bool,
     brdf_dirty: bool,
     env_dirty: bool,
+    pending_slice: Option<IblSlice>,
+    last_env_sun_dir: Option<Vec3>,
+    last_seen_sun_dir: Option<Vec3>,
     last_hdri_intensity: Option<f32>,
     last_hdri_rotation_degrees: Option<f32>,
 }
@@ -191,19 +257,26 @@ impl SkyIblResources {
         let mut targets_created = false;
         if let Some(targets) = &mut self.targets {
             if sky_view_recreated {
-                targets.groups.env_capture = create_env_capture_group(
+                let (env_capture_full, env_capture_slices) = create_sky_capture_groups(
                     &gpu.device,
                     &layouts.ibl_env_capture,
                     atmosphere_uniforms,
                     sky_view_view,
                     &targets.env_sampler,
                     &targets.mip_storage_views[0],
+                    &targets.capture_params,
+                    targets.capture_param_stride,
                 );
+                targets.groups.env_capture_full = env_capture_full;
+                targets.groups.env_capture_slices = env_capture_slices;
                 self.invalidate_env();
             }
         } else {
             let uniform_align =
                 u64::from(gpu.device.limits().min_uniform_buffer_offset_alignment.max(1));
+            let capture_param_stride =
+                (size_of::<CaptureSkyParams>() as u64).div_ceil(uniform_align) * uniform_align;
+            let capture_param_bytes = capture_param_stride * CAPTURE_PARAM_SLOTS as u64;
             let prefilter_stride =
                 (size_of::<PrefilterParams>() as u64).div_ceil(uniform_align) * uniform_align;
             let prefilter_bytes = prefilter_stride * PREFILTER_MIP_COUNT as u64;
@@ -220,6 +293,7 @@ impl SkyIblResources {
                 + env_cube_bytes
                 + fallback_bytes
                 + IRRADIANCE_SH_BYTES
+                + capture_param_bytes
                 + prefilter_bytes;
             let reservation =
                 memory.reserve(IBL_NAME, MemoryCategory::RenderTargets, total_bytes)?;
@@ -335,6 +409,28 @@ impl SkyIblResources {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::UNIFORM,
                 mapped_at_creation: false,
             });
+            let capture_params = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ibl capture params"),
+                size: capture_param_bytes,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let capture_entries = [
+                CaptureSkyParams { face_offset: 0, face_count: ENV_CUBE_FACES, _pad: [0; 2] },
+                CaptureSkyParams { face_offset: 0, face_count: CAPTURE_SLICE_FACES, _pad: [0; 2] },
+                CaptureSkyParams {
+                    face_offset: CAPTURE_SLICE_FACES,
+                    face_count: ENV_CUBE_FACES - CAPTURE_SLICE_FACES,
+                    _pad: [0; 2],
+                },
+            ];
+            for (slot, params) in capture_entries.iter().enumerate() {
+                gpu.queue.write_buffer(
+                    &capture_params,
+                    capture_param_stride * slot as u64,
+                    bytemuck::bytes_of(params),
+                );
+            }
             let prefilter_params = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ibl prefilter params"),
                 size: prefilter_bytes,
@@ -384,17 +480,19 @@ impl SkyIblResources {
                     resource: wgpu::BindingResource::TextureView(&brdf_lut_view),
                 }],
             });
-            let env_capture_group = create_env_capture_group(
+            let (env_capture_full, env_capture_slices) = create_sky_capture_groups(
                 &gpu.device,
                 &layouts.ibl_env_capture,
                 atmosphere_uniforms,
                 sky_view_view,
                 &env_sampler,
                 &mip_storage_views[0],
+                &capture_params,
+                capture_param_stride,
             );
-            let env_capture_equirect_group = create_env_capture_group(
+            let env_capture_equirect_group = create_equirect_capture_group(
                 &gpu.device,
-                &layouts.ibl_env_capture,
+                &layouts.ibl_env_capture_equirect,
                 atmosphere_uniforms,
                 &fallback_equirect_view,
                 &equirect_sampler,
@@ -460,12 +558,15 @@ impl SkyIblResources {
                 _fallback_equirect: fallback_equirect,
                 fallback_equirect_view,
                 irradiance_sh,
+                capture_params,
+                capture_param_stride,
                 _prefilter_params: prefilter_params,
                 env_sampler,
                 equirect_sampler,
                 groups: IblBindGroups {
                     brdf_lut: brdf_lut_group,
-                    env_capture: env_capture_group,
+                    env_capture_full,
+                    env_capture_slices,
                     env_capture_equirect: env_capture_equirect_group,
                     prefilter: prefilter_groups,
                     irradiance_sh: irradiance_sh_group,
@@ -491,9 +592,9 @@ impl SkyIblResources {
                     .env_equirect
                     .as_ref()
                     .map_or(&targets.fallback_equirect_view, |equirect| &equirect.view);
-                targets.groups.env_capture_equirect = create_env_capture_group(
+                targets.groups.env_capture_equirect = create_equirect_capture_group(
                     &gpu.device,
-                    &layouts.ibl_env_capture,
+                    &layouts.ibl_env_capture_equirect,
                     atmosphere_uniforms,
                     equirect_view,
                     &targets.equirect_sampler,
@@ -513,6 +614,7 @@ impl SkyIblResources {
     pub(crate) fn prepare(
         &mut self,
         sky_view_dirty: bool,
+        sun_dir: Vec3,
         hdri_intensity: f32,
         hdri_rotation_degrees: f32,
     ) -> IblDirty {
@@ -527,11 +629,49 @@ impl SkyIblResources {
                 .is_none_or(|prev| (hdri_rotation_degrees - prev).abs() > HDRI_ROTATION_EPSILON);
             self.last_hdri_intensity = Some(hdri_intensity);
             self.last_hdri_rotation_degrees = Some(hdri_rotation_degrees);
-            self.env_dirty || intensity_changed || rotation_changed
+            self.pending_slice = None;
+            self.last_env_sun_dir = None;
+            self.last_seen_sun_dir = None;
+            if self.env_dirty || intensity_changed || rotation_changed {
+                IblEnvUpdate::Full
+            } else {
+                IblEnvUpdate::None
+            }
         } else {
             self.last_hdri_intensity = None;
             self.last_hdri_rotation_degrees = None;
-            self.env_dirty || sky_view_dirty
+            let sun = sun_dir.normalize_or(Vec3::Y);
+            let full_jump_sq = chord_length_sq(SUN_FULL_REBUILD_DEGREES);
+            let slice_eps_sq = chord_length_sq(SUN_SLICE_EPSILON_DEGREES);
+            let jumped_from_prev = self
+                .last_seen_sun_dir
+                .is_some_and(|prev| (sun - prev).length_squared() > full_jump_sq);
+            let jumped_from_env = self
+                .last_env_sun_dir
+                .is_none_or(|prev| (sun - prev).length_squared() > full_jump_sq);
+            self.last_seen_sun_dir = Some(sun);
+
+            if self.env_dirty || jumped_from_prev || jumped_from_env {
+                self.pending_slice = None;
+                self.last_env_sun_dir = Some(sun);
+                IblEnvUpdate::Full
+            } else if let Some(slice) = self.pending_slice {
+                self.pending_slice = slice.next();
+                IblEnvUpdate::Step(slice)
+            } else {
+                let dist_sq =
+                    self.last_env_sun_dir.map_or(f32::MAX, |prev| (sun - prev).length_squared());
+                if dist_sq >= slice_eps_sq {
+                    let slice = IblSlice::first();
+                    self.pending_slice = slice.next();
+                    self.last_env_sun_dir = Some(sun);
+                    IblEnvUpdate::Step(slice)
+                } else if sky_view_dirty && dist_sq == 0.0 {
+                    IblEnvUpdate::Full
+                } else {
+                    IblEnvUpdate::None
+                }
+            }
         };
         self.brdf_dirty = false;
         self.env_dirty = false;
@@ -555,11 +695,13 @@ impl SkyIblResources {
 
     pub(crate) fn invalidate_env(&mut self) {
         self.env_dirty = true;
+        self.pending_slice = None;
     }
 
     pub(crate) fn invalidate_all(&mut self) {
         self.brdf_dirty = true;
         self.env_dirty = true;
+        self.pending_slice = None;
     }
 
     pub(crate) fn release(&mut self, memory: &mut GpuMemory, after: GpuSerial) {
@@ -570,6 +712,8 @@ impl SkyIblResources {
             memory.release_after(old.reservation, after);
         }
         self.environment_uploaded = false;
+        self.last_env_sun_dir = None;
+        self.last_seen_sun_dir = None;
         self.last_hdri_intensity = None;
         self.last_hdri_rotation_degrees = None;
         self.invalidate_all();
@@ -600,6 +744,9 @@ impl Default for SkyIblResources {
             environment_uploaded: true,
             brdf_dirty: true,
             env_dirty: true,
+            pending_slice: None,
+            last_env_sun_dir: None,
+            last_seen_sun_dir: None,
             last_hdri_intensity: None,
             last_hdri_rotation_degrees: None,
         }
@@ -655,22 +802,74 @@ pub(crate) fn env_cube_mip_size(mip: u32) -> u32 {
     (ENV_CUBE_SIZE >> mip).max(1)
 }
 
-fn create_env_capture_group(
+fn chord_length_sq(degrees: f32) -> f32 {
+    let half = (degrees.to_radians() * 0.5).sin();
+    4.0 * half * half
+}
+
+fn create_sky_capture_groups(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     atmosphere_uniforms: &wgpu::Buffer,
     sky_view_view: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
     mip0_storage_view: &wgpu::TextureView,
+    capture_params: &wgpu::Buffer,
+    capture_param_stride: u64,
+) -> (wgpu::BindGroup, [wgpu::BindGroup; CAPTURE_SLICE_COUNT]) {
+    let make = |slot: usize| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ibl env capture"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: atmosphere_uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(sky_view_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(mip0_storage_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: capture_params,
+                        offset: capture_param_stride * slot as u64,
+                        size: NonZeroU64::new(size_of::<CaptureSkyParams>() as u64),
+                    }),
+                },
+            ],
+        })
+    };
+    let full = make(0);
+    let slices = array::from_fn(|slice| make(slice + 1));
+    (full, slices)
+}
+
+fn create_equirect_capture_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    atmosphere_uniforms: &wgpu::Buffer,
+    equirect_view: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+    mip0_storage_view: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("ibl env capture"),
+        label: Some("ibl env capture equirect"),
         layout,
         entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: atmosphere_uniforms.as_entire_binding() },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(sky_view_view),
+                resource: wgpu::BindingResource::TextureView(equirect_view),
             },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
             wgpu::BindGroupEntry {
@@ -760,7 +959,9 @@ mod tests {
     }
 
     #[test]
-    fn prefilter_params_is_16_byte_aligned() {
+    fn prefilter_and_capture_params_are_16_byte_aligned() {
+        assert_eq!(size_of::<CaptureSkyParams>() % 16, 0);
+        assert_eq!(size_of::<CaptureSkyParams>(), 16);
         assert_eq!(size_of::<PrefilterParams>() % 16, 0);
         assert_eq!(size_of::<PrefilterParams>(), 16);
     }
@@ -795,16 +996,80 @@ mod tests {
         }
     }
 
+    fn sun_at(elevation_degrees: f32) -> Vec3 {
+        let rad = elevation_degrees.to_radians();
+        Vec3::new(rad.cos(), rad.sin(), 0.0).normalize()
+    }
+
     #[test]
     fn dirty_flags_rebuild_brdf_once_and_track_sky_view() {
         let mut ibl = SkyIblResources::default();
-        assert_eq!(ibl.prepare(true, 1.0, 0.0), IblDirty { brdf_lut: true, env: true });
-        assert_eq!(ibl.prepare(false, 1.0, 0.0), IblDirty { brdf_lut: false, env: false });
-        assert_eq!(ibl.prepare(true, 1.0, 0.0), IblDirty { brdf_lut: false, env: true });
+        let sun = sun_at(45.0);
+        assert_eq!(
+            ibl.prepare(true, sun, 1.0, 0.0),
+            IblDirty { brdf_lut: true, env: IblEnvUpdate::Full }
+        );
+        assert_eq!(
+            ibl.prepare(false, sun, 1.0, 0.0),
+            IblDirty { brdf_lut: false, env: IblEnvUpdate::None }
+        );
+        assert_eq!(
+            ibl.prepare(true, sun, 1.0, 0.0),
+            IblDirty { brdf_lut: false, env: IblEnvUpdate::Full }
+        );
         ibl.invalidate_env();
-        assert_eq!(ibl.prepare(false, 1.0, 0.0), IblDirty { brdf_lut: false, env: true });
+        assert_eq!(
+            ibl.prepare(false, sun, 1.0, 0.0),
+            IblDirty { brdf_lut: false, env: IblEnvUpdate::Full }
+        );
         ibl.invalidate_all();
-        assert_eq!(ibl.prepare(false, 1.0, 0.0), IblDirty { brdf_lut: true, env: true });
+        assert_eq!(
+            ibl.prepare(false, sun, 1.0, 0.0),
+            IblDirty { brdf_lut: true, env: IblEnvUpdate::Full }
+        );
+    }
+
+    #[test]
+    fn time_sliced_ibl_steps_through_faces_prefilter_and_sh() {
+        let mut ibl = SkyIblResources::default();
+        let initial = sun_at(45.0);
+        assert_eq!(ibl.prepare(true, initial, 1.0, 0.0).env, IblEnvUpdate::Full);
+
+        let moved = sun_at(45.5);
+        let expected = [
+            IblSlice::CaptureFaces { first: 0, count: 3 },
+            IblSlice::CaptureFaces { first: 3, count: 3 },
+            IblSlice::PrefilterMip(0),
+            IblSlice::PrefilterMip(1),
+            IblSlice::PrefilterMip(2),
+            IblSlice::PrefilterMip(3),
+            IblSlice::PrefilterMip(4),
+            IblSlice::PrefilterMip(5),
+            IblSlice::IrradianceSh,
+        ];
+        for slice in expected {
+            assert_eq!(ibl.prepare(true, moved, 1.0, 0.0).env, IblEnvUpdate::Step(slice));
+        }
+        assert_eq!(ibl.prepare(false, moved, 1.0, 0.0).env, IblEnvUpdate::None);
+    }
+
+    #[test]
+    fn time_sliced_ibl_skips_tiny_motion_and_snaps_on_large_jump() {
+        let mut ibl = SkyIblResources::default();
+        let start = sun_at(45.0);
+        assert_eq!(ibl.prepare(true, start, 1.0, 0.0).env, IblEnvUpdate::Full);
+
+        assert_eq!(ibl.prepare(true, sun_at(45.01), 1.0, 0.0).env, IblEnvUpdate::None);
+        assert_eq!(
+            ibl.prepare(true, sun_at(45.2), 1.0, 0.0).env,
+            IblEnvUpdate::Step(IblSlice::CaptureFaces { first: 0, count: 3 })
+        );
+        assert_eq!(
+            ibl.prepare(true, sun_at(45.4), 1.0, 0.0).env,
+            IblEnvUpdate::Step(IblSlice::CaptureFaces { first: 3, count: 3 })
+        );
+        assert_eq!(ibl.prepare(true, sun_at(60.0), 1.0, 0.0).env, IblEnvUpdate::Full);
+        assert_eq!(ibl.prepare(false, sun_at(60.0), 1.0, 0.0).env, IblEnvUpdate::None);
     }
 
     #[test]

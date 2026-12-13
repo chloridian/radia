@@ -44,9 +44,9 @@ use crate::{
             GtaoResources, GtaoTaaResetState, GtaoUniforms, should_reset_gtao_taa,
         },
         ibl::{
-            BRDF_LUT_SIZE, ENV_CUBE_FACES, ENV_CUBE_SIZE, EnvironmentMap, IBL_WORKGROUP_SIZE,
-            IblDirty, IblEnsureOutcome, IblError, IblOpaqueBindings, SkyIblResources,
-            env_cube_mip_size,
+            BRDF_LUT_SIZE, CAPTURE_SLICE_FACES, ENV_CUBE_FACES, ENV_CUBE_SIZE, EnvironmentMap,
+            IBL_WORKGROUP_SIZE, IblDirty, IblEnsureOutcome, IblEnvUpdate, IblError,
+            IblOpaqueBindings, IblSlice, SkyIblResources, env_cube_mip_size,
         },
         shadows::{
             CascadeCullMode, ContactShadowParams, MAX_BEND_DISPATCHES, MAX_SHADOW_CASCADES,
@@ -993,6 +993,7 @@ impl Renderer {
         };
         let ibl_dirty = self.ibl.prepare(
             atmosphere_dirty.sky_view,
+            sun_dir,
             environment.hdri_intensity,
             environment.hdri_rotation_degrees,
         );
@@ -2256,57 +2257,100 @@ fn record_ibl_passes(
             ],
         );
     }
-    if dirty.env {
-        let (capture_pipeline, capture_group) = if ibl.is_equirectangular() {
-            (&pipelines.ibl_env_capture_equirect, &groups.env_capture_equirect)
-        } else {
-            (&pipelines.ibl_env_capture, &groups.env_capture)
-        };
-        dispatch_compute_pass(
-            encoder,
-            queries.as_deref_mut(),
-            profiler::marker!("IblEnvCapture", other),
-            capture_pipeline,
-            capture_group,
-            [
-                ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
-                ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
-                ENV_CUBE_FACES,
-            ],
-        );
-        {
-            let marker = profiler::marker!("IblPrefilter", other);
-            let timestamp_writes =
-                queries.as_deref_mut().and_then(|q| q.pass(marker, 0)).map(|writes| {
-                    wgpu::ComputePassTimestampWrites {
-                        query_set: writes.query_set,
-                        beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
-                        end_of_pass_write_index: writes.end_of_pass_write_index,
-                    }
+    match dirty.env {
+        IblEnvUpdate::None => {}
+        IblEnvUpdate::Full => {
+            let (capture_pipeline, capture_group) = if ibl.is_equirectangular() {
+                (&pipelines.ibl_env_capture_equirect, &groups.env_capture_equirect)
+            } else {
+                (&pipelines.ibl_env_capture, &groups.env_capture_full)
+            };
+            dispatch_compute_pass(
+                encoder,
+                queries.as_deref_mut(),
+                profiler::marker!("IblEnvCapture", other),
+                capture_pipeline,
+                capture_group,
+                [
+                    ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                    ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                    ENV_CUBE_FACES,
+                ],
+            );
+            {
+                let marker = profiler::marker!("IblPrefilter", other);
+                let timestamp_writes =
+                    queries.as_deref_mut().and_then(|q| q.pass(marker, 0)).map(|writes| {
+                        wgpu::ComputePassTimestampWrites {
+                            query_set: writes.query_set,
+                            beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+                            end_of_pass_write_index: writes.end_of_pass_write_index,
+                        }
+                    });
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some(marker.name),
+                    timestamp_writes,
                 });
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(marker.name),
-                timestamp_writes,
-            });
-            pass.set_pipeline(&pipelines.ibl_prefilter);
-            for (slot, group) in groups.prefilter.iter().enumerate() {
-                let side = env_cube_mip_size((slot + 1) as u32);
-                pass.set_bind_group(0, group, &[]);
-                pass.dispatch_workgroups(
+                pass.set_pipeline(&pipelines.ibl_prefilter);
+                for (slot, group) in groups.prefilter.iter().enumerate() {
+                    let side = env_cube_mip_size((slot + 1) as u32);
+                    pass.set_bind_group(0, group, &[]);
+                    pass.dispatch_workgroups(
+                        side.div_ceil(IBL_WORKGROUP_SIZE),
+                        side.div_ceil(IBL_WORKGROUP_SIZE),
+                        ENV_CUBE_FACES,
+                    );
+                }
+            }
+            dispatch_compute_pass(
+                encoder,
+                queries,
+                profiler::marker!("IblIrradianceSh", other),
+                &pipelines.ibl_irradiance_sh,
+                &groups.irradiance_sh,
+                [1, 1, 1],
+            );
+        }
+        IblEnvUpdate::Step(IblSlice::CaptureFaces { first, count }) => {
+            let slice_index = (first / CAPTURE_SLICE_FACES) as usize;
+            dispatch_compute_pass(
+                encoder,
+                queries,
+                profiler::marker!("IblEnvCapture", other),
+                &pipelines.ibl_env_capture,
+                &groups.env_capture_slices[slice_index],
+                [
+                    ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                    ENV_CUBE_SIZE.div_ceil(IBL_WORKGROUP_SIZE),
+                    count,
+                ],
+            );
+        }
+        IblEnvUpdate::Step(IblSlice::PrefilterMip(slot)) => {
+            let side = env_cube_mip_size((slot + 1) as u32);
+            dispatch_compute_pass(
+                encoder,
+                queries,
+                profiler::marker!("IblPrefilter", other),
+                &pipelines.ibl_prefilter,
+                &groups.prefilter[slot],
+                [
                     side.div_ceil(IBL_WORKGROUP_SIZE),
                     side.div_ceil(IBL_WORKGROUP_SIZE),
                     ENV_CUBE_FACES,
-                );
-            }
+                ],
+            );
         }
-        dispatch_compute_pass(
-            encoder,
-            queries,
-            profiler::marker!("IblIrradianceSh", other),
-            &pipelines.ibl_irradiance_sh,
-            &groups.irradiance_sh,
-            [1, 1, 1],
-        );
+        IblEnvUpdate::Step(IblSlice::IrradianceSh) => {
+            dispatch_compute_pass(
+                encoder,
+                queries,
+                profiler::marker!("IblIrradianceSh", other),
+                &pipelines.ibl_irradiance_sh,
+                &groups.irradiance_sh,
+                [1, 1, 1],
+            );
+        }
     }
 }
 
