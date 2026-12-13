@@ -12,7 +12,7 @@ public static const float cloudShapeScaleXZ = 0.045;
 public static const float cloudShapeScaleY = 0.16;
 public static const float cloudDetailScaleKm = 0.45;
 public static const float cloudWeatherScaleKm = 0.008;
-public static const float cloudExtinctionPerKm = 55.0;
+public static const float cloudExtinctionPerKm = 42.0;
 static const float2 cloudWindDir = float2(0.85, 0.5267827);
 
 public struct CloudUniforms
@@ -171,7 +171,7 @@ public float sampleCloudDensityCoarse(
         0.0);
 
     let shapeFbm = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
-    let baseShape = saturate(remap(shape.r, -(1.0 - shapeFbm), 1.0, 0.0, 1.0));
+    let baseShape = saturate(remap(shape.r, (1.0 - shapeFbm) * 0.25, 1.0, 0.0, 1.0));
     let gradient = heightGradient(heightFraction, weather.g);
     let baseCloud = baseShape * gradient;
 
@@ -224,7 +224,7 @@ public float sampleCloudDensity(
         0.0);
 
     let shapeFbm = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
-    let baseShape = saturate(remap(shape.r, -(1.0 - shapeFbm), 1.0, 0.0, 1.0));
+    let baseShape = saturate(remap(shape.r, (1.0 - shapeFbm) * 0.25, 1.0, 0.0, 1.0));
     let gradient = heightGradient(heightFraction, weather.g);
     let baseCloud = baseShape * gradient;
 
