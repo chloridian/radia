@@ -230,7 +230,9 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
                 sky_mode,
                 sky_view_basis_z,
                 hdri_intensity,
-                hdri_rotation_radians
+                hdri_rotation_radians,
+                aureole_intensity,
+                aureole_g
             }),
         ),
         (

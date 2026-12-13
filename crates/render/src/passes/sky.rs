@@ -16,6 +16,8 @@ pub(crate) const SKY_WORKGROUP_SIZE: u32 = 8;
 pub(crate) const AERIAL_WORKGROUP_SIZE: u32 = 4;
 pub(crate) const SOLAR_EXPOSURE_SCALE: f32 = 1.35;
 pub(crate) const AERIAL_MAX_DISTANCE_KM: f32 = 32.0;
+pub(crate) const DEFAULT_AUREOLE_INTENSITY: f32 = 0.0015;
+pub(crate) const DEFAULT_AUREOLE_G: f32 = 0.985;
 pub(crate) const ATMOSPHERE_LUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 const ATMOSPHERE_NAME: &str = "atmosphere LUTs";
@@ -65,7 +67,9 @@ pub(crate) struct AtmosphereUniforms {
     pub(crate) sky_view_basis_z: [f32; 3],
     pub(crate) hdri_intensity: f32,
     pub(crate) hdri_rotation_radians: f32,
-    pub(crate) _pad: [f32; 3],
+    pub(crate) aureole_intensity: f32,
+    pub(crate) aureole_g: f32,
+    pub(crate) _pad: f32,
 }
 
 impl AtmosphereUniforms {
@@ -93,7 +97,9 @@ impl AtmosphereUniforms {
             sky_view_basis_z: basis_z.to_array(),
             hdri_intensity: sky.intensity,
             hdri_rotation_radians: sky.rotation_radians,
-            _pad: [0.0; 3],
+            aureole_intensity: DEFAULT_AUREOLE_INTENSITY,
+            aureole_g: DEFAULT_AUREOLE_G,
+            _pad: 0.0,
         }
     }
 }

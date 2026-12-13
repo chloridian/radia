@@ -38,6 +38,8 @@ public struct AtmosphereUniforms
     public float3 skyViewBasisZ;
     public float hdriIntensity;
     public float hdriRotationRadians;
+    public float aureoleIntensity;
+    public float aureoleG;
 
     public float3 reconstructViewRay(float2 uv)
     {
@@ -170,14 +172,18 @@ public float rayleighPhase(float cosTheta)
     return (3.0 / (16.0 * pi)) * (1.0 + cosTheta * cosTheta);
 }
 
-public float miePhase(float cosTheta)
+public float cornetteShanksPhase(float cosTheta, float g)
 {
-    let g = miePhaseG;
     let g2 = g * g;
     let num = (1.0 - g2) * (1.0 + cosTheta * cosTheta);
     let denomBase = max(1.0 + g2 - 2.0 * g * cosTheta, 1e-5);
     let denom = (2.0 + g2) * pow(denomBase, 1.5);
     return (3.0 / (8.0 * pi)) * (num / denom);
+}
+
+public float miePhase(float cosTheta)
+{
+    return cornetteShanksPhase(cosTheta, miePhaseG);
 }
 
 public float3 skyViewUvToDir(float rIn, float2 uv)
