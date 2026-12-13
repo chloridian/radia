@@ -72,7 +72,7 @@ Shaders are Slang, and only `.slang` files are in git. `crates/render/shaders/` 
 
 `slangc` translates each program to WGSL for `wgpu`. `build.rs` finds it through `SLANGC`, else `.tools/slang/<version>/bin/slangc`, and fails unless its version equals the first line of `crates/render/slang-version.txt`. `just slang` installs that version and checks its archive hash. `build.rs` also generates one `Program` constant per pass file, so adding a pass file adds a program. In debug builds, `build.rs` doesn't watch the passes directories; after adding or removing a pass file, touch `build.rs` or change `slang-version.txt`.
 
-Two fixes apply to every compiled program (`wgsl_fixes`): prepend `enable wgpu_binding_array;` when it uses a binding array, and mark the vertex-output `@builtin(position)` `@invariant`. A binding array of plain `array<texture_` is an error.
+Three fixes apply to every compiled program (`wgsl_fixes`): prepend `enable wgpu_binding_array;` when it uses a binding array, mark the vertex-output `@builtin(position)` `@invariant`, and restore `texture_storage_2d<r8unorm, write>` when Slang's WGSL backend warns that it fell back from `r8` to `rgba32float`. A binding array of plain `array<texture_` is an error.
 
 `naga` emits an invalid SPIR-V size query for `textureNumLayers` on a storage texture array, and Slang's `GetDimensions` on one always calls it. Use `storageArrayDimensions` from `common.slang` to read the size of a write-only storage array; it emits `textureDimensions` for WGSL.
 
