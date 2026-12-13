@@ -22,7 +22,7 @@ pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub(crate) const SHADOW_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
 pub(crate) const DEPTH_NORMALS: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 pub(crate) const HIZ: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
-pub(crate) const CONTACT_SHADOWS: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+pub(crate) const CONTACT_SHADOWS: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 pub(crate) const SHADOW_MASK: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const DISPLAY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub(crate) const WINDOW_FORMATS: [wgpu::TextureFormat; 2] =
@@ -402,7 +402,7 @@ impl Layouts {
                 &[
                     compute_dynamic_uniform(size_of::<ContactShadowParams>() as u64),
                     compute_texture(1, wgpu::TextureSampleType::Depth),
-                    compute_storage_texture(2, HIZ),
+                    compute_storage_texture(2, CONTACT_SHADOWS),
                 ],
             ),
             shadow_mask: layout(

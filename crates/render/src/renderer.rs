@@ -1332,6 +1332,7 @@ impl Renderer {
                     &settings.shadow.contact,
                     width,
                     height,
+                    target.camera.fov_y,
                 );
                 let offset = u64::from(self.contact_shadow_uniform_stride) * index as u64;
                 gpu.queue.write_buffer(

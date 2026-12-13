@@ -14,6 +14,9 @@ struct ContactShadowParams
     uint height;
     uint sampleCount;
     float opacity;
+    float nearPlane;
+    float pixelSizeAtUnitDepth;
+    float length;
 }
 
 struct WavefrontExtents
@@ -32,7 +35,7 @@ static const uint maxReadCount = maxSampleCount / waveSize + 2u;
 
 [[vk::binding(0, 0)]] ConstantBuffer<ContactShadowParams> params;
 [[vk::binding(1, 0)]] DepthTexture2D depthTexture;
-[[vk::binding(2, 0)]] [format("r32f")] WTexture2D<float> shadowMask;
+[[vk::binding(2, 0)]] [format("r8")] WTexture2D<float> shadowMask;
 
 groupshared float depthData[maxReadCount * waveSize];
 groupshared Atomic<uint> groupHasShadedPixel;
@@ -57,6 +60,16 @@ void storeUnshadowed(int2 coord)
     {
         shadowMask.Store(coord, 1.0);
     }
+}
+
+float lengthFadeFor(float stepIndex, float maxSteps)
+{
+    return saturate((stepIndex - 0.75 * maxSteps) / max(0.25 * maxSteps, 1e-4));
+}
+
+float4 lengthFadeFor(float4 stepIndex, float maxSteps)
+{
+    return saturate((stepIndex - 0.75 * maxSteps) / max(0.25 * maxSteps, 1e-4));
 }
 
 float4 loadDepthQuad(uint index)
@@ -159,16 +172,12 @@ void computeMain(uint3 workgroup : SV_GroupID, uint tid : SV_GroupIndex)
 
         depthThicknessScale[i] = abs(params.farDepthValue - depthX);
 
-        let depthOpposite = loadDepthBorder(readCoord - offsetXy);
-        let stepToward = depthY - depthX;
-        let stepAway = depthOpposite - depthX;
-        let surfaceStep = min(abs(stepToward), abs(stepAway));
-        let usePointFilter = stepToward * stepAway > 0.0
-            && surfaceStep > depthThicknessScale[i] * params.bilinearThreshold;
+        let absBilinear = abs(bilinear);
+        let useBilinear = abs(depthY - depthX) < depthThicknessScale[i] * params.bilinearThreshold;
+        let interpDepth = useBilinear ? lerp(depthX, depthY, absBilinear) : depthX;
 
         samplingDepth[i] = depthX;
-        let shadowDepth = depthX + surfaceStep * zSign;
-        shadowingDepth[i] = usePointFilter ? depthX : shadowDepth;
+        shadowingDepth[i] = interpDepth;
 
         sampleDistance[i] = pixelDistance + float(waveSize * i) * direction;
 
@@ -208,6 +217,14 @@ void computeMain(uint3 workgroup : SV_GroupID, uint tid : SV_GroupIndex)
         return;
     }
 
+    let viewZ = params.nearPlane / samplingDepth[0];
+    let maxSteps = params.length / max(viewZ * params.pixelSizeAtUnitDepth, 1e-6);
+    if (maxSteps < 1.0)
+    {
+        storeUnshadowed(writeCoord);
+        return;
+    }
+
     var startDepth = (samplingDepth[0] - params.lightCoordinate.z) / sampleDistance[0];
     let sampleIndex = tid + 1u;
     let fadeStart = sampleCount - fadeOutSamples;
@@ -223,13 +240,16 @@ void computeMain(uint3 workgroup : SV_GroupID, uint tid : SV_GroupIndex)
 
     for (uint i = 0u; i < hardShadowSamples; i++)
     {
-        let depthDelta = abs(startDepth - depthData[sampleIndex + i] * depthScale);
+        let depthDelta = abs(startDepth - depthData[sampleIndex + i] * depthScale)
+            + lengthFadeFor(float(i + 1u), maxSteps);
         hardShadow = min(hardShadow, depthDelta);
     }
 
     for (uint i = hardShadowSamples; i < fadeStart; i += 4u)
     {
-        let depthDelta = abs(float4(startDepth) - loadDepthQuad(sampleIndex + i) * depthScale);
+        let k = float4(float(i + 1u), float(i + 2u), float(i + 3u), float(i + 4u));
+        let depthDelta = abs(float4(startDepth) - loadDepthQuad(sampleIndex + i) * depthScale)
+            + lengthFadeFor(k, maxSteps);
         let inRange = uint4(i) + uint4(0u, 1u, 2u, 3u) < uint4(fadeStart);
         shadowValue = min(shadowValue, select(inRange, depthDelta, float4(1.0)));
     }
@@ -237,8 +257,14 @@ void computeMain(uint3 workgroup : SV_GroupID, uint tid : SV_GroupIndex)
     var fadeValue = float4(1.0);
     for (uint j = 0u; j < fadeOutSamples; j += 4u)
     {
+        let k = float4(
+            float(fadeStart + j + 1u),
+            float(fadeStart + j + 2u),
+            float(fadeStart + j + 3u),
+            float(fadeStart + j + 4u));
         let depthDelta =
-            abs(float4(startDepth) - loadDepthQuad(sampleIndex + fadeStart + j) * depthScale);
+            abs(float4(startDepth) - loadDepthQuad(sampleIndex + fadeStart + j) * depthScale)
+            + lengthFadeFor(k, maxSteps);
         let fadeOut = float4(float(j + 1u), float(j + 2u), float(j + 3u), float(j + 4u))
             / float(fadeOutSamples + 1u)
             * 0.75;

@@ -130,7 +130,9 @@ pub(crate) struct ContactShadowParams {
     pub(crate) height: u32,
     pub(crate) sample_count: u32,
     pub(crate) opacity: f32,
-    pub(crate) _pad: [u32; 3],
+    pub(crate) near_plane: f32,
+    pub(crate) pixel_size_at_unit_depth: f32,
+    pub(crate) length: f32,
 }
 
 impl ContactShadowParams {
@@ -141,6 +143,7 @@ impl ContactShadowParams {
         settings: &ContactShadowSettings,
         width: u32,
         height: u32,
+        fov_y: f32,
     ) -> Self {
         Self {
             light_coordinate: list.light_coordinate,
@@ -155,7 +158,9 @@ impl ContactShadowParams {
             height,
             sample_count: settings.step_count,
             opacity: settings.opacity,
-            _pad: [0; 3],
+            near_plane: Camera::NEAR,
+            pixel_size_at_unit_depth: 2.0 * (fov_y * 0.5).tan() / (height.max(1) as f32),
+            length: settings.length,
         }
     }
 }
@@ -1170,14 +1175,26 @@ mod tests {
             contrast: 8.0,
             bilinear_threshold: 0.5,
             opacity: 0.25,
+            length: 0.75,
         };
-        let params =
-            ContactShadowParams::for_dispatch(&list, &BendDispatch::default(), &settings, 160, 90);
+        let params = ContactShadowParams::for_dispatch(
+            &list,
+            &BendDispatch::default(),
+            &settings,
+            160,
+            90,
+            camera.fov_y,
+        );
+        let expected_pixel_size = 2.0 * (FRAC_PI_3 * 0.5).tan() / 90.0;
+        assert_eq!(size_of::<ContactShadowParams>(), 80);
         assert_eq!(params.sample_count, 100);
         assert_eq!(params.surface_thickness, 0.004);
         assert_eq!(params.shadow_contrast, 8.0);
         assert_eq!(params.bilinear_threshold, 0.5);
         assert_eq!(params.opacity, 0.25);
+        assert_eq!(params.near_plane, Camera::NEAR);
+        assert!((params.pixel_size_at_unit_depth - expected_pixel_size).abs() < 1e-6);
+        assert_eq!(params.length, 0.75);
     }
 
     #[test]
