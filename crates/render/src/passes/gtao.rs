@@ -158,6 +158,7 @@ impl GtaoTargets {
         uniforms: &wgpu::Buffer,
         point_sampler: &wgpu::Sampler,
         depth_normals: &wgpu::TextureView,
+        stbn_vec2: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("gtao main"),
@@ -183,6 +184,10 @@ impl GtaoTargets {
                 wgpu::BindGroupEntry {
                     binding: 5,
                     resource: wgpu::BindingResource::TextureView(depth_normals),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(stbn_vec2),
                 },
             ],
         })

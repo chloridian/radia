@@ -1,5 +1,6 @@
 import common;
 import fullscreen;
+import noise;
 
 static const float srgbLinearThreshold = 0.0031308;
 static const float srgbLinearScale = 12.92;
@@ -51,6 +52,7 @@ struct ToneMapParams
 [[vk::binding(3, 1)]] SamplerState postSampler;
 [[vk::binding(4, 1)]] ConstantBuffer<ToneMapParams> toneMapParams;
 [[vk::binding(5, 1)]] StructuredBuffer<ExposureState> exposureState;
+[[vk::binding(6, 1)]] Texture3D<float> stbnScalarTex;
 
 float3 srgbEncode(float3 color)
 {
@@ -104,11 +106,6 @@ float3 falseColor(float value)
     return lerp(falseColorStops[index], falseColorStops[index + 1u], scaled - float(index));
 }
 
-float interleavedGradientNoise(float2 position)
-{
-    return frac(52.9829189 * frac(dot(position, float2(0.06711056, 0.00583715))));
-}
-
 [shader("vertex")]
 FullscreenOutput vertexMain(uint vertexId : SV_VertexID)
 {
@@ -146,6 +143,6 @@ float4 fragmentMain(FullscreenOutput input) : SV_Target
         encoded = saturate(texel.rgb);
         break;
     }
-    encoded += (interleavedGradientNoise(floor(input.position.xy)) - 0.5) / ditherLevels;
+    encoded += (stbnScalar(stbnScalarTex, int2(input.position.xy), 0u) - 0.5) / ditherLevels;
     return float4(encoded, 1.0);
 }

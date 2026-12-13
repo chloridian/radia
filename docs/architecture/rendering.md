@@ -63,7 +63,7 @@ When `TexturePool` gets a `MemoryError`, it evicts unused targets, advances comp
 
 ## Shaders
 
-Shaders are Slang, and only `.slang` files are in git. `crates/render/shaders/` holds the shared modules (`common`, `brdf`, `shadows`, `atmosphere`, `gtao`, `culling`, `fullscreen`) and `passes/`, where each file is one program with its entry points. A program imports modules by name. Every global carries an explicit `[[vk::binding(binding, group)]]` that must match the hand-written bind group layouts in Rust.
+Shaders are Slang, and only `.slang` files are in git. `crates/render/shaders/` holds the shared modules (`common`, `brdf`, `shadows`, `atmosphere`, `gtao`, `culling`, `fullscreen`, `noise`) and `passes/`, where each file is one program with its entry points. A program imports modules by name. Every global carries an explicit `[[vk::binding(binding, group)]]` that must match the hand-written bind group layouts in Rust. The `noise` module samples two embedded `128x128x64` 3D spatio-temporal blue noise (STBN) textures (`R8Unorm` scalar and `Rg8Unorm` vec2, 3 MiB total in `MemoryCategory::Textures`).
 
 `slangc` translates each program to WGSL for `wgpu`. `build.rs` finds it through `SLANGC`, else `.tools/slang/<version>/bin/slangc`, and fails unless its version equals the first line of `crates/render/slang-version.txt`. `just slang` installs that version and checks its archive hash. `build.rs` also generates one `Program` constant per pass file, so adding a pass file adds a program. In debug builds, `build.rs` doesn't watch the passes directories; after adding or removing a pass file, touch `build.rs` or change `slang-version.txt`.
 
