@@ -59,8 +59,8 @@ use crate::{
         stress::culling,
     },
     ui::{
-        EguiOverlay, FrameTarget, PanelAction, Panels, ProfilerWindow, ScenePickerState, Ui,
-        UiFrame, show_panels,
+        EguiOverlay, FrameTarget, PanelAction, Panels, ProfilerWindow, ScenePickerState,
+        TimeOfDayPanelState, Ui, UiFrame, show_panels,
     },
     views::{self, View},
 };
@@ -131,7 +131,9 @@ pub struct Viewer {
     loader: Loader,
     environment: EnvironmentLoader,
     scene_celestial_bodies: SkyBodies,
+    scene_default_time_of_day: Option<TimeOfDay>,
     scene_time_of_day: Option<TimeOfDayClock>,
+    last_nonzero_time_scale: f32,
     last_time_of_day_step: Option<Instant>,
     benchmark_saved_time_of_day: Option<Option<TimeOfDayClock>>,
     scene_picker: ScenePickerState,
@@ -247,7 +249,9 @@ impl Viewer {
             loader,
             environment,
             scene_celestial_bodies: SkyBodies::DefaultSun,
+            scene_default_time_of_day: None,
             scene_time_of_day: None,
+            last_nonzero_time_scale: 1.0,
             last_time_of_day_step: None,
             benchmark_saved_time_of_day: None,
             scene_picker,
@@ -679,6 +683,15 @@ impl Viewer {
     fn run_ui(&mut self, size: SurfaceSize) -> UiFrame {
         let scene_status = self.loader.status();
         let views = self.loader.views();
+        let time_of_day = self.scene_time_of_day.map(|clock| {
+            let (hours, scale, _) = clock.resolve(current_unix_secs_utc());
+            TimeOfDayPanelState {
+                hours,
+                scale,
+                is_override: matches!(clock, TimeOfDayClock::Override { .. }),
+                has_scene_clock: self.scene_default_time_of_day.is_some(),
+            }
+        });
         let panels = Panels {
             settings: self.cvars.settings(),
             speed: self.navigation.speed(),
@@ -691,6 +704,7 @@ impl Viewer {
             mcp_address: self.mcp.address(),
             scene_status: scene_status.as_ref(),
             environment: self.environment.ui_status(),
+            time_of_day,
             views: &views,
             benchmark_running: self.benchmark.is_running(),
         };
@@ -800,6 +814,51 @@ impl Viewer {
                 }
                 self.environment.clear();
                 self.send_environment_best_effort(None);
+            }
+            PanelAction::SetTimeOfDay { hours, scale } => {
+                if self.benchmark.is_running() {
+                    return;
+                }
+                if let Some(new_scale) = scale
+                    && new_scale != 0.0
+                {
+                    self.last_nonzero_time_scale = new_scale;
+                }
+                if let Err(error) = apply_time_of_day_change(
+                    &mut self.scene_time_of_day,
+                    &mut self.last_time_of_day_step,
+                    hours,
+                    scale,
+                ) {
+                    warn!(%error, "time of day wasn't changed");
+                }
+            }
+            PanelAction::ResumeTimeOfDay => {
+                if self.benchmark.is_running() {
+                    return;
+                }
+                let resume_scale = self
+                    .scene_default_time_of_day
+                    .map(|tod| tod.scale)
+                    .filter(|&scale| scale != 0.0)
+                    .unwrap_or(self.last_nonzero_time_scale);
+                if let Err(error) = apply_time_of_day_change(
+                    &mut self.scene_time_of_day,
+                    &mut self.last_time_of_day_step,
+                    None,
+                    Some(resume_scale),
+                ) {
+                    warn!(%error, "time of day wasn't resumed");
+                }
+            }
+            PanelAction::SyncTimeOfDay => {
+                if self.benchmark.is_running() {
+                    return;
+                }
+                if let Some(default_tod) = self.scene_default_time_of_day {
+                    self.scene_time_of_day = Some(TimeOfDayClock::Scene(default_tod));
+                    self.last_time_of_day_step = None;
+                }
             }
             PanelAction::RestoreDefaults => self.restore_defaults(),
         }
@@ -1344,7 +1403,13 @@ impl Viewer {
                     .map_err(|error| format!("the scene's environment isn't valid: {error}"))?;
                 self.scene_celestial_bodies =
                     scene_environment::celestial_bodies(&scene, &entities);
+                self.scene_default_time_of_day = scene.file.time_of_day;
                 self.scene_time_of_day = scene.file.time_of_day.map(TimeOfDayClock::Scene);
+                if let Some(tod) = scene.file.time_of_day
+                    && tod.scale != 0.0
+                {
+                    self.last_nonzero_time_scale = tod.scale;
+                }
                 hdri_path = scene.sky.as_ref().map(|asset| asset.path.clone());
                 self.loader.open_scene(*scene, entities, &mut self.world)
             }
@@ -1353,6 +1418,7 @@ impl Viewer {
                     .map_err(|error| format!("failed to build the test scene: {error}"))?;
                 self.reset_environment();
                 self.scene_celestial_bodies = SkyBodies::DefaultSun;
+                self.scene_default_time_of_day = None;
                 self.scene_time_of_day = None;
                 let scene_changes = scene::scene_changes(&test_scene.world, test_scene.assets);
                 self.world = test_scene.world;
@@ -1363,6 +1429,7 @@ impl Viewer {
                     .map_err(|error| format!("failed to build the shadow test scene: {error}"))?;
                 self.reset_environment();
                 self.scene_celestial_bodies = SkyBodies::DefaultSun;
+                self.scene_default_time_of_day = None;
                 self.scene_time_of_day = None;
                 let scene_changes = scene::scene_changes(&shadows.world, shadows.assets);
                 self.world = shadows.world;
@@ -1374,6 +1441,7 @@ impl Viewer {
                 })?;
                 self.reset_environment();
                 self.scene_celestial_bodies = SkyBodies::DefaultSun;
+                self.scene_default_time_of_day = None;
                 self.scene_time_of_day = None;
                 let scene_changes = scene::scene_changes(&stress.world, stress.assets);
                 self.world = stress.world;
