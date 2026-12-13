@@ -38,8 +38,16 @@ static const float3 falseColorStops[5] = {
 
 static const float ditherLevels = 255.0;
 
+struct ToneMapParams
+{
+    float bloomIntensity;
+}
+
 [[vk::binding(0, 0)]] ConstantBuffer<Frame> frame;
 [[vk::binding(0, 1)]] Texture2D<float4> source;
+[[vk::binding(1, 1)]] Texture2D<float4> bloom;
+[[vk::binding(2, 1)]] SamplerState postSampler;
+[[vk::binding(3, 1)]] ConstantBuffer<ToneMapParams> toneMapParams;
 
 float3 srgbEncode(float3 color)
 {
@@ -112,7 +120,12 @@ float4 fragmentMain(FullscreenOutput input) : SV_Target
     switch (frame.viewMode)
     {
     case ViewMode.Lit:
-        let mapped = frame.toneMapper == ToneMapper.PbrNeutral ? pbrNeutral(texel.rgb) : agx(texel.rgb);
+        var hdr = texel.rgb;
+        if (toneMapParams.bloomIntensity > 0.0)
+        {
+            hdr += bloom.SampleLevel(postSampler, input.uv, 0.0).rgb * toneMapParams.bloomIntensity;
+        }
+        let mapped = frame.toneMapper == ToneMapper.PbrNeutral ? pbrNeutral(hdr) : agx(hdr);
         encoded = srgbEncode(saturate(mapped));
         break;
     case ViewMode.BaseColor:

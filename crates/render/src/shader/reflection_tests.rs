@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::{ALL, compile::compile_all, sources::slangc};
 use crate::{
     passes::{
+        bloom::{BloomParams, ToneMapParams},
         culling::{CullParams, DrawIndexedIndirectArgs, GpuCullObject, GpuMeshSpan},
         gtao::GtaoUniforms,
         ibl::{IRRADIANCE_SH_BYTES, PrefilterParams},
@@ -216,6 +217,8 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
                 cascade_modes
             }),
         ),
+        ("BloomParams", layout!(BloomParams { texel_size, threshold, knee, radius, first_pass })),
+        ("ToneMapParams", layout!(ToneMapParams { bloom_intensity })),
         (
             "AtmosphereUniforms",
             layout!(AtmosphereUniforms {

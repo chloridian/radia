@@ -217,12 +217,23 @@ pub struct AoSettings {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BloomSettings {
+    pub enabled: bool,
+    pub intensity: f32,
+    pub threshold: f32,
+    pub knee: f32,
+    pub radius: f32,
+    pub mip_count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RenderSettings {
     pub tone_mapper: ToneMapper,
     pub ev100: f32,
     pub view_mode: ViewMode,
     pub shadow: ShadowSettings,
     pub ao: AoSettings,
+    pub bloom: BloomSettings,
     pub render_scale: f32,
 }
 
@@ -239,6 +250,37 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
         CVar::enumeration("r.post_process.tone_mapper", "Tone mapping curve.", |s| {
             &mut s.tone_mapper
         }),
+        CVar::bool("r.post_process.bloom.enabled", "HDR bloom pyramid.", |s| &mut s.bloom.enabled),
+        CVar::float(
+            "r.post_process.bloom.intensity",
+            "Additive HDR bloom strength before tone mapping.",
+            0.0..=1.0,
+            |s| &mut s.bloom.intensity,
+        ),
+        CVar::float(
+            "r.post_process.bloom.threshold",
+            "Exposed luminance threshold above which bloom begins.",
+            0.0..=10.0,
+            |s| &mut s.bloom.threshold,
+        ),
+        CVar::float(
+            "r.post_process.bloom.knee",
+            "Soft transition width around the bloom threshold.",
+            0.0..=1.0,
+            |s| &mut s.bloom.knee,
+        ),
+        CVar::float(
+            "r.post_process.bloom.radius",
+            "Upsample tent filter radius in texels.",
+            0.25..=4.0,
+            |s| &mut s.bloom.radius,
+        ),
+        CVar::int(
+            "r.post_process.bloom.mip_count",
+            "Number of downsample mips in the bloom pyramid.",
+            1..=6,
+            |s| &mut s.bloom.mip_count,
+        ),
         CVar::float("r.exposure.ev100", "Exposure as EV100.", EV100, |s| &mut s.ev100),
         CVar::enumeration(
             "r.view_mode",

@@ -34,6 +34,10 @@ use crate::{
     memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, MemoryError, Reservation, Submissions},
     pass::PassEncoder,
     passes::{
+        bloom::{
+            BLOOM_FORMAT, BloomParams, BloomResources, MAX_BLOOM_PASSES, ToneMapParams,
+            bloom_mip_name, bloom_mip_sizes,
+        },
         culling::{HiZBuild, IndirectList, hiz_mip_count},
         gtao::{
             GTAO_DENOISE_TILE_WIDTH, GTAO_PREFILTER_TILE_SIZE, GTAO_WORKGROUP_SIZE, GtaoError,
@@ -327,6 +331,7 @@ struct GraphKey {
     shadows_enabled: bool,
     contact_shadows_enabled: bool,
     gtao_enabled: bool,
+    bloom_mips: usize,
 }
 
 struct ShadowMaskBindings<'a> {
@@ -396,11 +401,13 @@ pub(crate) struct Renderer {
     gtao_uniforms: wgpu::Buffer,
     gtao_taa_uniforms: wgpu::Buffer,
     gtao: GtaoResources,
+    bloom: BloomResources,
     shadow_sampler: wgpu::Sampler,
     sampler: wgpu::Sampler,
     texture_defaults: TextureDefaults,
     pool: TexturePool,
-    tone_map_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    bloom_groups: HashMap<(usize, PooledTextureId), wgpu::BindGroup>,
+    tone_map_groups: HashMap<(PooledTextureId, Option<PooledTextureId>), wgpu::BindGroup>,
     copy_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     hiz_builds: HashMap<(PooledTextureId, PooledTextureId), HiZBuild>,
     hiz_read_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
@@ -570,6 +577,7 @@ impl Renderer {
         let mut memory = GpuMemory::default();
         let texture_defaults = TextureDefaults::new(gpu, &mut memory);
         let gtao = GtaoResources::new(gpu, &mut memory);
+        let bloom = BloomResources::new(gpu, &mut memory);
         let mut renderer = Self {
             layouts,
             pipeline_cache,
@@ -589,10 +597,12 @@ impl Renderer {
             gtao_uniforms,
             gtao_taa_uniforms,
             gtao,
+            bloom,
             shadow_sampler,
             sampler,
             texture_defaults,
             pool: TexturePool::default(),
+            bloom_groups: HashMap::new(),
             tone_map_groups: HashMap::new(),
             copy_groups: HashMap::new(),
             hiz_builds: HashMap::new(),
@@ -1192,6 +1202,33 @@ impl Renderer {
             );
         }
 
+        let bloom_sizes = if view_mode == ViewMode::Lit && settings.bloom.enabled {
+            bloom_mip_sizes(width, height, settings.bloom.mip_count)
+        } else {
+            Vec::new()
+        };
+        let bloom_active = !bloom_sizes.is_empty();
+        for (mip, _) in bloom_sizes.iter().enumerate() {
+            let source_size = if mip == 0 { [width, height] } else { bloom_sizes[mip - 1] };
+            let params = BloomParams::downsample(source_size, &settings.bloom, mip == 0);
+            self.bloom.write_bloom_pass(&gpu.queue, mip, &params);
+        }
+        for step in 0..bloom_sizes.len().saturating_sub(1) {
+            let src_mip = bloom_sizes.len() - 1 - step;
+            let slot = bloom_sizes.len() + step;
+            let params = BloomParams::upsample(bloom_sizes[src_mip], &settings.bloom);
+            self.bloom.write_bloom_pass(&gpu.queue, slot, &params);
+        }
+        self.bloom.write_tone_map_params(
+            &gpu.queue,
+            &ToneMapParams {
+                bloom_intensity: if bloom_active { settings.bloom.intensity.max(0.0) } else { 0.0 },
+                _pad: [0.0; 3],
+            },
+        );
+
+        let bloom_pass_groups: [OnceCell<wgpu::BindGroup>; MAX_BLOOM_PASSES] =
+            array::from_fn(|_| OnceCell::new());
         let tone_map_group = OnceCell::new();
         let copy_group = OnceCell::new();
         let hiz_build: OnceCell<HiZBuild> = OnceCell::new();
@@ -1232,6 +1269,13 @@ impl Renderer {
             .then(|| graph.texture("contact_shadows", desc(CONTACT_SHADOWS, width, height)));
         let raw_shadow_mask = shadows_active
             .then(|| graph.texture("raw_shadow_mask", desc(SHADOW_MASK, width, height)));
+        let bloom_mips: Vec<_> = bloom_sizes
+            .iter()
+            .enumerate()
+            .map(|(mip, &[mip_w, mip_h])| {
+                graph.texture(bloom_mip_name(mip), desc(BLOOM_FORMAT, mip_w, mip_h))
+            })
+            .collect();
         let display = graph.texture("display", desc(DISPLAY, width, height));
         let output = graph.output(
             "window",
@@ -1253,6 +1297,7 @@ impl Renderer {
         let depth_pipelines = pipelines.depth.as_draw();
         let multi_draw_count = gpu.capabilities.multi_draw_indirect_count;
         let opaque_depth_load = if prepass { DepthLoad::Load } else { DepthLoad::Clear(0.0) };
+        let bloom_pass_cells = &bloom_pass_groups;
         let tone_map_cell = &tone_map_group;
         let copy_cell = &copy_group;
         let hiz_build_cell = &hiz_build;
@@ -1561,6 +1606,58 @@ impl Renderer {
                     },
                 );
             }
+            for (mip, &target_mip) in bloom_mips.iter().enumerate() {
+                let source = if mip == 0 { scene_color } else { bloom_mips[mip - 1] };
+                let cell = &bloom_pass_cells[mip];
+                graph.render(
+                    RenderPassDesc {
+                        marker: profiler::marker!("BloomDownsample", post_processing),
+                        color: &[ColorTarget {
+                            texture: target_mip,
+                            load: ColorLoad::Clear(wgpu::Color::BLACK),
+                        }],
+                        depth: None,
+                        reads: &[source],
+                    },
+                    move |pass, _| {
+                        let Some(group) = cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.bloom_downsample);
+                        pass.set_bind_group(0, group);
+                        pass.draw(0..FULLSCREEN_VERTICES, 0..1);
+                    },
+                );
+            }
+            for step in 0..bloom_mips.len().saturating_sub(1) {
+                let dst_mip = bloom_mips.len() - 2 - step;
+                let src_mip = dst_mip + 1;
+                let slot = bloom_mips.len() + step;
+                let cell = &bloom_pass_cells[slot];
+                graph.render(
+                    RenderPassDesc {
+                        marker: profiler::marker!("BloomUpsample", post_processing),
+                        color: &[ColorTarget {
+                            texture: bloom_mips[dst_mip],
+                            load: ColorLoad::Load,
+                        }],
+                        depth: None,
+                        reads: &[bloom_mips[src_mip]],
+                    },
+                    move |pass, _| {
+                        let Some(group) = cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.bloom_upsample);
+                        pass.set_bind_group(0, group);
+                        pass.draw(0..FULLSCREEN_VERTICES, 0..1);
+                    },
+                );
+            }
+            let mut tone_map_reads = vec![scene_color];
+            if let Some(&mip0) = bloom_mips.first() {
+                tone_map_reads.push(mip0);
+            }
             graph.render(
                 RenderPassDesc {
                     marker: profiler::marker!("ToneMappingPass", post_processing),
@@ -1569,7 +1666,7 @@ impl Renderer {
                         load: ColorLoad::Clear(wgpu::Color::BLACK),
                     }],
                     depth: None,
-                    reads: &[scene_color],
+                    reads: &tone_map_reads,
                 },
                 move |pass, _| {
                     let Some(group) = tone_map_cell.get() else {
@@ -1606,7 +1703,9 @@ impl Renderer {
         let plan = graph.plan()?;
         let acquired = self.pool.acquire(gpu, &mut self.memory, &self.submissions, plan.slots());
         for id in self.pool.drain_freed() {
-            self.tone_map_groups.remove(&id);
+            self.bloom_groups.retain(|&(_, tex_id), _| tex_id != id);
+            self.tone_map_groups
+                .retain(|&(scene_id, bloom_id), _| scene_id != id && bloom_id != Some(id));
             self.copy_groups.remove(&id);
             self.hiz_builds.retain(|&(depth_id, hiz_id), _| depth_id != id && hiz_id != id);
             self.hiz_read_groups.remove(&id);
@@ -1803,12 +1902,45 @@ impl Renderer {
         if prepass && let Some(scene) = self.scene.as_ref() {
             scene.prepare_cull(gpu, encoder, target.camera, aspect, width, height, hiz_mips);
         }
+        for mip in 0..bloom_mips.len() {
+            let source = if mip == 0 { scene_color } else { bloom_mips[mip - 1] };
+            if let Some(pooled) = plan.slot(source).and_then(|slot| views.get(slot)) {
+                let group = cached_bloom_group(
+                    &mut self.bloom_groups,
+                    &gpu.device,
+                    &self.layouts.bloom,
+                    &self.bloom,
+                    mip,
+                    pooled,
+                );
+                bloom_pass_groups[mip].get_or_init(|| group);
+            }
+        }
+        for step in 0..bloom_mips.len().saturating_sub(1) {
+            let src_mip = bloom_mips.len() - 1 - step;
+            let slot = bloom_mips.len() + step;
+            if let Some(pooled) = plan.slot(bloom_mips[src_mip]).and_then(|slot| views.get(slot)) {
+                let group = cached_bloom_group(
+                    &mut self.bloom_groups,
+                    &gpu.device,
+                    &self.layouts.bloom,
+                    &self.bloom,
+                    slot,
+                    pooled,
+                );
+                bloom_pass_groups[slot].get_or_init(|| group);
+            }
+        }
         if let Some(pooled) = plan.slot(scene_color).and_then(|slot| views.get(slot)) {
+            let bloom_pooled =
+                bloom_mips.first().and_then(|&mip| plan.slot(mip)).and_then(|slot| views.get(slot));
             let group = cached_tone_map_group(
                 &mut self.tone_map_groups,
                 &gpu.device,
                 &self.layouts.tone_map,
+                &self.bloom,
                 pooled,
+                bloom_pooled,
             );
             tone_map_group.get_or_init(|| group);
         }
@@ -1831,6 +1963,7 @@ impl Renderer {
             shadows_enabled: shadows_active,
             contact_shadows_enabled: contact_active,
             gtao_enabled: gtao_targets.is_some(),
+            bloom_mips: bloom_mips.len(),
         };
         if self.graph_cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
             let (textures, passes) = graph.describe(&plan);
@@ -2572,22 +2705,73 @@ fn cached_hiz_read_group(
         .clone()
 }
 
-fn cached_tone_map_group(
-    groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
+fn cached_bloom_group(
+    groups: &mut HashMap<(usize, PooledTextureId), wgpu::BindGroup>,
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    pooled: &PooledView,
+    bloom: &BloomResources,
+    slot: usize,
+    source: &PooledView,
 ) -> wgpu::BindGroup {
     groups
-        .entry(pooled.id)
+        .entry((slot, source.id))
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bloom"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: bloom.params_buffer(slot).as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&source.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(bloom.sampler()),
+                    },
+                ],
+            })
+        })
+        .clone()
+}
+
+fn cached_tone_map_group(
+    groups: &mut HashMap<(PooledTextureId, Option<PooledTextureId>), wgpu::BindGroup>,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    bloom: &BloomResources,
+    scene: &PooledView,
+    bloom_mip0: Option<&PooledView>,
+) -> wgpu::BindGroup {
+    let key = (scene.id, bloom_mip0.map(|pooled| pooled.id));
+    let bloom_view = bloom_mip0.map_or(bloom.black_view(), |pooled| &pooled.view);
+    groups
+        .entry(key)
         .or_insert_with(|| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("tone map"),
                 layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&pooled.view),
-                }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&scene.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(bloom_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(bloom.sampler()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: bloom.tone_map_params_buffer().as_entire_binding(),
+                    },
+                ],
             })
         })
         .clone()

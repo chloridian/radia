@@ -1,3 +1,4 @@
+pub(crate) mod bloom;
 pub(crate) mod culling;
 pub(crate) mod gtao;
 pub(crate) mod ibl;
