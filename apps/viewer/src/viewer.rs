@@ -832,6 +832,7 @@ impl Viewer {
                 .is_ok()
                 {
                     self.last_step = None;
+                    self.reset_exposure = true;
                 }
             }
             PanelAction::ClearEnvironment => {
@@ -850,13 +851,18 @@ impl Viewer {
                 {
                     self.last_nonzero_time_scale = new_scale;
                 }
-                if let Err(error) = apply_time_of_day_change(
+                match apply_time_of_day_change(
                     &mut self.scene_time_of_day,
                     &mut self.last_time_of_day_step,
                     hours,
                     scale,
                 ) {
-                    warn!(%error, "time of day wasn't changed");
+                    Ok(()) => {
+                        if hours.is_some() {
+                            self.reset_exposure = true;
+                        }
+                    }
+                    Err(error) => warn!(%error, "time of day wasn't changed"),
                 }
             }
             PanelAction::ResumeTimeOfDay => {
@@ -887,6 +893,7 @@ impl Viewer {
                 if let Some(default_tod) = self.scene_default_time_of_day {
                     self.scene_time_of_day = Some(TimeOfDayClock::Scene(default_tod));
                     self.last_time_of_day_step = None;
+                    self.reset_exposure = true;
                 }
             }
             PanelAction::RestoreDefaults => self.restore_defaults(),
@@ -998,16 +1005,29 @@ impl Viewer {
     }
 
     fn apply_mcp_changes(&mut self, frame: FrameId) {
-        let (navigation, cvars, loader, render_size, scene_time_of_day, last_time_of_day_step) = (
+        let (
+            navigation,
+            cvars,
+            loader,
+            render_size,
+            scene_time_of_day,
+            last_time_of_day_step,
+            reset_exposure,
+        ) = (
             &mut self.navigation,
             &mut self.cvars,
             &self.loader,
             &mut self.render_size,
             &mut self.scene_time_of_day,
             &mut self.last_time_of_day_step,
+            &mut self.reset_exposure,
         );
         self.mcp.apply_changes(frame.get(), |change| match change {
-            Change::Camera(camera) => move_camera(navigation, cvars, &loader.views(), camera),
+            Change::Camera(camera) => {
+                move_camera(navigation, cvars, &loader.views(), camera)?;
+                *reset_exposure = true;
+                Ok(())
+            }
             Change::SetCVars(values) => cvars
                 .set(
                     Layer::Session,
@@ -1023,7 +1043,11 @@ impl Viewer {
                 Ok(())
             }
             &Change::TimeOfDay { hours, scale } => {
-                apply_time_of_day_change(scene_time_of_day, last_time_of_day_step, hours, scale)
+                apply_time_of_day_change(scene_time_of_day, last_time_of_day_step, hours, scale)?;
+                if hours.is_some() {
+                    *reset_exposure = true;
+                }
+                Ok(())
             }
         });
         self.frames.limit(self.cvars.settings().frame_limit());

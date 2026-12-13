@@ -22,6 +22,7 @@ pub const ILLUMINANCE: RangeInclusive<f64> = 0.0..=200_000.0;
 pub const HDRI_INTENSITY: RangeInclusive<f64> = 0.0..=100_000.0;
 pub const HDRI_ROTATION_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
 const SATURATION_EXPOSURE_SCALE: f32 = 1.2;
+const AUTO_PRE_EXPOSURE_EV100: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ToneMapper {
@@ -359,8 +360,16 @@ pub struct ExposureSettings {
 
 impl ExposureSettings {
     #[must_use]
+    pub fn pre_ev100(&self) -> f32 {
+        match self.mode {
+            ExposureMode::Auto => AUTO_PRE_EXPOSURE_EV100,
+            ExposureMode::Manual => self.ev100,
+        }
+    }
+
+    #[must_use]
     pub fn pre_exposure(&self) -> f32 {
-        1.0 / (SATURATION_EXPOSURE_SCALE * 2f32.powf(self.ev100))
+        1.0 / (SATURATION_EXPOSURE_SCALE * 2f32.powf(self.pre_ev100()))
     }
 
     #[must_use]
@@ -942,12 +951,18 @@ mod tests {
         let target_ev = settings.target_ev100(15.0);
         assert!((target_ev - 14.0).abs() < 1e-6);
 
-        let scale = ExposureSettings::post_exposure_scale(settings.ev100, target_ev);
-        assert!((scale - 2.0).abs() < 1e-6);
-
+        let scale = ExposureSettings::post_exposure_scale(settings.pre_ev100(), target_ev);
         let combined = settings.pre_exposure() * scale;
-        let direct = ExposureSettings { ev100: target_ev, ..settings }.pre_exposure();
+        let direct = ExposureSettings { mode: ExposureMode::Manual, ev100: target_ev, ..settings }
+            .pre_exposure();
         assert!((combined - direct).abs() < 1e-9);
+
+        let manual = ExposureSettings { mode: ExposureMode::Manual, ev100: 24.0, ..settings };
+        assert_eq!(manual.pre_ev100(), 24.0);
+        let auto_high_manual =
+            ExposureSettings { mode: ExposureMode::Auto, ev100: 24.0, ..settings };
+        assert_eq!(auto_high_manual.pre_ev100(), AUTO_PRE_EXPOSURE_EV100);
+        assert!(auto_high_manual.pre_exposure() > 1e-3);
 
         let clamped_low = settings.target_ev100(-2.0);
         assert_eq!(clamped_low, 1.0);

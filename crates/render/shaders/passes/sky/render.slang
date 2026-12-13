@@ -4,7 +4,7 @@ import fullscreen;
 
 static const float3 limbDarkeningU = float3(0.70, 0.83, 0.96);
 static const float limbDarkeningExponent = 0.7;
-static const float sunDiscPeakRadiance = 32.0;
+static const float sunDiscPeakWorldRadiance = 1.25e6;
 static const float3 sunDiscWarmTint = float3(1.0, 0.97, 0.91);
 static const float innerCoronaScale = 0.0034;
 static const float3 innerCoronaTint = float3(1.0, 0.95, 0.87);
@@ -91,8 +91,8 @@ float3 evaluateCelestialBody(
         {
             let limb = spectralLimbDarkening(mu);
             let solidAngle = pi * angularRadius * angularRadius;
-            let exposedDisc = transmittance * (irradiance / max(solidAngle, 1e-10)) * exposure;
-            let cappedDisc = softCapRadiance(exposedDisc, sunDiscPeakRadiance);
+            let worldDisc = transmittance * (irradiance / max(solidAngle, 1e-10));
+            let cappedDisc = softCapRadiance(worldDisc, sunDiscPeakWorldRadiance) * exposure;
             contribution += cappedDisc * limb * sunDiscWarmTint * edgeAntialias;
         }
         else

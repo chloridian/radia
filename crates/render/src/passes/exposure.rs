@@ -51,7 +51,7 @@ impl ExposureParams {
             metering_mode: settings.metering.shader_value(),
             reset: u32::from(reset),
             pre_exposure: settings.pre_exposure(),
-            pre_ev100: settings.ev100,
+            pre_ev100: settings.pre_ev100(),
             compensation: settings.compensation,
             min_ev,
             max_ev,
