@@ -20,6 +20,7 @@ pub(crate) const MAX_FOV_DEGREES: f32 = 179.0;
 pub(crate) const MAX_ILLUMINANCE: f32 = 200_000.0;
 pub(crate) const MAX_HDRI_INTENSITY: f32 = 100_000.0;
 pub(crate) const MAX_HDRI_ROTATION_DEGREES: f32 = 360.0;
+pub(crate) const MAX_CELESTIAL_ANGULAR_DIAMETER_DEGREES: f32 = 45.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -70,6 +71,8 @@ pub struct Entity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directional_light: Option<DirectionalLight>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub celestial_body: Option<CelestialBody>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdri_sky: Option<HdriSky>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Id>,
@@ -85,6 +88,7 @@ impl Entity {
             mesh: None,
             camera: None,
             directional_light: None,
+            celestial_body: None,
             hdri_sky: None,
             parent: None,
         }
@@ -121,6 +125,12 @@ pub struct DirectionalLight {
     #[serde(serialize_with = "flow")]
     pub color: [f32; 3],
     pub illuminance: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "PascalCase")]
+pub struct CelestialBody {
+    pub angular_diameter: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

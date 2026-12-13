@@ -60,9 +60,9 @@ pub use scene::{
 pub use settings::{
     AoSettings, AoTemporalSettings, CascadeSettings, ContactShadowSettings, EV100, Environment,
     HDRI_INTENSITY, HDRI_ROTATION_DEGREES, ILLUMINANCE, RENDER_SCALE, RENDER_SIDE, RenderSettings,
-    RenderSize, SUN_AZIMUTH_DEGREES, SUN_ELEVATION_DEGREES, ShadowBiasSettings,
-    ShadowFilterSettings, ShadowSettings, ShadowTemporalSettings, Sun, ToneMapper, ViewMode,
-    environment_cvars, render_cvars,
+    RenderSize, SUN_ANGULAR_DIAMETER_DEGREES, SUN_AZIMUTH_DEGREES, SUN_ELEVATION_DEGREES,
+    ShadowBiasSettings, ShadowFilterSettings, ShadowSettings, ShadowTemporalSettings, Sun,
+    ToneMapper, ViewMode, environment_cvars, render_cvars,
 };
 pub use shader::{ShaderError, ShaderMessage};
 pub use thread::{CloseOutcome, RenderStart, RenderThread, SendFailure, ThreadExit, WakeMain};

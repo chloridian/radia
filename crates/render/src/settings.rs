@@ -10,6 +10,7 @@ pub const RENDER_SCALE: RangeInclusive<f64> = 0.5..=2.0;
 pub const EV100: RangeInclusive<f64> = -10.0..=24.0;
 pub const SUN_ELEVATION_DEGREES: RangeInclusive<f64> = -90.0..=90.0;
 pub const SUN_AZIMUTH_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
+pub const SUN_ANGULAR_DIAMETER_DEGREES: RangeInclusive<f64> = 0.05..=20.0;
 pub const ILLUMINANCE: RangeInclusive<f64> = 0.0..=200_000.0;
 pub const HDRI_INTENSITY: RangeInclusive<f64> = 0.0..=100_000.0;
 pub const HDRI_ROTATION_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
@@ -110,6 +111,7 @@ impl RenderSize {
 pub struct Sun {
     pub elevation_degrees: f32,
     pub azimuth_degrees: f32,
+    pub angular_diameter_degrees: f32,
     pub color: Vec3,
     pub illuminance: f32,
 }
@@ -120,6 +122,11 @@ impl Sun {
         let (elevation, azimuth) =
             (self.elevation_degrees.to_radians(), self.azimuth_degrees.to_radians());
         Vec3::new(elevation.cos() * azimuth.sin(), elevation.sin(), elevation.cos() * azimuth.cos())
+    }
+
+    #[must_use]
+    pub fn angular_radius_radians(&self) -> f32 {
+        (self.angular_diameter_degrees.to_radians() * 0.5).max(0.0)
     }
 }
 
@@ -157,6 +164,7 @@ pub struct CascadeSettings {
 pub struct ShadowFilterSettings {
     pub blocker_samples: u32,
     pub pcf_samples: u32,
+    pub penumbra_scale: f32,
     pub max_penumbra: f32,
     pub min_texels: f32,
     pub cone_angle: f32,
@@ -337,6 +345,12 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
             |s| &mut s.shadow.filter.pcf_samples,
         ),
         CVar::float(
+            "r.shadow.filter.penumbra_scale",
+            "Scale applied to the sun angular radius for soft shadow penumbrae.",
+            0.1..=10.0,
+            |s| &mut s.shadow.filter.penumbra_scale,
+        ),
+        CVar::float(
             "r.shadow.filter.max_penumbra",
             "Widest soft shadow penumbra in meters.",
             0.0..=4.0,
@@ -486,6 +500,13 @@ pub fn environment_cvars() -> Vec<CVar<Environment>> {
             |s: &mut Environment| &mut s.sun.azimuth_degrees,
         )
         .scene(),
+        CVar::float(
+            "env.sun.angular_diameter",
+            "Sun apparent angular diameter in degrees.",
+            SUN_ANGULAR_DIAMETER_DEGREES,
+            |s: &mut Environment| &mut s.sun.angular_diameter_degrees,
+        )
+        .scene(),
         CVar::color("env.sun.color", "Sun color, 0 to 1 per channel.", |s: &mut Environment| {
             &mut s.sun.color
         })
@@ -543,8 +564,13 @@ mod tests {
     fn sun_angles_point_toward_the_sun() {
         let cases = [(90.0, 0.0, Vec3::Y), (0.0, 0.0, Vec3::Z), (0.0, 90.0, Vec3::X)];
         for (elevation_degrees, azimuth_degrees, expected) in cases {
-            let sun =
-                Sun { elevation_degrees, azimuth_degrees, color: Vec3::ONE, illuminance: 1.0 };
+            let sun = Sun {
+                elevation_degrees,
+                azimuth_degrees,
+                angular_diameter_degrees: 0.533,
+                color: Vec3::ONE,
+                illuminance: 1.0,
+            };
             let to_light = sun.to_light();
             assert!(
                 to_light.abs_diff_eq(expected, 1e-5),

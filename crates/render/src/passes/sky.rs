@@ -15,7 +15,6 @@ pub(crate) const AERIAL_SIZE: [u32; 3] = [32, 32, 32];
 pub(crate) const SKY_WORKGROUP_SIZE: u32 = 8;
 pub(crate) const AERIAL_WORKGROUP_SIZE: u32 = 4;
 pub(crate) const SOLAR_EXPOSURE_SCALE: f32 = 1.35;
-pub(crate) const SUN_DISK_ANGULAR_RADIUS: f32 = 0.00465;
 pub(crate) const AERIAL_MAX_DISTANCE_KM: f32 = 32.0;
 pub(crate) const ATMOSPHERE_LUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
@@ -75,6 +74,7 @@ impl AtmosphereUniforms {
         inv_view_projection: Mat4,
         camera_position: Vec3,
         sun_direction: Vec3,
+        sun_angular_radius: f32,
         solar_irradiance: Vec3,
         sky: SkyParams,
     ) -> Self {
@@ -85,7 +85,7 @@ impl AtmosphereUniforms {
             camera_position: camera_position.to_array(),
             camera_altitude_km: camera_altitude_km(camera_position.y),
             sun_direction: sun_dir.to_array(),
-            sun_angular_radius: SUN_DISK_ANGULAR_RADIUS,
+            sun_angular_radius: sun_angular_radius.max(0.0),
             solar_irradiance: solar_irradiance.max(Vec3::ZERO).to_array(),
             aerial_max_distance_km: AERIAL_MAX_DISTANCE_KM,
             sky_view_basis_x: basis_x.to_array(),

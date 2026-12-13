@@ -991,10 +991,12 @@ impl Renderer {
             equirect,
         );
         gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        let sun_angular_radius = environment.sun.angular_radius_radians();
         let atmosphere_uniforms = AtmosphereUniforms::new(
             inv_view_projection,
             target.camera.position,
             sun_dir,
+            sun_angular_radius,
             solar_irradiance,
             SkyParams {
                 mode: if equirect { SKY_MODE_EQUIRECTANGULAR } else { SKY_MODE_PROCEDURAL },
@@ -1085,6 +1087,7 @@ impl Renderer {
             camera: target.camera,
             aspect,
             to_sun: environment.sun.to_light(),
+            sun_angular_radius: sun_angular_radius * settings.shadow.filter.penumbra_scale,
             enabled: shadows_active,
             contact_enabled: contact_active,
             temporal_frame,
