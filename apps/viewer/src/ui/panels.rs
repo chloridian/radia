@@ -6,7 +6,10 @@ use egui::{
 };
 use glam::Vec3;
 use profiler::Profiler;
-use render::{EV100, HDRI_INTENSITY, HDRI_ROTATION_DEGREES, ILLUMINANCE, ToneMapper, ViewMode};
+use render::{
+    EV100, EXPOSURE_COMPENSATION, ExposureMode, HDRI_INTENSITY, HDRI_ROTATION_DEGREES, ILLUMINANCE,
+    MeteringMode, ToneMapper, ViewMode,
+};
 use world::World;
 
 use super::scenes::{self, PanelAction, ScenePickerState};
@@ -19,6 +22,8 @@ use crate::{
 
 const TONE_MAPPERS: [(ToneMapper, &str); 2] =
     [(ToneMapper::AgX, "AgX"), (ToneMapper::PbrNeutral, "PBR Neutral")];
+const METERING_MODES: [(MeteringMode, &str); 2] =
+    [(MeteringMode::CenterWeighted, "Center-weighted"), (MeteringMode::Average, "Average")];
 const VIEW_MODES: [(ViewMode, &str); 11] = [
     (ViewMode::Lit, "Lit"),
     (ViewMode::BaseColor, "Base color"),
@@ -148,9 +153,40 @@ fn settings_editor(
         dropdown(ui, "tone mapper", &mut render.tone_mapper, &TONE_MAPPERS);
         ui.end_row();
 
-        ui.label("EV100");
-        ui.add(Slider::new(&mut render.exposure.ev100, f32_range(&EV100)).step_by(0.1));
+        ui.label("Exposure");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut render.exposure.mode, ExposureMode::Auto, "Auto");
+            ui.selectable_value(&mut render.exposure.mode, ExposureMode::Manual, "Manual");
+        });
         ui.end_row();
+
+        match render.exposure.mode {
+            ExposureMode::Auto => {
+                ui.label("Compensation");
+                ui.add(
+                    Slider::new(
+                        &mut render.exposure.compensation,
+                        f32_range(&EXPOSURE_COMPENSATION),
+                    )
+                    .step_by(0.1)
+                    .suffix(" EV"),
+                );
+                ui.end_row();
+
+                ui.label("Metering");
+                dropdown(ui, "metering", &mut render.exposure.metering, &METERING_MODES);
+                ui.end_row();
+            }
+            ExposureMode::Manual => {
+                ui.label("EV100");
+                ui.add(
+                    Slider::new(&mut render.exposure.ev100, f32_range(&EV100))
+                        .step_by(0.1)
+                        .suffix(" EV"),
+                );
+                ui.end_row();
+            }
+        }
 
         ui.label("View mode");
         dropdown(ui, "view mode", &mut render.view_mode, &VIEW_MODES);

@@ -1,6 +1,5 @@
-#[cfg(debug_assertions)]
-use std::mem;
 use std::{
+    mem,
     path::{Path, PathBuf},
     process,
     sync::Arc,
@@ -119,6 +118,8 @@ pub struct Viewer {
     input: Input,
     navigation: Navigation,
     last_step: Option<Instant>,
+    last_frame_instant: Option<Instant>,
+    reset_exposure: bool,
     cvars: Registry<Settings>,
     saver: Option<Saver>,
     saved_revision: u64,
@@ -237,6 +238,8 @@ impl Viewer {
             input: Input::default(),
             navigation,
             last_step: None,
+            last_frame_instant: None,
+            reset_exposure: true,
             saved_revision: cvars.user_revision(),
             cvars,
             saver,
@@ -575,6 +578,7 @@ impl Viewer {
                 benchmark_saved_time_of_day: &mut self.benchmark_saved_time_of_day,
                 frames: &mut self.frames,
                 last_step: &mut self.last_step,
+                reset_exposure: &mut self.reset_exposure,
                 needs_device_frame: &mut self.needs_device_frame,
                 benchmark: &mut self.benchmark,
                 capabilities: self.capabilities,
@@ -660,6 +664,18 @@ impl Viewer {
             let (hours, _, tilt) = clock.resolve(current_unix_secs_utc());
             scene_environment::apply_time_of_day(&mut environment, hours, tilt);
         }
+        let delta_seconds = if self.benchmark.is_running() {
+            self.last_frame_instant = Some(now);
+            BENCHMARK_FRAME_STEP_SECONDS
+        } else {
+            let elapsed = self
+                .last_frame_instant
+                .map_or(0.0, |last| now.saturating_duration_since(last).as_secs_f32())
+                .min(0.25);
+            self.last_frame_instant = Some(now);
+            elapsed
+        };
+        let reset_exposure = mem::take(&mut self.reset_exposure);
         let frame = Frame {
             frame: ready.frame,
             generation: ready.generation,
@@ -669,8 +685,8 @@ impl Viewer {
             settings: self.cvars.settings().render,
             render_size: self.render_size,
             environment,
-            delta_seconds: 0.0,
-            reset_exposure: false,
+            delta_seconds,
+            reset_exposure,
             scene,
             overlay,
             profiler_window,
@@ -1473,7 +1489,9 @@ impl Viewer {
             warn!(error = %format!("{error:#}"), "the + cvar entries weren't re-applied");
         }
         self.last_step = None;
+        self.last_frame_instant = None;
         self.last_time_of_day_step = None;
+        self.reset_exposure = true;
         Ok(open)
     }
 
@@ -1509,6 +1527,7 @@ struct McpHandler<'v> {
     benchmark_saved_time_of_day: &'v mut Option<Option<TimeOfDayClock>>,
     frames: &'v mut FrameClock,
     last_step: &'v mut Option<Instant>,
+    reset_exposure: &'v mut bool,
     needs_device_frame: &'v mut bool,
     benchmark: &'v mut Benchmark,
     capabilities: Option<Capabilities>,
@@ -1709,6 +1728,7 @@ impl McpHandler<'_> {
                     *clock = clock.snapshot_override(current_unix_secs_utc());
                 }
                 *self.last_time_of_day_step = None;
+                *self.reset_exposure = true;
                 self.frames.limit(self.cvars.settings().frame_limit());
                 self.profiler.set_recording(false);
                 #[cfg(debug_assertions)]
