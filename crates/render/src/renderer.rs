@@ -337,8 +337,6 @@ struct ShadowMaskBindings<'a> {
     depth: &'a PooledView,
     depth_normals: &'a PooledView,
     shadow_array: &'a wgpu::TextureView,
-    contact_id: Option<PooledTextureId>,
-    contact_view: &'a wgpu::TextureView,
     raw_shadow: &'a PooledView,
     stbn_scalar: &'a wgpu::TextureView,
 }
@@ -347,7 +345,6 @@ struct ShadowMaskBindings<'a> {
 struct ShadowMaskGroupKey {
     depth: PooledTextureId,
     depth_normals: PooledTextureId,
-    contact: Option<PooledTextureId>,
     raw_shadow: PooledTextureId,
 }
 
@@ -1332,6 +1329,7 @@ impl Renderer {
                     &settings.shadow.contact,
                     width,
                     height,
+                    target.camera.fov_y,
                 );
                 let offset = u64::from(self.contact_shadow_uniform_stride) * index as u64;
                 gpu.queue.write_buffer(
@@ -1785,9 +1783,6 @@ impl Renderer {
             if let Some(raw_shadow_mask) = raw_shadow_mask {
                 let mut mask_reads = vec![depth];
                 mask_reads.extend(depth_normals);
-                if let Some(contact_shadows) = contact_shadows {
-                    mask_reads.push(contact_shadows);
-                }
                 graph.compute(
                     ComputePassDesc {
                         marker: profiler::marker!("SunShadowMask", shadows_and_depth),
@@ -2122,10 +2117,7 @@ impl Renderer {
             self.contact_shadow_build_groups
                 .retain(|&(depth_id, contact_id), _| depth_id != id && contact_id != id);
             self.shadow_mask_groups.retain(|key, _| {
-                key.depth != id
-                    && key.depth_normals != id
-                    && key.contact != Some(id)
-                    && key.raw_shadow != id
+                key.depth != id && key.depth_normals != id && key.raw_shadow != id
             });
             self.shadow_taa_groups
                 .retain(|&(raw_id, depth_id, _), _| raw_id != id && depth_id != id);
@@ -2211,8 +2203,9 @@ impl Renderer {
         }
         let mut shadow_mask_key = None;
         let mut shadow_mask_view = self.texture_defaults.white_view();
-        let mut shadow_contact_id = None;
-        let mut shadow_contact_view = self.texture_defaults.white_view();
+        let shadow_contact_id = contact_pooled.map(|view| view.id);
+        let shadow_contact_view =
+            contact_pooled.map_or(self.texture_defaults.white_view(), |view| &view.view);
         if shadows_active
             && let Some(shadow_targets) = self.cached_shadow_map.targets()
             && let Some(raw_shadow_pooled) = raw_shadow_mask
@@ -2227,9 +2220,6 @@ impl Renderer {
             && let Some(taa_views) =
                 self.shadow_taa_history.views(&raw_shadow_pooled.view, &depth_pooled.view)
         {
-            let contact_id = contact_pooled.map(|view| view.id);
-            let contact_view =
-                contact_pooled.map_or(self.texture_defaults.white_view(), |view| &view.view);
             let mask_group = cached_shadow_mask_group(
                 &mut self.shadow_mask_groups,
                 &gpu.device,
@@ -2242,8 +2232,6 @@ impl Renderer {
                     depth: depth_pooled,
                     depth_normals: depth_normals_pooled,
                     shadow_array: &shadow_targets.array_view,
-                    contact_id,
-                    contact_view,
                     raw_shadow: raw_shadow_pooled,
                     stbn_scalar,
                 },
@@ -2282,8 +2270,6 @@ impl Renderer {
 
             shadow_mask_key = Some(denoised_shadow_pooled.id);
             shadow_mask_view = &denoised_shadow_pooled.view;
-            shadow_contact_id = contact_id;
-            shadow_contact_view = contact_view;
         }
         if let Some(ibl) = self.ibl.opaque_bindings()
             && let Some(aerial_view) = self.atmosphere.aerial_view()
@@ -3355,7 +3341,6 @@ fn cached_shadow_mask_group(
     let key = ShadowMaskGroupKey {
         depth: bindings.depth.id,
         depth_normals: bindings.depth_normals.id,
-        contact: bindings.contact_id,
         raw_shadow: bindings.raw_shadow.id,
     };
     groups
@@ -3391,18 +3376,14 @@ fn cached_shadow_mask_group(
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
-                        resource: wgpu::BindingResource::TextureView(bindings.contact_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
                         resource: wgpu::BindingResource::TextureView(&bindings.raw_shadow.view),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 8,
+                        binding: 7,
                         resource: wgpu::BindingResource::TextureView(&bindings.depth_normals.view),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 9,
+                        binding: 8,
                         resource: wgpu::BindingResource::TextureView(bindings.stbn_scalar),
                     },
                 ],

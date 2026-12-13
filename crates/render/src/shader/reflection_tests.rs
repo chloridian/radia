@@ -206,7 +206,10 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
                 width,
                 height,
                 sample_count,
-                opacity
+                opacity,
+                near_plane,
+                pixel_size_at_unit_depth,
+                length
             }),
         ),
         ("ShadowCascade", layout!(ShadowCascadeUniform { view_projection })),

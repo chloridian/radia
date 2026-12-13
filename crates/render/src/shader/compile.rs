@@ -131,13 +131,14 @@ fn compile(
             .unwrap_or_default();
         return Err(CompileError::Rejected(diagnostics));
     }
+    let warnings = fs::read_to_string(&files.log).unwrap_or_default();
     let wgsl = fs::read_to_string(&files.wgsl)
         .map_err(|source| CompileError::Io { what: "slangc output can't be read", source })?;
     let dependencies = fs::read_to_string(&files.dependencies).map_err(|source| {
         CompileError::Io { what: "slangc dependency file can't be read", source }
     })?;
     Ok(Compiled {
-        wgsl: wgsl_fixes::apply(program, &wgsl)?,
+        wgsl: wgsl_fixes::apply(program, &wgsl, &warnings)?,
         dependencies: parse_dependencies(&dependencies),
     })
 }

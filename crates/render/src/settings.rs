@@ -235,6 +235,7 @@ pub struct ContactShadowSettings {
     pub contrast: f32,
     pub bilinear_threshold: f32,
     pub opacity: f32,
+    pub length: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -589,6 +590,12 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
             "Contact shadow opacity: 0 is none, 1 is full.",
             0.0..=1.0,
             |s| &mut s.shadow.contact.opacity,
+        ),
+        CVar::float(
+            "r.shadow.contact.length",
+            "Longest contact shadow in meters; longer shadows come from the shadow maps.",
+            0.05..=10.0,
+            |s| &mut s.shadow.contact.length,
         ),
         CVar::int(
             "r.shadow.csm.resolution",
