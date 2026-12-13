@@ -32,10 +32,9 @@ static const float2x2 fibonacciStep = float2x2(
 [[vk::binding(3, 0)]] DepthTexture2D depthTexture;
 [[vk::binding(4, 0)]] DepthTexture2DArray shadowMap;
 [[vk::binding(5, 0)]] SamplerComparisonState shadowSampler;
-[[vk::binding(6, 0)]] Texture2D<float4> contactShadowMap;
-[[vk::binding(7, 0)]] [format("r32f")] WTexture2D<float> destinationShadow;
-[[vk::binding(8, 0)]] Texture2D<float4> depthNormals;
-[[vk::binding(9, 0)]] Texture3D<float> stbnScalarTex;
+[[vk::binding(6, 0)]] [format("r32f")] WTexture2D<float> destinationShadow;
+[[vk::binding(7, 0)]] Texture2D<float4> depthNormals;
+[[vk::binding(8, 0)]] Texture3D<float> stbnScalarTex;
 
 float3 reconstructWorldPosition(int2 coord, float z, float2 dims)
 {
@@ -170,14 +169,6 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         let cascadeShadow = sampleCascadePcss(worldPosition, normal, toLight, activeCascade, firstDirection);
         let distanceFade = smoothstep(maxDistance * (1.0 - maskParams.fadeFraction), maxDistance, viewDepth);
         shadow = lerp(cascadeShadow, 1.0, distanceFade);
-    }
-
-    if (shadowUniforms.contactEnabled != 0u)
-    {
-        let nDotL = saturate(dot(normal, toLight));
-        let nDotLWeight = smoothstep(0.0, 0.18, nDotL);
-        let rawContact = contactShadowMap.Load(int3(coord, 0)).r;
-        shadow = min(shadow, lerp(1.0, rawContact, nDotLWeight));
     }
 
     destinationShadow.Store(id.xy, shadow);

@@ -211,9 +211,19 @@ float cloudShadowAt(float3 world)
 
 float litShadow(VertexOutput input, float3 geometric)
 {
-    return dot(geometric, sunDirection()) > 0.0
-        ? sunShadowAt(input.clip.xy) * cloudShadowAt(input.world)
-        : 0.0;
+    let nDotL = dot(geometric, sunDirection());
+    if (nDotL <= 0.0)
+    {
+        return 0.0;
+    }
+    var shadow = sunShadowAt(input.clip.xy);
+    if (shadowUniforms.contactEnabled != 0u)
+    {
+        let nDotLWeight = smoothstep(0.0, 0.18, nDotL);
+        let rawContact = contactShadowMap.Load(int3(int2(input.clip.xy), 0)).r;
+        shadow = min(shadow, lerp(1.0, rawContact, nDotLWeight));
+    }
+    return shadow * cloudShadowAt(input.world);
 }
 
 float3 shadeSurface(Surface surface, float3 toView, float shadow)

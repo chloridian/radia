@@ -414,10 +414,9 @@ impl Layouts {
                     compute_texture(3, wgpu::TextureSampleType::Depth),
                     compute_depth_array(4),
                     compute_comparison_sampler(5),
-                    compute_texture(6, wgpu::TextureSampleType::Float { filterable: false }),
-                    compute_storage_texture(7, SHADOW_MASK),
-                    compute_texture(8, wgpu::TextureSampleType::Float { filterable: false }),
-                    compute_unfilterable_texture_3d(9),
+                    compute_storage_texture(6, SHADOW_MASK),
+                    compute_texture(7, wgpu::TextureSampleType::Float { filterable: false }),
+                    compute_unfilterable_texture_3d(8),
                 ],
             ),
             shadow_denoise: layout(

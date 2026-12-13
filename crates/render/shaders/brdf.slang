@@ -87,7 +87,8 @@ public struct Surface
         let diffuseColor = baseColor * (1.0 - metallic);
         let fresnel = schlickFresnel(f0, vDotH);
         let specular = ggxDistribution(nDotH, alpha) * smithVisibility(nDotV, nDotL, alpha) * fresnel;
-        let direct = (diffuseColor / pi + specular) * lightColor * nDotL * shadow;
+        let microShadow = saturate(2.0 * ao - 1.0 + nDotL);
+        let direct = (diffuseColor / pi + specular) * lightColor * nDotL * (shadow * microShadow);
 
         let fssEss = f0 * envBrdf.x + envBrdf.y;
         let ess = envBrdf.x + envBrdf.y;
