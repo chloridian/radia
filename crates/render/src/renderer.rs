@@ -992,8 +992,8 @@ impl Renderer {
             self.atmosphere.prepare(sun_dir, solar_irradiance, altitude_km, view_projection)
         };
         let ibl_dirty = self.ibl.prepare(
-            atmosphere_dirty.sky_view,
             sun_dir,
+            solar_irradiance,
             environment.hdri_intensity,
             environment.hdri_rotation_degrees,
         );

@@ -31,6 +31,7 @@ const EQUIRECT_NAME: &str = "environment map texture";
 const RGBA16F_BYTES_PER_PIXEL: usize = 8;
 const HDRI_INTENSITY_EPSILON: f32 = 1e-6;
 const HDRI_ROTATION_EPSILON: f32 = 1e-5;
+const IRRADIANCE_EPSILON_SQ: f32 = 1e-4;
 const SUN_FULL_REBUILD_DEGREES: f32 = 5.0;
 const SUN_SLICE_EPSILON_DEGREES: f32 = 0.05;
 const CAPTURE_PARAM_SLOTS: usize = 1 + CAPTURE_SLICE_COUNT;
@@ -233,6 +234,7 @@ pub(crate) struct SkyIblResources {
     pending_slice: Option<IblSlice>,
     last_env_sun_dir: Option<Vec3>,
     last_seen_sun_dir: Option<Vec3>,
+    last_solar_irradiance: Option<Vec3>,
     last_hdri_intensity: Option<f32>,
     last_hdri_rotation_degrees: Option<f32>,
 }
@@ -613,8 +615,8 @@ impl SkyIblResources {
 
     pub(crate) fn prepare(
         &mut self,
-        sky_view_dirty: bool,
         sun_dir: Vec3,
+        solar_irradiance: Vec3,
         hdri_intensity: f32,
         hdri_rotation_degrees: f32,
     ) -> IblDirty {
@@ -632,6 +634,7 @@ impl SkyIblResources {
             self.pending_slice = None;
             self.last_env_sun_dir = None;
             self.last_seen_sun_dir = None;
+            self.last_solar_irradiance = None;
             if self.env_dirty || intensity_changed || rotation_changed {
                 IblEnvUpdate::Full
             } else {
@@ -649,11 +652,15 @@ impl SkyIblResources {
             let jumped_from_env = self
                 .last_env_sun_dir
                 .is_none_or(|prev| (sun - prev).length_squared() > full_jump_sq);
+            let irradiance_changed = self.last_solar_irradiance.is_none_or(|prev| {
+                (solar_irradiance - prev).length_squared() > IRRADIANCE_EPSILON_SQ
+            });
             self.last_seen_sun_dir = Some(sun);
 
-            if self.env_dirty || jumped_from_prev || jumped_from_env {
+            if self.env_dirty || jumped_from_prev || jumped_from_env || irradiance_changed {
                 self.pending_slice = None;
                 self.last_env_sun_dir = Some(sun);
+                self.last_solar_irradiance = Some(solar_irradiance);
                 IblEnvUpdate::Full
             } else if let Some(slice) = self.pending_slice {
                 self.pending_slice = slice.next();
@@ -666,8 +673,6 @@ impl SkyIblResources {
                     self.pending_slice = slice.next();
                     self.last_env_sun_dir = Some(sun);
                     IblEnvUpdate::Step(slice)
-                } else if sky_view_dirty && dist_sq == 0.0 {
-                    IblEnvUpdate::Full
                 } else {
                     IblEnvUpdate::None
                 }
@@ -714,6 +719,7 @@ impl SkyIblResources {
         self.environment_uploaded = false;
         self.last_env_sun_dir = None;
         self.last_seen_sun_dir = None;
+        self.last_solar_irradiance = None;
         self.last_hdri_intensity = None;
         self.last_hdri_rotation_degrees = None;
         self.invalidate_all();
@@ -747,6 +753,7 @@ impl Default for SkyIblResources {
             pending_slice: None,
             last_env_sun_dir: None,
             last_seen_sun_dir: None,
+            last_solar_irradiance: None,
             last_hdri_intensity: None,
             last_hdri_rotation_degrees: None,
         }
@@ -1002,29 +1009,30 @@ mod tests {
     }
 
     #[test]
-    fn dirty_flags_rebuild_brdf_once_and_track_sky_view() {
+    fn dirty_flags_rebuild_brdf_once_and_track_irradiance() {
         let mut ibl = SkyIblResources::default();
         let sun = sun_at(45.0);
+        let irradiance = Vec3::splat(100_000.0);
         assert_eq!(
-            ibl.prepare(true, sun, 1.0, 0.0),
+            ibl.prepare(sun, irradiance, 1.0, 0.0),
             IblDirty { brdf_lut: true, env: IblEnvUpdate::Full }
         );
         assert_eq!(
-            ibl.prepare(false, sun, 1.0, 0.0),
+            ibl.prepare(sun, irradiance, 1.0, 0.0),
             IblDirty { brdf_lut: false, env: IblEnvUpdate::None }
         );
         assert_eq!(
-            ibl.prepare(true, sun, 1.0, 0.0),
+            ibl.prepare(sun, Vec3::splat(50_000.0), 1.0, 0.0),
             IblDirty { brdf_lut: false, env: IblEnvUpdate::Full }
         );
         ibl.invalidate_env();
         assert_eq!(
-            ibl.prepare(false, sun, 1.0, 0.0),
+            ibl.prepare(sun, Vec3::splat(50_000.0), 1.0, 0.0),
             IblDirty { brdf_lut: false, env: IblEnvUpdate::Full }
         );
         ibl.invalidate_all();
         assert_eq!(
-            ibl.prepare(false, sun, 1.0, 0.0),
+            ibl.prepare(sun, Vec3::splat(50_000.0), 1.0, 0.0),
             IblDirty { brdf_lut: true, env: IblEnvUpdate::Full }
         );
     }
@@ -1033,7 +1041,8 @@ mod tests {
     fn time_sliced_ibl_steps_through_faces_prefilter_and_sh() {
         let mut ibl = SkyIblResources::default();
         let initial = sun_at(45.0);
-        assert_eq!(ibl.prepare(true, initial, 1.0, 0.0).env, IblEnvUpdate::Full);
+        let irradiance = Vec3::splat(100_000.0);
+        assert_eq!(ibl.prepare(initial, irradiance, 1.0, 0.0).env, IblEnvUpdate::Full);
 
         let moved = sun_at(45.5);
         let expected = [
@@ -1048,28 +1057,29 @@ mod tests {
             IblSlice::IrradianceSh,
         ];
         for slice in expected {
-            assert_eq!(ibl.prepare(true, moved, 1.0, 0.0).env, IblEnvUpdate::Step(slice));
+            assert_eq!(ibl.prepare(moved, irradiance, 1.0, 0.0).env, IblEnvUpdate::Step(slice));
         }
-        assert_eq!(ibl.prepare(false, moved, 1.0, 0.0).env, IblEnvUpdate::None);
+        assert_eq!(ibl.prepare(moved, irradiance, 1.0, 0.0).env, IblEnvUpdate::None);
     }
 
     #[test]
     fn time_sliced_ibl_skips_tiny_motion_and_snaps_on_large_jump() {
         let mut ibl = SkyIblResources::default();
         let start = sun_at(45.0);
-        assert_eq!(ibl.prepare(true, start, 1.0, 0.0).env, IblEnvUpdate::Full);
+        let irradiance = Vec3::splat(100_000.0);
+        assert_eq!(ibl.prepare(start, irradiance, 1.0, 0.0).env, IblEnvUpdate::Full);
 
-        assert_eq!(ibl.prepare(true, sun_at(45.01), 1.0, 0.0).env, IblEnvUpdate::None);
+        assert_eq!(ibl.prepare(sun_at(45.01), irradiance, 1.0, 0.0).env, IblEnvUpdate::None);
         assert_eq!(
-            ibl.prepare(true, sun_at(45.2), 1.0, 0.0).env,
+            ibl.prepare(sun_at(45.2), irradiance, 1.0, 0.0).env,
             IblEnvUpdate::Step(IblSlice::CaptureFaces { first: 0, count: 3 })
         );
         assert_eq!(
-            ibl.prepare(true, sun_at(45.4), 1.0, 0.0).env,
+            ibl.prepare(sun_at(45.4), irradiance, 1.0, 0.0).env,
             IblEnvUpdate::Step(IblSlice::CaptureFaces { first: 3, count: 3 })
         );
-        assert_eq!(ibl.prepare(true, sun_at(60.0), 1.0, 0.0).env, IblEnvUpdate::Full);
-        assert_eq!(ibl.prepare(false, sun_at(60.0), 1.0, 0.0).env, IblEnvUpdate::None);
+        assert_eq!(ibl.prepare(sun_at(60.0), irradiance, 1.0, 0.0).env, IblEnvUpdate::Full);
+        assert_eq!(ibl.prepare(sun_at(60.0), irradiance, 1.0, 0.0).env, IblEnvUpdate::None);
     }
 
     #[test]
