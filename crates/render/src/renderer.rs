@@ -70,18 +70,20 @@ use crate::{
         stbn::{StbnError, StbnResources},
         taa::{
             HistoryClamp, ScalarTaaHistory, ScalarTaaHistoryError, ScalarTaaParams,
-            TAA_WORKGROUP_SIZE, TemporalBlend, camera_jumped,
+            TAA_WORKGROUP_SIZE, TemporalBlend, apply_projection_jitter, camera_jumped,
+            halton_jitter,
         },
     },
     pipeline_cache::PipelineCache,
     pipelines::{
         self, BRIGHTNESS, CONTACT_SHADOWS, DEPTH, DEPTH_NORMALS, DISPLAY, DrawPipelines, HIZ,
-        Layouts, Pipelines, SCENE_COLOR, SHADOW_DEPTH, SHADOW_MASK,
+        Layouts, Pipelines, SCENE_COLOR, SHADOW_DEPTH, SHADOW_MASK, VELOCITY,
     },
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
     settings::{
-        CascadeSettings, Clouds, Environment, ExposureMode, RenderSettings, RenderSize, ViewMode,
+        AntiAliasingMode, CascadeSettings, Clouds, Environment, ExposureMode, RenderSettings,
+        RenderSize, ViewMode,
     },
     shader::{ShaderError, Sources},
     timing::FrameQueries,
@@ -101,16 +103,27 @@ const SUN_SHADOW_CASCADE_MARKERS: [GpuMarker; MAX_SHADOW_CASCADES] = [
     profiler::marker!("SunShadowCascade3", shadows_and_depth),
 ];
 
+struct FrameMatrices {
+    view_projection: Mat4,
+    unjittered_view_projection: Mat4,
+    prev_unjittered_view_projection: Mat4,
+    jitter_offset: (f32, f32),
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct FrameUniforms {
     pub(crate) view_projection: [[f32; 4]; 4],
+    pub(crate) unjittered_view_projection: [[f32; 4]; 4],
+    pub(crate) prev_unjittered_view_projection: [[f32; 4]; 4],
     pub(crate) camera_position: [f32; 3],
     pub(crate) exposure: f32,
     pub(crate) to_light: [f32; 3],
     pub(crate) view_mode: u32,
     pub(crate) light: [f32; 3],
     pub(crate) tone_mapper: u32,
+    pub(crate) jitter_offset: [f32; 2],
+    pub(crate) _pad: [f32; 2],
 }
 
 #[derive(Debug, Error)]
@@ -447,6 +460,7 @@ pub(crate) struct Renderer {
     shadow_frame_index: u32,
     gtao_frame_index: u32,
     cloud_frame_index: u32,
+    taa_frame_index: u32,
     cloud_wind_offset: Vec3,
     prev_view_projection: Option<Mat4>,
     prev_camera: Option<Camera>,
@@ -669,6 +683,7 @@ impl Renderer {
             shadow_frame_index: 0,
             gtao_frame_index: 0,
             cloud_frame_index: 0,
+            taa_frame_index: 0,
             cloud_wind_offset: Vec3::ZERO,
             prev_view_projection: None,
             prev_camera: None,
@@ -1019,7 +1034,17 @@ impl Renderer {
         let gtao_active = prepass
             && settings.ao.enabled
             && matches!(view_mode, ViewMode::Lit | ViewMode::AmbientOcclusion);
-        let view_projection = target.camera.view_projection(aspect);
+        let unjittered_vp = target.camera.view_projection(aspect);
+        let inv_unjittered_vp = unjittered_vp.inverse();
+        let prev_unjittered_vp = self.prev_view_projection.unwrap_or(unjittered_vp);
+        let taa_active =
+            view_mode == ViewMode::Lit && settings.anti_aliasing == AntiAliasingMode::Taa;
+        let jitter_ndc = if taa_active {
+            halton_jitter(self.taa_frame_index, width, height)
+        } else {
+            (0.0, 0.0)
+        };
+        let view_projection = apply_projection_jitter(unjittered_vp, jitter_ndc);
         let inv_view_projection = view_projection.inverse();
         let sun_dir = environment.sun.to_light();
         let altitude_km = camera_altitude_km(target.camera.position.y);
@@ -1103,11 +1128,7 @@ impl Renderer {
                 sun_dir,
             );
             self.clouds.history_needs_reset = false;
-            let prev_vp = if cloud_reset {
-                view_projection
-            } else {
-                self.prev_view_projection.unwrap_or(view_projection)
-            };
+            let prev_vp = if cloud_reset { unjittered_vp } else { prev_unjittered_vp };
             let (trace_size, history_size) = self
                 .clouds
                 .targets()
@@ -1119,7 +1140,7 @@ impl Renderer {
                 SHADOW_SIZE,
             );
             let cloud_uniforms = CloudUniforms {
-                inv_view_projection: inv_view_projection.to_cols_array_2d(),
+                inv_view_projection: inv_unjittered_vp.to_cols_array_2d(),
                 prev_view_projection: prev_vp.to_cols_array_2d(),
                 shadow_view_projection: shadow_vp.to_cols_array_2d(),
                 camera_position: target.camera.position.to_array(),
@@ -1177,7 +1198,12 @@ impl Renderer {
             settings,
             environment,
             view_mode,
-            view_projection,
+            &FrameMatrices {
+                view_projection,
+                unjittered_view_projection: unjittered_vp,
+                prev_unjittered_view_projection: prev_unjittered_vp,
+                jitter_offset: jitter_ndc,
+            },
             altitude_km,
             equirect,
         );
@@ -1203,7 +1229,7 @@ impl Renderer {
         let atmosphere_dirty = if equirect {
             AtmosphereDirty { transmittance: false, sky_view: false, aerial: false }
         } else {
-            self.atmosphere.prepare(sun_dir, solar_irradiance, altitude_km, view_projection)
+            self.atmosphere.prepare(sun_dir, solar_irradiance, altitude_km, unjittered_vp)
         };
         let ibl_cadence =
             if capture.is_some() { IblCadence::Immediate } else { IblCadence::TimeSliced };
@@ -1504,6 +1530,7 @@ impl Renderer {
         let depth = graph.texture("depth", desc(DEPTH, width, height));
         let depth_normals =
             prepass.then(|| graph.texture("depth normals", desc(DEPTH_NORMALS, width, height)));
+        let velocity = prepass.then(|| graph.texture("velocity", desc(VELOCITY, width, height)));
         let hiz = prepass.then(|| {
             graph.texture(
                 "hiz",
@@ -1580,6 +1607,7 @@ impl Renderer {
         graph.group(VIEWER_LOOP, |graph| {
             if let Some(hiz) = hiz
                 && let Some(depth_normals) = depth_normals
+                && let Some(velocity) = velocity
             {
                 graph.compute(
                     ComputePassDesc {
@@ -1596,10 +1624,16 @@ impl Renderer {
                 graph.render(
                     RenderPassDesc {
                         marker: profiler::marker!("OccluderDepthPrepass", shadows_and_depth),
-                        color: &[ColorTarget {
-                            texture: depth_normals,
-                            load: ColorLoad::Clear(DEPTH_NORMALS_CLEAR),
-                        }],
+                        color: &[
+                            ColorTarget {
+                                texture: depth_normals,
+                                load: ColorLoad::Clear(DEPTH_NORMALS_CLEAR),
+                            },
+                            ColorTarget {
+                                texture: velocity,
+                                load: ColorLoad::Clear(wgpu::Color::TRANSPARENT),
+                            },
+                        ],
                         depth: Some(DepthTarget {
                             texture: depth,
                             load: DepthLoad::Clear(0.0),
@@ -1649,7 +1683,10 @@ impl Renderer {
                 graph.render(
                     RenderPassDesc {
                         marker: profiler::marker!("VisibleDepthPrepass", shadows_and_depth),
-                        color: &[ColorTarget { texture: depth_normals, load: ColorLoad::Load }],
+                        color: &[
+                            ColorTarget { texture: depth_normals, load: ColorLoad::Load },
+                            ColorTarget { texture: velocity, load: ColorLoad::Load },
+                        ],
                         depth: Some(DepthTarget {
                             texture: depth,
                             load: DepthLoad::Load,
@@ -2653,8 +2690,10 @@ impl Renderer {
         graph.record(&plan, &gpu.device, encoder, &views, output_view, queries, capture_copy);
         if prepass && let Some(scene) = self.scene.as_mut() {
             scene.swap_visibility();
+            scene.reset_previous_transforms();
         }
-        self.prev_view_projection = Some(view_projection);
+        self.prev_view_projection = Some(unjittered_vp);
+        self.taa_frame_index = self.taa_frame_index.wrapping_add(1);
         self.prev_camera = Some(*target.camera);
         self.prev_sun_dir = Some(sun_dir);
         self.prev_clouds = environment.clouds;
@@ -3637,7 +3676,7 @@ fn frame_uniforms(
     settings: &RenderSettings,
     environment: &Environment,
     view_mode: ViewMode,
-    view_projection: Mat4,
+    matrices: &FrameMatrices,
     altitude_km: f32,
     equirect: bool,
 ) -> FrameUniforms {
@@ -3650,13 +3689,19 @@ fn frame_uniforms(
         sun.color * sun.illuminance * transmittance * SOLAR_EXPOSURE_SCALE
     };
     FrameUniforms {
-        view_projection: view_projection.to_cols_array_2d(),
+        view_projection: matrices.view_projection.to_cols_array_2d(),
+        unjittered_view_projection: matrices.unjittered_view_projection.to_cols_array_2d(),
+        prev_unjittered_view_projection: matrices
+            .prev_unjittered_view_projection
+            .to_cols_array_2d(),
         camera_position: camera.position.to_array(),
         exposure: settings.exposure(),
         to_light: to_light.to_array(),
         view_mode: view_mode.shader_value(),
         light: attenuated_light.to_array(),
         tone_mapper: settings.tone_mapper.shader_value(),
+        jitter_offset: [matrices.jitter_offset.0, matrices.jitter_offset.1],
+        _pad: [0.0; 2],
     }
 }
 
@@ -3686,7 +3731,7 @@ mod tests {
     #[test]
     fn frame_uniforms_is_16_byte_aligned() {
         assert_eq!(size_of::<FrameUniforms>() % 16, 0);
-        assert_eq!(size_of::<FrameUniforms>(), 112);
+        assert_eq!(size_of::<FrameUniforms>(), 256);
     }
 
     #[test]

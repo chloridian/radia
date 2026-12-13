@@ -21,6 +21,7 @@ pub(crate) const BRIGHTNESS: wgpu::TextureFormat = wgpu::TextureFormat::R32Float
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub(crate) const SHADOW_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
 pub(crate) const DEPTH_NORMALS: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
+pub(crate) const VELOCITY: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 pub(crate) const HIZ: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) const CONTACT_SHADOWS: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 pub(crate) const SHADOW_MASK: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
@@ -969,9 +970,9 @@ pub(crate) fn build(
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &opaque,
-                    entry_point: Some("depthNormalFragmentMain"),
+                    entry_point: Some("depthFragmentMain"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(DEPTH_NORMALS.into())],
+                    targets: &[Some(DEPTH_NORMALS.into()), Some(VELOCITY.into())],
                 }),
                 multiview_mask: None,
                 cache,

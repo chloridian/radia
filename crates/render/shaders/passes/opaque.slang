@@ -34,6 +34,14 @@ struct DepthVertexOutput
 {
     float4 clip : SV_Position;
     [[vk::location(0)]] float3 normal;
+    [[vk::location(1)]] float4 currClip;
+    [[vk::location(2)]] float4 prevClip;
+}
+
+struct DepthFragmentOutput
+{
+    [[vk::location(0)]] float4 normal : SV_Target0;
+    [[vk::location(1)]] float2 velocity : SV_Target1;
 }
 
 struct VertexInput
@@ -99,18 +107,27 @@ InstanceVertex transformVertex(Instance instance, float3 position, uint frameBit
 [shader("vertex")]
 DepthVertexOutput depthVertexMain(DepthVertexInput input, uint instanceIndex : SV_InstanceID)
 {
-    let transformed = transformVertex(instances[instanceIndex], input.position, input.frame);
+    let instance = instances[instanceIndex];
+    let transformed = transformVertex(instance, input.position, input.frame);
+    let prevWorld = instance.prevWorldPosition(input.position);
     DepthVertexOutput output;
     output.clip = mul(frame.viewProjection, float4(transformed.world, 1.0));
     output.normal = transformed.normal;
+    output.currClip = mul(frame.unjitteredViewProjection, float4(transformed.world, 1.0));
+    output.prevClip = mul(frame.prevUnjitteredViewProjection, float4(prevWorld, 1.0));
     return output;
 }
 
 [shader("fragment")]
-float4 depthNormalFragmentMain(DepthVertexOutput input) : SV_Target
+DepthFragmentOutput depthFragmentMain(DepthVertexOutput input)
 {
     let normal = safeNormalize(input.normal, upDirection);
-    return float4(normal * 0.5 + 0.5, 1.0);
+    let currUv = (input.currClip.xy / input.currClip.w) * float2(0.5, -0.5) + 0.5;
+    let prevUv = (input.prevClip.xy / input.prevClip.w) * float2(0.5, -0.5) + 0.5;
+    DepthFragmentOutput output;
+    output.normal = float4(normal * 0.5 + 0.5, 1.0);
+    output.velocity = prevUv - currUv;
+    return output;
 }
 
 [shader("vertex")]

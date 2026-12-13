@@ -323,15 +323,18 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
             "Frame",
             layout!(FrameUniforms {
                 view_projection,
+                unjittered_view_projection,
+                prev_unjittered_view_projection,
                 camera_position,
                 exposure,
                 to_light,
                 view_mode,
                 light,
-                tone_mapper
+                tone_mapper,
+                jitter_offset
             }),
         ),
-        ("Instance", layout!(GpuInstance { rows => 3, material, mesh, reserved })),
+        ("Instance", layout!(GpuInstance { rows => 3, prev_rows => 3, material, mesh, reserved })),
         (
             "Material",
             layout!(GpuMaterial {

@@ -8,6 +8,9 @@ struct Instance
     float4 row0;
     float4 row1;
     float4 row2;
+    float4 prevRow0;
+    float4 prevRow1;
+    float4 prevRow2;
     uint material;
     uint mesh;
     uint2 reserved;

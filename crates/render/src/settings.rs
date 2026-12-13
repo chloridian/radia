@@ -21,8 +21,25 @@ pub const MAX_CELESTIAL_BODIES: usize = 4;
 pub const ILLUMINANCE: RangeInclusive<f64> = 0.0..=200_000.0;
 pub const HDRI_INTENSITY: RangeInclusive<f64> = 0.0..=100_000.0;
 pub const HDRI_ROTATION_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
+pub const TAA_SHARPNESS: RangeInclusive<f64> = 0.0..=1.0;
 const SATURATION_EXPOSURE_SCALE: f32 = 1.2;
 const AUTO_PRE_EXPOSURE_EV100: f32 = 6.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AntiAliasingMode {
+    Off,
+    #[default]
+    Taa,
+}
+
+impl Enumeration for AntiAliasingMode {
+    const NAMES: &'static [(&'static str, Self)] = &[("off", Self::Off), ("taa", Self::Taa)];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TaaSettings {
+    pub sharpness: f32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ToneMapper {
@@ -410,6 +427,8 @@ impl ExposureSettings {
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RenderSettings {
+    pub anti_aliasing: AntiAliasingMode,
+    pub taa: TaaSettings,
     pub tone_mapper: ToneMapper,
     pub exposure: ExposureSettings,
     pub view_mode: ViewMode,
@@ -453,6 +472,15 @@ pub fn sun_angles_for_time(hours: f32, tilt_degrees: f32) -> (f32, f32) {
 #[must_use]
 pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
     vec![
+        CVar::enumeration("r.anti_aliasing", "Anti-aliasing mode: off or taa.", |s| {
+            &mut s.anti_aliasing
+        }),
+        CVar::float(
+            "r.taa.sharpness",
+            "Contrast adaptive sharpening strength applied after TAA.",
+            TAA_SHARPNESS,
+            |s| &mut s.taa.sharpness,
+        ),
         CVar::enumeration("r.post_process.tone_mapper", "Tone mapping curve.", |s| {
             &mut s.tone_mapper
         }),
@@ -984,5 +1012,14 @@ mod tests {
         assert_eq!(clamped_low, 1.0);
         let clamped_high = ExposureSettings { compensation: -4.0, ..settings }.target_ev100(15.0);
         assert_eq!(clamped_high, 16.0);
+    }
+
+    #[test]
+    fn anti_aliasing_cvar_parses_off_and_taa() {
+        assert_eq!(AntiAliasingMode::default(), AntiAliasingMode::Taa);
+        assert_eq!(
+            AntiAliasingMode::NAMES,
+            &[("off", AntiAliasingMode::Off), ("taa", AntiAliasingMode::Taa)]
+        );
     }
 }

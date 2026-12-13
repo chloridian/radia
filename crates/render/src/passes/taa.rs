@@ -1,7 +1,7 @@
 use std::{array, mem};
 
 use bytemuck::{Pod, Zeroable};
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use thiserror::Error;
 
 use crate::{
@@ -18,6 +18,7 @@ const CAMERA_JUMP_DISTANCE_SQ: f32 = 4.0;
 const CAMERA_JUMP_ROTATION_DOT: f32 = 0.95;
 const HISTORY_CLAMP_VARIANCE: u32 = 0;
 const HISTORY_CLAMP_MIN_MAX: u32 = 1;
+const HALTON_PERIOD: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum HistoryClamp {
@@ -258,6 +259,36 @@ impl ScalarTaaHistory {
     }
 }
 
+fn halton(mut index: u32, base: u32) -> f32 {
+    let mut factor = 1.0_f32;
+    let mut result = 0.0_f32;
+    let base_f = base as f32;
+    while index > 0 {
+        factor /= base_f;
+        result += factor * (index % base) as f32;
+        index /= base;
+    }
+    result
+}
+
+#[must_use]
+pub(crate) fn halton_jitter(frame_index: u32, width: u32, height: u32) -> (f32, f32) {
+    let sample = (frame_index % HALTON_PERIOD) + 1;
+    let jx = halton(sample, 2) - 0.5;
+    let jy = halton(sample, 3) - 0.5;
+    let w = width.max(1) as f32;
+    let h = height.max(1) as f32;
+    (2.0 * jx / w, -2.0 * jy / h)
+}
+
+#[must_use]
+pub(crate) fn apply_projection_jitter(view_projection: Mat4, jitter_ndc: (f32, f32)) -> Mat4 {
+    if jitter_ndc == (0.0, 0.0) {
+        return view_projection;
+    }
+    Mat4::from_translation(Vec3::new(jitter_ndc.0, jitter_ndc.1, 0.0)) * view_projection
+}
+
 #[must_use]
 pub(crate) fn camera_jumped(prev: &Camera, curr: &Camera) -> bool {
     let moved_sq = (curr.position - prev.position).length_squared();
@@ -339,5 +370,20 @@ mod tests {
         let bytes_per_r32_float_texel = 4;
         let bytes_per_pixel = (value_textures + linear_depth_textures) * bytes_per_r32_float_texel;
         assert_eq!(scalar_taa_history_bytes(1920, 1080), 1920 * 1080 * bytes_per_pixel);
+    }
+
+    #[test]
+    fn halton_jitter_stays_within_half_pixel_and_repeats_at_period_16() {
+        let width = 1920;
+        let height = 1080;
+        let half_ndc_x = 1.0 / width as f32;
+        let half_ndc_y = 1.0 / height as f32;
+        for frame in 0..HALTON_PERIOD {
+            let (ox, oy) = halton_jitter(frame, width, height);
+            assert!(ox.abs() <= half_ndc_x, "frame {frame}: ox {ox} exceeded {half_ndc_x}");
+            assert!(oy.abs() <= half_ndc_y, "frame {frame}: oy {oy} exceeded {half_ndc_y}");
+            assert_eq!(halton_jitter(frame + HALTON_PERIOD, width, height), (ox, oy));
+        }
+        assert_ne!(halton_jitter(0, width, height), halton_jitter(1, width, height));
     }
 }
