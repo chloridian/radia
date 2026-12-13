@@ -41,6 +41,8 @@ const MAX_SCENE_NAME: usize = 128;
 const MAX_SCENE_PATH: usize = 1024;
 const MAX_CVAR_NAME: usize = 64;
 const MAX_CVARS_PER_SET: usize = 256;
+const MAX_TIME_OF_DAY_HOURS: f32 = 24.0;
+const MAX_TIME_OF_DAY_SCALE: f32 = 1440.0;
 
 #[derive(Clone)]
 pub(crate) struct Tools {
@@ -61,7 +63,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Gets the current frame, build type, camera, console variables, the open scene's cameras, GPU capabilities, device status, benchmark status, render size and draw errors. In dev builds, set check_shaders to run an immediate shader check first."
+        description = "Gets the current frame, build type, camera, time of day, console variables, the open scene's cameras, GPU capabilities, device status, benchmark status, render size and draw errors. In dev builds, set check_shaders to run an immediate shader check first."
     )]
     async fn get_state(
         &self,
@@ -128,6 +130,20 @@ impl Tools {
             }
         };
         self.change(Change::RenderSize(size), cancel).await
+    }
+
+    #[tool(
+        description = "Sets the scene's time-of-day clock hours (0 to 24) and/or scale in game-minutes per real second (-1440 to 1440; 0 pauses). Returns the change ID and the first frame that uses it."
+    )]
+    async fn set_time_of_day(
+        &self,
+        Parameters(args): Parameters<SetTimeOfDayArgs>,
+        cancel: CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        if let Err(error) = validate_time_of_day(args.hours, args.scale) {
+            return Ok(failed(&error));
+        }
+        self.change(Change::TimeOfDay { hours: args.hours, scale: args.scale }, cancel).await
     }
 
     #[tool(
@@ -580,6 +596,19 @@ struct SetRenderSizeArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct SetTimeOfDayArgs {
+    #[schemars(
+        description = "Time of day in hours, from 0 to 24 (6 is sunrise, 12 is solar noon, 18 is sunset)."
+    )]
+    hours: Option<f32>,
+    #[schemars(
+        description = "Clock speed in game-minutes per real second, from -1440 to 1440 (0 pauses)."
+    )]
+    scale: Option<f32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct PageArgs {
     #[schemars(description = "Index of the first object. Defaults to 0.")]
     offset: Option<usize>,
@@ -648,6 +677,27 @@ struct DeviceLossReply {
     generation: u64,
 }
 
+fn validate_time_of_day(hours: Option<f32>, scale: Option<f32>) -> Result<(), ToolError> {
+    if hours.is_none() && scale.is_none() {
+        return Err(ToolError::InvalidArguments("give hours, scale, or both".to_owned()));
+    }
+    if let Some(hours) = hours
+        && !(0.0..=MAX_TIME_OF_DAY_HOURS).contains(&hours)
+    {
+        return Err(ToolError::InvalidArguments(
+            "hours must be finite and from 0 to 24".to_owned(),
+        ));
+    }
+    if let Some(scale) = scale
+        && !(-MAX_TIME_OF_DAY_SCALE..=MAX_TIME_OF_DAY_SCALE).contains(&scale)
+    {
+        return Err(ToolError::InvalidArguments(
+            "scale must be finite and from -1440 to 1440".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn page_limit(limit: Option<usize>) -> Option<usize> {
     let limit = limit.unwrap_or(PAGE_LIMIT);
     (1..=PAGE_LIMIT).contains(&limit).then_some(limit)
@@ -666,4 +716,35 @@ fn json_and_image(value: impl Serialize, png: &[u8]) -> Result<CallToolResult, E
 
 fn failed(error: &ToolError) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(error.to_string())])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use super::*;
+
+    #[test]
+    fn validate_time_of_day_accepts_bounds_and_rejects_invalid_inputs() {
+        assert_eq!(validate_time_of_day(Some(0.0), None), Ok(()));
+        assert_eq!(validate_time_of_day(Some(24.0), Some(-1440.0)), Ok(()));
+        assert_eq!(validate_time_of_day(None, Some(1440.0)), Ok(()));
+
+        let cases = [
+            (None, None),
+            (Some(-0.01), None),
+            (Some(24.01), None),
+            (Some(f32::NAN), None),
+            (Some(f32::INFINITY), None),
+            (None, Some(-1440.1)),
+            (None, Some(1440.1)),
+            (None, Some(f32::NAN)),
+            (None, Some(f32::NEG_INFINITY)),
+        ];
+        for (hours, scale) in cases {
+            let error =
+                validate_time_of_day(hours, scale).expect_err("invalid time of day was accepted");
+            assert_matches!(error, ToolError::InvalidArguments(_), "{hours:?} {scale:?}");
+        }
+    }
 }

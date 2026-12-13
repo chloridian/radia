@@ -13,7 +13,7 @@ use cvars::{Layer, Registry, Value};
 use glam::{Vec2, Vec3};
 use mcp::{
     CameraChange, CameraState, Change, EnvironmentState, Pending, Read, RenderSizeChange, Reply,
-    Request, SavedViewState, SceneState, State, ToolError,
+    Request, SavedViewState, SceneState, State, TimeOfDayState, ToolError,
 };
 use profiler::Profiler;
 use render::{
@@ -38,7 +38,9 @@ use world::{MAX_DISTANCE, World};
 use crate::benchmark::SHADER_CHECK_LIMIT;
 use crate::{
     Launch,
-    benchmark::{Benchmark, FrameAction, ReportContext, SavedState, StartError},
+    benchmark::{
+        BENCHMARK_FRAME_STEP_SECONDS, Benchmark, FrameAction, ReportContext, SavedState, StartError,
+    },
     captures::Captures,
     environment::EnvironmentLoader,
     folder_picker::FolderPicker,
@@ -67,6 +69,8 @@ const OFF_SCREEN_WIDTH: u32 = 1280;
 const OFF_SCREEN_HEIGHT: u32 = 720;
 const RENDER_CLOSE_LIMIT: Duration = Duration::from_secs(2);
 const LOADING_OFF_SCREEN_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
+const DEFAULT_TIME_OF_DAY_HOURS: f32 = 12.0;
+const DEFAULT_TIME_OF_DAY_TILT: f32 = 23.4;
 
 #[derive(Clone, Copy)]
 enum Idle {
@@ -107,6 +111,7 @@ pub struct Viewer {
     scene_celestial_bodies: SkyBodies,
     scene_time_of_day: Option<TimeOfDay>,
     last_time_of_day_step: Option<Instant>,
+    benchmark_saved_time_of_day: Option<Option<TimeOfDay>>,
     scene_picker: ScenePickerState,
     folder_picker: FolderPicker,
     wake: WakeMain,
@@ -222,6 +227,7 @@ impl Viewer {
             scene_celestial_bodies: SkyBodies::DefaultSun,
             scene_time_of_day: None,
             last_time_of_day_step: None,
+            benchmark_saved_time_of_day: None,
             scene_picker,
             folder_picker: FolderPicker::default(),
             wake,
@@ -538,6 +544,9 @@ impl Viewer {
                 navigation: &mut self.navigation,
                 cvars: &mut self.cvars,
                 render_size: &mut self.render_size,
+                scene_time_of_day: &mut self.scene_time_of_day,
+                last_time_of_day_step: &mut self.last_time_of_day_step,
+                benchmark_saved_time_of_day: &mut self.benchmark_saved_time_of_day,
                 frames: &mut self.frames,
                 last_step: &mut self.last_step,
                 needs_device_frame: &mut self.needs_device_frame,
@@ -878,8 +887,14 @@ impl Viewer {
     }
 
     fn apply_mcp_changes(&mut self, frame: FrameId) {
-        let (navigation, cvars, loader, render_size) =
-            (&mut self.navigation, &mut self.cvars, &self.loader, &mut self.render_size);
+        let (navigation, cvars, loader, render_size, scene_time_of_day, last_time_of_day_step) = (
+            &mut self.navigation,
+            &mut self.cvars,
+            &self.loader,
+            &mut self.render_size,
+            &mut self.scene_time_of_day,
+            &mut self.last_time_of_day_step,
+        );
         self.mcp.apply_changes(frame.get(), |change| match change {
             Change::Camera(camera) => move_camera(navigation, cvars, &loader.views(), camera),
             Change::SetCVars(values) => cvars
@@ -895,6 +910,9 @@ impl Viewer {
             &Change::RenderSize(size) => {
                 *render_size = resolve_render_size_change(size)?;
                 Ok(())
+            }
+            &Change::TimeOfDay { hours, scale } => {
+                apply_time_of_day_change(scene_time_of_day, last_time_of_day_step, hours, scale)
             }
         });
         self.frames.limit(self.cvars.settings().frame_limit());
@@ -959,7 +977,7 @@ impl Viewer {
 
     fn advance_time_of_day(&mut self, now: Instant) {
         let dt = if self.benchmark.is_running() {
-            1.0 / 60.0
+            BENCHMARK_FRAME_STEP_SECONDS
         } else {
             let elapsed = self
                 .last_time_of_day_step
@@ -1051,6 +1069,7 @@ impl Viewer {
             Ok(()) | Err(ShaderCheckError::Shader(_)) => Ok(build_state(StateInputs {
                 scene: self.loader.status().as_ref().map(mcp_bridge::scene_status),
                 environment: self.environment.mcp_state(),
+                time_of_day: time_of_day_state(self.scene_time_of_day),
                 saved_views: mcp_bridge::saved_views(&self.loader.views()),
                 benchmark: &self.benchmark,
                 navigation: &self.navigation,
@@ -1089,6 +1108,10 @@ impl Viewer {
     }
 
     fn restore_benchmark(&mut self, saved: SavedState) {
+        if let Some(time_of_day) = self.benchmark_saved_time_of_day.take() {
+            self.scene_time_of_day = time_of_day;
+            self.last_time_of_day_step = None;
+        }
         restore_benchmark_state(
             saved,
             &mut self.navigation,
@@ -1376,6 +1399,9 @@ struct McpHandler<'v> {
     navigation: &'v mut Navigation,
     cvars: &'v mut Registry<Settings>,
     render_size: &'v mut RenderSize,
+    scene_time_of_day: &'v mut Option<TimeOfDay>,
+    last_time_of_day_step: &'v mut Option<Instant>,
+    benchmark_saved_time_of_day: &'v mut Option<Option<TimeOfDay>>,
     frames: &'v mut FrameClock,
     last_step: &'v mut Option<Instant>,
     needs_device_frame: &'v mut bool,
@@ -1573,6 +1599,8 @@ impl McpHandler<'_> {
         );
         match result {
             Ok(()) => {
+                *self.benchmark_saved_time_of_day = Some(*self.scene_time_of_day);
+                *self.last_time_of_day_step = None;
                 self.frames.limit(self.cvars.settings().frame_limit());
                 self.profiler.set_recording(false);
                 #[cfg(debug_assertions)]
@@ -1632,6 +1660,10 @@ impl McpHandler<'_> {
     }
 
     fn restore_benchmark(&mut self, saved: SavedState) {
+        if let Some(time_of_day) = self.benchmark_saved_time_of_day.take() {
+            *self.scene_time_of_day = time_of_day;
+            *self.last_time_of_day_step = None;
+        }
         restore_benchmark_state(
             saved,
             self.navigation,
@@ -1666,6 +1698,7 @@ impl McpHandler<'_> {
         build_state(StateInputs {
             scene: self.loader.status().as_ref().map(mcp_bridge::scene_status),
             environment: self.environment.mcp_state(),
+            time_of_day: time_of_day_state(*self.scene_time_of_day),
             saved_views: mcp_bridge::saved_views(&self.loader.views()),
             benchmark: self.benchmark,
             navigation: self.navigation,
@@ -1684,6 +1717,7 @@ impl McpHandler<'_> {
 struct StateInputs<'a> {
     scene: Option<SceneState>,
     environment: EnvironmentState,
+    time_of_day: Option<TimeOfDayState>,
     saved_views: Vec<SavedViewState>,
     benchmark: &'a Benchmark,
     navigation: &'a Navigation,
@@ -1709,6 +1743,7 @@ fn build_state(inputs: StateInputs<'_>) -> State {
         build: if cfg!(debug_assertions) { "dev" } else { "release" },
         scene: inputs.scene,
         environment: inputs.environment,
+        time_of_day: inputs.time_of_day,
         camera: CameraState {
             position: camera.position.to_array(),
             forward: forward.to_array(),
@@ -1757,6 +1792,40 @@ fn restore_benchmark_state(
     }
     #[cfg(not(debug_assertions))]
     let _ = render;
+}
+
+fn time_of_day_state(time_of_day: Option<TimeOfDay>) -> Option<TimeOfDayState> {
+    time_of_day.map(|tod| TimeOfDayState { hours: tod.hours, scale: tod.scale, tilt: tod.tilt })
+}
+
+fn apply_time_of_day_change(
+    scene_time_of_day: &mut Option<TimeOfDay>,
+    last_time_of_day_step: &mut Option<Instant>,
+    hours: Option<f32>,
+    scale: Option<f32>,
+) -> Result<(), String> {
+    if let Some(hours) = hours
+        && !(0.0..=24.0).contains(&hours)
+    {
+        return Err("hours must be finite and from 0 to 24".to_owned());
+    }
+    if let Some(scale) = scale
+        && !(-1440.0..=1440.0).contains(&scale)
+    {
+        return Err("scale must be finite and from -1440 to 1440".to_owned());
+    }
+    let current = scene_time_of_day.unwrap_or(TimeOfDay {
+        hours: DEFAULT_TIME_OF_DAY_HOURS,
+        scale: 0.0,
+        tilt: DEFAULT_TIME_OF_DAY_TILT,
+    });
+    *scene_time_of_day = Some(TimeOfDay {
+        hours: hours.unwrap_or(current.hours),
+        scale: scale.unwrap_or(current.scale),
+        tilt: current.tilt,
+    });
+    *last_time_of_day_step = None;
+    Ok(())
 }
 
 fn resolve_render_size_change(change: RenderSizeChange) -> Result<RenderSize, String> {

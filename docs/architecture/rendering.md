@@ -16,6 +16,8 @@
 
 After the graph, `OverlayHost` records `OverlayPass` (`Ui`) onto the window target. If the F12 profiler window has changed, `ProfilerWindow` records `ProfilerWindow` (`Ui`) in the same submission. The viewer redraws the profiler window at most every 33 ms (`REDRAW`).
 
+Before the graph, `Renderer::encode` records sun shadow cascades (`SunShadowCull` and `SunShadowCascade0..N` directly into one `Depth32Float` array with texel snapping), atmosphere LUT updates (`SkyTransmittance`, `SkyMultiscatter`, `SkyView`, `SkyAerial`), and sky IBL updates (`IblBrdfLut`, `IblEnvCapture`, `IblPrefilter`, `IblIrradianceSh`). Procedural sky IBL runs a full rebuild on startup, HDRI swaps, device recovery, or sun jumps over 5°, and time-slices across frames (3 capture faces, one prefilter mip, or SH projection per frame) during continuous sun motion.
+
 ## Window surface
 
 `WindowSurface` in `surface.rs` owns the surface configuration on the render thread.

@@ -12,6 +12,6 @@ pub use request::{
     MemoryResource, ObjectState, Objects, PAGE_LIMIT, Page, PassMs, PassResource, PixelRead,
     PixelSample, PixelValue, Profile, ProfileQuery, Read, ReadPixelsArgs, RenderSizeChange, Reply,
     Request, Resources, SavedViewState, SceneEntry, SceneList, SceneLoadStatus, SceneState,
-    SceneTarget, State, StatsMs, TextureResource, ToolError, VramState,
+    SceneTarget, State, StatsMs, TextureResource, TimeOfDayState, ToolError, VramState,
 };
 pub use server::{McpServer, StartError, Wake};
