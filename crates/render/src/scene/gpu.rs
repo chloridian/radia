@@ -4,6 +4,7 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
 use tracing::warn;
 
 use super::{
@@ -337,6 +338,7 @@ pub(crate) struct GpuScene {
     materials: Vec<Material>,
     instances: Vec<GpuInstance>,
     cull_objects: Vec<GpuCullObject>,
+    world_aabb: Option<(Vec3, Vec3)>,
     written_instances: usize,
     normal: Vec<Draw>,
     mirrored: Vec<Draw>,
@@ -466,6 +468,7 @@ impl GpuScene {
             materials: Vec::new(),
             instances: Vec::new(),
             cull_objects: Vec::new(),
+            world_aabb: None,
             written_instances: 0,
             normal: Vec::new(),
             mirrored: Vec::new(),
@@ -726,6 +729,7 @@ impl GpuScene {
             self.materials = data.materials;
             self.instances = data.instances;
             self.cull_objects = data.cull_objects;
+            self.world_aabb = compute_resident_aabb(&self.cull_objects);
             self.normal.extend(data.normal);
             self.mirrored.extend(data.mirrored);
             self.objects_dirty = true;
@@ -931,6 +935,10 @@ impl GpuScene {
 
     pub(crate) fn object_count(&self) -> u32 {
         u32::try_from(self.written_instances).unwrap_or(0)
+    }
+
+    pub(crate) fn world_aabb(&self) -> Option<(Vec3, Vec3)> {
+        self.world_aabb
     }
 
     pub(crate) fn prepare_cull(
@@ -1308,10 +1316,15 @@ impl GpuScene {
                     gpu_mesh.resident = 1;
                 }
                 let mesh_index = u32::try_from(position).unwrap_or(u32::MAX);
+                let mut residency_changed = false;
                 for object in &mut self.cull_objects {
                     if object.mesh_index == mesh_index {
                         object.flags |= FLAG_RESIDENT;
+                        residency_changed = true;
                     }
+                }
+                if residency_changed {
+                    self.world_aabb = compute_resident_aabb(&self.cull_objects);
                 }
                 self.objects_dirty = true;
                 self.pending_meshes.remove(&position).map(|pending| pending.frame)
@@ -1349,6 +1362,25 @@ impl GpuScene {
             warn!("skipped a scene upload write with an out-of-range slice");
         }
     }
+}
+
+fn compute_resident_aabb(objects: &[GpuCullObject]) -> Option<(Vec3, Vec3)> {
+    let mut bounds: Option<(Vec3, Vec3)> = None;
+    for object in objects {
+        if (object.flags & FLAG_RESIDENT) == 0 {
+            continue;
+        }
+        let center =
+            Vec3::new(object.world_bounds[0], object.world_bounds[1], object.world_bounds[2]);
+        let radius = Vec3::splat(object.world_bounds[3].max(0.0));
+        let obj_min = center - radius;
+        let obj_max = center + radius;
+        bounds = Some(match bounds {
+            Some((min, max)) => (min.min(obj_min), max.max(obj_max)),
+            None => (obj_min, obj_max),
+        });
+    }
+    bounds
 }
 
 fn mesh_key(position: usize) -> usize {
