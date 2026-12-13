@@ -23,6 +23,10 @@ pub(crate) const MAX_HDRI_ROTATION_DEGREES: f32 = 360.0;
 pub(crate) const MAX_CELESTIAL_ANGULAR_DIAMETER_DEGREES: f32 = 45.0;
 pub(crate) const MAX_TIME_OF_DAY_SCALE: f32 = 1440.0;
 pub(crate) const MAX_TIME_OF_DAY_TILT_DEGREES: f32 = 60.0;
+pub(crate) const MAX_CLOUD_COVERAGE: f32 = 1.0;
+pub(crate) const MAX_CLOUD_DENSITY: f32 = 2.0;
+pub(crate) const MAX_CLOUD_WIND_SPEED: f32 = 100.0;
+pub(crate) const MAX_CLOUD_SHADOW_STRENGTH: f32 = 1.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -86,6 +90,8 @@ pub struct Entity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdri_sky: Option<HdriSky>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clouds: Option<Clouds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Id>,
 }
 
@@ -101,6 +107,7 @@ impl Entity {
             directional_light: None,
             celestial_body: None,
             hdri_sky: None,
+            clouds: None,
             parent: None,
         }
     }
@@ -150,6 +157,15 @@ pub struct HdriSky {
     pub sky_id: AssetId,
     pub intensity: f32,
     pub rotation: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "PascalCase")]
+pub struct Clouds {
+    pub coverage: f32,
+    pub density: f32,
+    pub wind_speed: f32,
+    pub shadow_strength: f32,
 }
 
 fn flow<S: Serializer>(value: &[f32], serializer: S) -> Result<S::Ok, S::Error> {

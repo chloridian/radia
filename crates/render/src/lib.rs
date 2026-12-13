@@ -58,7 +58,7 @@ pub use scene::{
     SceneUpdate, Texture, TextureFormat, TextureId, TextureLevel, VertexAttributes,
 };
 pub use settings::{
-    AoSettings, AoTemporalSettings, BloomSettings, CascadeSettings, CelestialBody,
+    AoSettings, AoTemporalSettings, BloomSettings, CascadeSettings, CelestialBody, Clouds,
     ContactShadowSettings, DEFAULT_SUN_ANGULAR_DIAMETER_DEGREES, EV100, EXPOSURE_COMPENSATION,
     EXPOSURE_HIGH_PERCENT, EXPOSURE_LOW_PERCENT, EXPOSURE_MAX_EV, EXPOSURE_MIN_EV, EXPOSURE_SPEED,
     Environment, ExposureMode, ExposureSettings, HDRI_INTENSITY, HDRI_ROTATION_DEGREES,

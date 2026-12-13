@@ -3,7 +3,8 @@ use std::{assert_matches, f32::consts::FRAC_PI_2};
 use assets::{
     AssetId, SceneFile,
     scene::{
-        Camera, CelestialBody, DirectionalLight, Entity, Id, Mesh, Transform as SceneTransform,
+        Camera, CelestialBody, Clouds, DirectionalLight, Entity, Id, Mesh,
+        Transform as SceneTransform,
     },
 };
 
@@ -192,4 +193,18 @@ fn scene_entities_are_not_render_objects() {
     );
     assert_eq!(world.snapshot().len(), 1);
     assert_eq!(world.snapshot()[0].id, object);
+}
+
+#[test]
+fn clouds_spawns_and_queries_deterministically() {
+    let empty = spawned(vec![entity(0.0, None)]);
+    assert_eq!(empty.clouds(), None);
+
+    let first = Clouds { coverage: 0.45, density: 1.0, wind_speed: 12.0, shadow_strength: 0.8 };
+    let second = Clouds { coverage: 0.75, density: 1.5, wind_speed: 20.0, shadow_strength: 0.5 };
+    let a = Entity { clouds: Some(first), ..entity(0.0, None) };
+    let b = Entity { clouds: Some(second), ..entity(1.0, None) };
+    let expected = if a.id < b.id { first } else { second };
+    let world = spawned(vec![a, b]);
+    assert_eq!(world.clouds(), Some(expected));
 }

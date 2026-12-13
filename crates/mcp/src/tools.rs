@@ -147,6 +147,17 @@ impl Tools {
     }
 
     #[tool(
+        description = "Freezes or unfreezes simulation time (cloud wind and time-of-day progression) for deterministic captures. Returns the change ID and the first frame that uses it."
+    )]
+    async fn set_time_frozen(
+        &self,
+        Parameters(args): Parameters<SetTimeFrozenArgs>,
+        cancel: CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.change(Change::SetTimeFrozen(args.frozen), cancel).await
+    }
+
+    #[tool(
         description = "Lists console variables with their value, type, range or names, help and the layer the value comes from."
     )]
     async fn get_cvars(
@@ -605,6 +616,15 @@ struct SetTimeOfDayArgs {
         description = "Clock speed in game-minutes per real second, from -1440 to 1440 (0 pauses)."
     )]
     scale: Option<f32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetTimeFrozenArgs {
+    #[schemars(
+        description = "True to freeze simulation time and time-of-day progression; false to resume."
+    )]
+    frozen: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]

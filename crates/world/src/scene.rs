@@ -136,6 +136,9 @@ impl World {
             if let Some(sky) = source.hdri_sky {
                 builder.add(sky);
             }
+            if let Some(clouds) = source.clouds {
+                builder.add(clouds);
+            }
             if let Some(parent) = prepared.parent {
                 builder.add(Parent(reserved[parent]));
                 self.children.entry(reserved[parent]).or_default().push(reserved[position]);

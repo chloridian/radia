@@ -289,6 +289,8 @@ pub(crate) struct DrawTarget<'t> {
     pub(crate) environment: &'t Environment,
     pub(crate) render_size: RenderSize,
     pub(crate) delta_seconds: f32,
+    #[expect(dead_code)]
+    pub(crate) simulation_delta_seconds: f32,
     pub(crate) reset_exposure: bool,
 }
 

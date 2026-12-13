@@ -95,6 +95,7 @@ pub struct Frame<O: Overlay> {
     pub render_size: RenderSize,
     pub environment: Environment,
     pub delta_seconds: f32,
+    pub simulation_delta_seconds: f32,
     pub reset_exposure: bool,
     pub scene: Option<SceneUpdate>,
     pub overlay: O::Frame,
