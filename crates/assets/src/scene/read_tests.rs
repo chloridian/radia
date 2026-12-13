@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     project::Project,
     registry::{AssetRegistry, MetaPolicy},
-    scene::{MAX_ENTITIES, MAX_PARENT_DEPTH},
+    scene::{CelestialBody, MAX_ENTITIES, MAX_PARENT_DEPTH},
     test_dir::TempDir,
 };
 
@@ -245,6 +245,31 @@ fn read_rejects_bad_scenes() {
             |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
         ),
         (
+            "celestial body angular diameter zero",
+            scene(&[entity(1, "CelestialBody:\n  AngularDiameter: 0")]),
+            |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
+        ),
+        (
+            "celestial body angular diameter negative",
+            scene(&[entity(1, "CelestialBody:\n  AngularDiameter: -1.5")]),
+            |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
+        ),
+        (
+            "celestial body angular diameter above 45",
+            scene(&[entity(1, "CelestialBody:\n  AngularDiameter: 45.1")]),
+            |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
+        ),
+        (
+            "celestial body angular diameter NaN",
+            scene(&[entity(1, "CelestialBody:\n  AngularDiameter: .nan")]),
+            |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
+        ),
+        (
+            "celestial body angular diameter Inf",
+            scene(&[entity(1, "CelestialBody:\n  AngularDiameter: .inf")]),
+            |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
+        ),
+        (
             "duplicate entity ID",
             scene(&[entity(1, "Tag: A"), entity(2, "Tag: B"), entity(1, "Tag: C")]),
             |error| {
@@ -397,6 +422,19 @@ fn write_replaces_the_scene_and_leaves_no_temporary_file() {
         .map(|entry| entry.expect("reading an entry failed").file_name())
         .collect();
     assert_eq!(names, [OsString::from("hall.scn")]);
+}
+
+#[test]
+fn celestial_body_round_trips_through_yaml() {
+    let fixture = Fixture::new();
+    let text = scene(&[entity(1, "Tag: Sun\nCelestialBody:\n  AngularDiameter: 0.533")]);
+    let loaded = fixture.read(text.as_bytes()).expect("reading celestial body scene failed");
+    assert_eq!(
+        loaded.file.entities[0].celestial_body,
+        Some(CelestialBody { angular_diameter: 0.533 })
+    );
+    let yaml = loaded.file.to_yaml().expect("serializing celestial body failed");
+    assert_eq!(yaml, text);
 }
 
 #[test]

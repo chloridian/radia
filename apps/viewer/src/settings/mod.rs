@@ -229,6 +229,7 @@ mod tests {
             ShadowFilterSettings {
                 blocker_samples: 16,
                 pcf_samples: 12,
+                penumbra_scale: 1.0,
                 max_penumbra: 0.56,
                 min_texels: 1.5,
                 cone_angle: 6.0,

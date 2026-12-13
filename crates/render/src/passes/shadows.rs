@@ -13,7 +13,6 @@ use crate::{
 pub(crate) const MAX_SHADOW_CASCADES: usize = 4;
 pub(crate) const CACHED_CASCADE_START: usize = 2;
 pub(crate) const CACHED_CASCADE_COUNT: usize = MAX_SHADOW_CASCADES - CACHED_CASCADE_START;
-pub(crate) const SUN_ANGULAR_RADIUS: f32 = 0.012;
 pub(crate) const SHADOW_INDIRECT_LIST_COUNT: usize = MAX_SHADOW_CASCADES * 2;
 pub(crate) const SHADOW_DRAW_COUNTS_BYTES: u64 =
     (SHADOW_INDIRECT_LIST_COUNT * size_of::<u32>()) as u64;
@@ -193,6 +192,7 @@ pub(crate) struct ShadowFrameInput<'a> {
     pub(crate) camera: &'a Camera,
     pub(crate) aspect: f32,
     pub(crate) to_sun: Vec3,
+    pub(crate) sun_angular_radius: f32,
     pub(crate) enabled: bool,
     pub(crate) contact_enabled: bool,
     pub(crate) temporal_frame: u32,
@@ -260,7 +260,7 @@ impl ShadowCache {
                     camera_forward: forward.to_array(),
                     enabled: 0,
                     resolution: csm.resolution,
-                    sun_angular_radius: SUN_ANGULAR_RADIUS,
+                    sun_angular_radius: input.sun_angular_radius.max(0.0),
                     blend_fraction: csm.blend_fraction,
                     contact_enabled: 0,
                     temporal_frame: input.temporal_frame,
@@ -405,7 +405,7 @@ impl ShadowCache {
                 camera_forward: forward.to_array(),
                 enabled: 1,
                 resolution: csm.resolution,
-                sun_angular_radius: SUN_ANGULAR_RADIUS,
+                sun_angular_radius: input.sun_angular_radius.max(0.0),
                 blend_fraction: csm.blend_fraction,
                 contact_enabled: u32::from(input.contact_enabled),
                 temporal_frame: input.temporal_frame,
@@ -645,7 +645,7 @@ mod tests {
     use glam::{Quat, Vec4};
 
     use super::*;
-    use crate::settings::{ShadowBiasSettings, ShadowFilterSettings};
+    use crate::settings::{CelestialBody, ShadowBiasSettings, ShadowFilterSettings, SkyBodies};
 
     const RESOLUTION: u32 = 2048;
     const CSM: CascadeSettings = CascadeSettings {
@@ -673,6 +673,7 @@ mod tests {
             camera,
             aspect,
             to_sun,
+            sun_angular_radius: 0.533_f32.to_radians() * 0.5,
             enabled,
             contact_enabled,
             temporal_frame,
@@ -966,6 +967,7 @@ mod tests {
             camera,
             aspect: 16.0 / 9.0,
             to_sun: Vec3::new(0.4, 1.0, 0.3).normalize(),
+            sun_angular_radius: 0.533_f32.to_radians() * 0.5,
             enabled: true,
             contact_enabled: true,
             temporal_frame: 0,
@@ -1207,6 +1209,7 @@ mod tests {
             filter: ShadowFilterSettings {
                 blocker_samples: 24,
                 pcf_samples: 16,
+                penumbra_scale: 1.0,
                 max_penumbra: 0.8,
                 min_texels: 2.0,
                 cone_angle: 6.0,
@@ -1231,6 +1234,22 @@ mod tests {
         assert_eq!(params.normal_slope_bias_texels, 2.0);
         assert_eq!(params.depth_bias_texels, 0.6);
         assert_eq!(params.fade_fraction, 0.3);
+    }
+
+    #[test]
+    fn shadow_sun_angular_radius_tracks_sun_diameter_and_penumbra_scale() {
+        let camera = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: FRAC_PI_3 };
+        let bodies = SkyBodies::from_scene([CelestialBody {
+            direction: Vec3::Y,
+            angular_diameter_degrees: 2.0,
+            lit: true,
+        }]);
+        let penumbra_scale = 1.5;
+        let expected = bodies.lit_angular_radius_radians() * penumbra_scale;
+        let mut cache = ShadowCache::default();
+        let frame = cache
+            .compute(&ShadowFrameInput { sun_angular_radius: expected, ..cache_input(&camera) });
+        assert!((frame.uniforms.sun_angular_radius - expected).abs() < 1e-7);
     }
 
     #[test]

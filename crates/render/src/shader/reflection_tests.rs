@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::{ALL, compile::compile_all, sources::slangc};
 use crate::{
     passes::{
+        bloom::{BloomParams, LensFlareParams, ToneMapParams},
         culling::{CullParams, DrawIndexedIndirectArgs, GpuCullObject, GpuMeshSpan},
         gtao::GtaoUniforms,
         ibl::{IRRADIANCE_SH_BYTES, PrefilterParams},
@@ -216,6 +217,19 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
                 cascade_modes
             }),
         ),
+        ("BloomParams", layout!(BloomParams { texel_size, threshold, knee, radius, first_pass })),
+        (
+            "LensFlareParams",
+            layout!(LensFlareParams {
+                sun_color,
+                sun_visibility,
+                sun_screen_uv,
+                aspect,
+                intensity,
+                depth_size
+            }),
+        ),
+        ("ToneMapParams", layout!(ToneMapParams { bloom_intensity, lens_flare_intensity })),
         (
             "AtmosphereUniforms",
             layout!(AtmosphereUniforms {
@@ -230,7 +244,11 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
                 sky_mode,
                 sky_view_basis_z,
                 hdri_intensity,
-                hdri_rotation_radians
+                hdri_rotation_radians,
+                aureole_intensity,
+                aureole_g,
+                celestial_body_count,
+                celestial_bodies
             }),
         ),
         (

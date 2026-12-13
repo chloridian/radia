@@ -3,8 +3,9 @@ use std::{collections::HashMap, fmt};
 use thiserror::Error;
 
 use super::{
-    Entity, Id, MAX_ENTITIES, MAX_FOV_DEGREES, MAX_HDRI_INTENSITY, MAX_HDRI_ROTATION_DEGREES,
-    MAX_ILLUMINANCE, MAX_NAME_BYTES, MAX_PARENT_DEPTH, SceneFile,
+    Entity, Id, MAX_CELESTIAL_ANGULAR_DIAMETER_DEGREES, MAX_ENTITIES, MAX_FOV_DEGREES,
+    MAX_HDRI_INTENSITY, MAX_HDRI_ROTATION_DEGREES, MAX_ILLUMINANCE, MAX_NAME_BYTES,
+    MAX_PARENT_DEPTH, SceneFile,
 };
 use crate::registry::RegistryError;
 
@@ -169,6 +170,13 @@ fn check_values(entity: &Entity) -> Result<(), SceneFileProblem> {
         if !(0.0..=MAX_ILLUMINANCE).contains(&light.illuminance) {
             return Err(bad("a DirectionalLight Illuminance outside 0 to 200000 lux"));
         }
+    }
+    if let Some(body) = entity.celestial_body
+        && !(body.angular_diameter.is_finite()
+            && body.angular_diameter > 0.0
+            && body.angular_diameter <= MAX_CELESTIAL_ANGULAR_DIAMETER_DEGREES)
+    {
+        return Err(bad("a CelestialBody AngularDiameter outside 0 to 45 degrees"));
     }
     if let Some(sky) = entity.hdri_sky {
         if !(0.0..=MAX_HDRI_INTENSITY).contains(&sky.intensity) {

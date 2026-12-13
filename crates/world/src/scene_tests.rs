@@ -2,7 +2,9 @@ use std::{assert_matches, f32::consts::FRAC_PI_2};
 
 use assets::{
     AssetId, SceneFile,
-    scene::{Camera, Entity, Id, Mesh, Transform as SceneTransform},
+    scene::{
+        Camera, CelestialBody, DirectionalLight, Entity, Id, Mesh, Transform as SceneTransform,
+    },
 };
 
 use super::*;
@@ -142,6 +144,33 @@ fn unknown_entity_has_no_matrix_and_cannot_move() {
         world.set_transform(stranger, moved),
         Err(SceneEntityError::Missing { entity: stranger })
     );
+}
+
+#[test]
+fn celestial_body_spawns_alone_and_with_directional_light() {
+    let planet = Entity {
+        celestial_body: Some(CelestialBody { angular_diameter: 2.5 }),
+        ..entity(0.0, None)
+    };
+    let sun = Entity {
+        directional_light: Some(DirectionalLight { color: [1.0; 3], illuminance: 100_000.0 }),
+        celestial_body: Some(CelestialBody { angular_diameter: 0.533 }),
+        ..entity(0.0, None)
+    };
+    let (planet_id, sun_id) = (planet.id, sun.id);
+    let world = spawned(vec![planet, sun]);
+    let planet_handle = world.index[&planet_id];
+    let sun_handle = world.index[&sun_id];
+    assert_eq!(
+        *world.entities.get::<&CelestialBody>(planet_handle).expect("planet missing CelestialBody"),
+        CelestialBody { angular_diameter: 2.5 }
+    );
+    assert!(world.entities.get::<&DirectionalLight>(planet_handle).is_err());
+    assert_eq!(
+        *world.entities.get::<&CelestialBody>(sun_handle).expect("sun missing CelestialBody"),
+        CelestialBody { angular_diameter: 0.533 }
+    );
+    assert!(world.entities.get::<&DirectionalLight>(sun_handle).is_ok());
 }
 
 #[test]

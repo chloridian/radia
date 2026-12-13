@@ -130,6 +130,9 @@ impl World {
             if let Some(light) = source.directional_light {
                 builder.add(light);
             }
+            if let Some(body) = source.celestial_body {
+                builder.add(body);
+            }
             if let Some(sky) = source.hdri_sky {
                 builder.add(sky);
             }

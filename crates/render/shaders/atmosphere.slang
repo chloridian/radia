@@ -24,6 +24,14 @@ public static const float2 skyViewDims = float2(192.0, 108.0);
 public static const float maxRadiance = 65000.0;
 public static const float3 groundAlbedo = float3(0.3);
 
+public struct GpuCelestialBody
+{
+    public float3 direction;
+    public float angularRadius;
+    public float3 irradiance;
+    public uint lit;
+}
+
 public struct AtmosphereUniforms
 {
     public float4x4 invViewProjection;
@@ -38,6 +46,10 @@ public struct AtmosphereUniforms
     public float3 skyViewBasisZ;
     public float hdriIntensity;
     public float hdriRotationRadians;
+    public float aureoleIntensity;
+    public float aureoleG;
+    public uint celestialBodyCount;
+    public GpuCelestialBody celestialBodies[4];
 
     public float3 reconstructViewRay(float2 uv)
     {
@@ -170,14 +182,18 @@ public float rayleighPhase(float cosTheta)
     return (3.0 / (16.0 * pi)) * (1.0 + cosTheta * cosTheta);
 }
 
-public float miePhase(float cosTheta)
+public float cornetteShanksPhase(float cosTheta, float g)
 {
-    let g = miePhaseG;
     let g2 = g * g;
     let num = (1.0 - g2) * (1.0 + cosTheta * cosTheta);
     let denomBase = max(1.0 + g2 - 2.0 * g * cosTheta, 1e-5);
     let denom = (2.0 + g2) * pow(denomBase, 1.5);
     return (3.0 / (8.0 * pi)) * (num / denom);
+}
+
+public float miePhase(float cosTheta)
+{
+    return cornetteShanksPhase(cosTheta, miePhaseG);
 }
 
 public float3 skyViewUvToDir(float rIn, float2 uv)

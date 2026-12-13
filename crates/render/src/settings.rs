@@ -10,6 +10,8 @@ pub const RENDER_SCALE: RangeInclusive<f64> = 0.5..=2.0;
 pub const EV100: RangeInclusive<f64> = -10.0..=24.0;
 pub const SUN_ELEVATION_DEGREES: RangeInclusive<f64> = -90.0..=90.0;
 pub const SUN_AZIMUTH_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
+pub const DEFAULT_SUN_ANGULAR_DIAMETER_DEGREES: f32 = 0.533;
+pub const MAX_CELESTIAL_BODIES: usize = 4;
 pub const ILLUMINANCE: RangeInclusive<f64> = 0.0..=200_000.0;
 pub const HDRI_INTENSITY: RangeInclusive<f64> = 0.0..=100_000.0;
 pub const HDRI_ROTATION_DEGREES: RangeInclusive<f64> = 0.0..=360.0;
@@ -123,9 +125,88 @@ impl Sun {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CelestialBody {
+    pub direction: Vec3,
+    pub angular_diameter_degrees: f32,
+    pub lit: bool,
+}
+
+impl CelestialBody {
+    #[must_use]
+    pub fn angular_radius_radians(&self) -> f32 {
+        (self.angular_diameter_degrees.to_radians() * 0.5).max(0.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum SkyBodies {
+    #[default]
+    DefaultSun,
+    Scene {
+        bodies: [Option<CelestialBody>; MAX_CELESTIAL_BODIES],
+        count: usize,
+    },
+}
+
+impl SkyBodies {
+    #[must_use]
+    pub fn from_scene(iter: impl IntoIterator<Item = CelestialBody>) -> Self {
+        let mut lit = [None; MAX_CELESTIAL_BODIES];
+        let mut lit_count = 0;
+        let mut unlit = [None; MAX_CELESTIAL_BODIES];
+        let mut unlit_count = 0;
+        for body in iter {
+            if body.lit {
+                if lit_count < MAX_CELESTIAL_BODIES {
+                    lit[lit_count] = Some(body);
+                    lit_count += 1;
+                }
+            } else if unlit_count < MAX_CELESTIAL_BODIES {
+                unlit[unlit_count] = Some(body);
+                unlit_count += 1;
+            }
+        }
+        let mut bodies = [None; MAX_CELESTIAL_BODIES];
+        let mut count = 0;
+        for body in lit[..lit_count]
+            .iter()
+            .chain(&unlit[..unlit_count])
+            .flatten()
+            .take(MAX_CELESTIAL_BODIES)
+        {
+            bodies[count] = Some(*body);
+            count += 1;
+        }
+        Self::Scene { bodies, count }
+    }
+
+    #[must_use]
+    pub fn lit_angular_radius_radians(&self) -> f32 {
+        let default_radius = DEFAULT_SUN_ANGULAR_DIAMETER_DEGREES.to_radians() * 0.5;
+        match self {
+            Self::DefaultSun => default_radius,
+            Self::Scene { bodies, count } => bodies[..*count]
+                .iter()
+                .flatten()
+                .find(|body| body.lit)
+                .map_or(default_radius, CelestialBody::angular_radius_radians),
+        }
+    }
+
+    #[must_use]
+    pub fn has_lit_body(&self) -> bool {
+        match self {
+            Self::DefaultSun => true,
+            Self::Scene { bodies, count } => bodies[..*count].iter().flatten().any(|body| body.lit),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Environment {
     pub sun: Sun,
+    pub celestial_bodies: SkyBodies,
     pub hdri_intensity: f32,
     pub hdri_rotation_degrees: f32,
 }
@@ -157,6 +238,7 @@ pub struct CascadeSettings {
 pub struct ShadowFilterSettings {
     pub blocker_samples: u32,
     pub pcf_samples: u32,
+    pub penumbra_scale: f32,
     pub max_penumbra: f32,
     pub min_texels: f32,
     pub cone_angle: f32,
@@ -209,12 +291,30 @@ pub struct AoSettings {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BloomSettings {
+    pub enabled: bool,
+    pub intensity: f32,
+    pub threshold: f32,
+    pub knee: f32,
+    pub radius: f32,
+    pub mip_count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LensFlareSettings {
+    pub enabled: bool,
+    pub intensity: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RenderSettings {
     pub tone_mapper: ToneMapper,
     pub ev100: f32,
     pub view_mode: ViewMode,
     pub shadow: ShadowSettings,
     pub ao: AoSettings,
+    pub bloom: BloomSettings,
+    pub lens_flare: LensFlareSettings,
     pub render_scale: f32,
 }
 
@@ -231,6 +331,46 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
         CVar::enumeration("r.post_process.tone_mapper", "Tone mapping curve.", |s| {
             &mut s.tone_mapper
         }),
+        CVar::bool("r.post_process.bloom.enabled", "HDR bloom pyramid.", |s| &mut s.bloom.enabled),
+        CVar::float(
+            "r.post_process.bloom.intensity",
+            "Additive HDR bloom strength before tone mapping.",
+            0.0..=1.0,
+            |s| &mut s.bloom.intensity,
+        ),
+        CVar::float(
+            "r.post_process.bloom.threshold",
+            "Exposed luminance threshold above which bloom begins.",
+            0.0..=10.0,
+            |s| &mut s.bloom.threshold,
+        ),
+        CVar::float(
+            "r.post_process.bloom.knee",
+            "Soft transition width around the bloom threshold.",
+            0.0..=1.0,
+            |s| &mut s.bloom.knee,
+        ),
+        CVar::float(
+            "r.post_process.bloom.radius",
+            "Upsample tent filter radius in texels.",
+            0.25..=4.0,
+            |s| &mut s.bloom.radius,
+        ),
+        CVar::int(
+            "r.post_process.bloom.mip_count",
+            "Number of downsample mips in the bloom pyramid.",
+            1..=6,
+            |s| &mut s.bloom.mip_count,
+        ),
+        CVar::bool("r.post_process.lens_flare.enabled", "Analytic sun lens flare.", |s| {
+            &mut s.lens_flare.enabled
+        }),
+        CVar::float(
+            "r.post_process.lens_flare.intensity",
+            "Strength of the analytic sun lens flare.",
+            0.0..=1.0,
+            |s| &mut s.lens_flare.intensity,
+        ),
         CVar::float("r.exposure.ev100", "Exposure as EV100.", EV100, |s| &mut s.ev100),
         CVar::enumeration(
             "r.view_mode",
@@ -335,6 +475,12 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
             "Shadow map comparisons per pixel in the soft shadow filter.",
             4..=64,
             |s| &mut s.shadow.filter.pcf_samples,
+        ),
+        CVar::float(
+            "r.shadow.filter.penumbra_scale",
+            "Scale applied to the sun angular radius for soft shadow penumbrae.",
+            0.1..=10.0,
+            |s| &mut s.shadow.filter.penumbra_scale,
         ),
         CVar::float(
             "r.shadow.filter.max_penumbra",
@@ -551,5 +697,19 @@ mod tests {
                 "{elevation_degrees} {azimuth_degrees}: {to_light}"
             );
         }
+    }
+
+    #[test]
+    fn sky_bodies_from_scene_preserves_lit_body_when_over_limit() {
+        let mut input =
+            vec![
+                CelestialBody { direction: Vec3::X, angular_diameter_degrees: 1.0, lit: false };
+                MAX_CELESTIAL_BODIES
+            ];
+        input.push(CelestialBody { direction: Vec3::Y, angular_diameter_degrees: 2.0, lit: true });
+        let bodies = SkyBodies::from_scene(input);
+        assert!(bodies.has_lit_body());
+        let expected = 2.0_f32.to_radians() * 0.5;
+        assert!((bodies.lit_angular_radius_radians() - expected).abs() < 1e-6);
     }
 }

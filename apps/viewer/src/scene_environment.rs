@@ -1,6 +1,7 @@
 use assets::Scene;
 use cvars::{Registry, SetError, Value};
 use glam::Vec3;
+use render::{CelestialBody, SkyBodies};
 use tracing::warn;
 use world::PreparedScene;
 
@@ -32,6 +33,30 @@ pub fn values(scene: &Scene, entities: &PreparedScene) -> Vec<(&'static str, Val
     values
 }
 
+#[must_use]
+pub fn celestial_bodies(scene: &Scene, entities: &PreparedScene) -> SkyBodies {
+    let mut list = Vec::new();
+    for entity in &scene.file.entities {
+        let Some(body) = entity.celestial_body else {
+            continue;
+        };
+        let Some(matrix) = entities.world_matrix(entity.id) else {
+            continue;
+        };
+        let travel = matrix.transform_vector3(Vec3::NEG_Z);
+        let Some(direction) = (-travel).try_normalize() else {
+            warn!(scene = %scene.name, entity = %entity.id, "skipped celestial body with invalid direction");
+            continue;
+        };
+        list.push(CelestialBody {
+            direction,
+            angular_diameter_degrees: body.angular_diameter,
+            lit: entity.directional_light.is_some(),
+        });
+    }
+    SkyBodies::from_scene(list)
+}
+
 pub fn open(
     cvars: &mut Registry<Settings>,
     scene: Option<(&Scene, &PreparedScene)>,
@@ -46,10 +71,13 @@ mod tests {
 
     use assets::{
         AssetId, SceneFile,
-        scene::{DirectionalLight, Entity, HdriSky, Id, Transform},
+        scene::{
+            CelestialBody as SceneCelestialBody, DirectionalLight, Entity, HdriSky, Id, Transform,
+        },
     };
     use cvars::{Layer, Source};
     use glam::Quat;
+    use render::DEFAULT_SUN_ANGULAR_DIAMETER_DEGREES;
 
     use super::*;
     use crate::settings;
@@ -148,6 +176,34 @@ mod tests {
             "{values:?}"
         );
         assert!((float(&values, "env.sun.elevation") - 90.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn celestial_bodies_extract_lit_unlit_and_light_only_semantics() {
+        let mut sun = sun_looking_along(Vec3::NEG_Y);
+        sun.celestial_body = Some(SceneCelestialBody { angular_diameter: 1.25 });
+        let mut moon = Entity::new(Id::generate());
+        moon.transform = Some(Transform {
+            translation: [0.0; 3],
+            rotation: Quat::from_rotation_arc(Vec3::NEG_Z, Vec3::NEG_X).to_array(),
+            scale: [1.0; 3],
+        });
+        moon.celestial_body = Some(SceneCelestialBody { angular_diameter: 2.0 });
+        let (both_scene, both_prepared) = scene(vec![sun, moon]);
+        let bodies = celestial_bodies(&both_scene, &both_prepared);
+        assert!(bodies.has_lit_body());
+        assert!((bodies.lit_angular_radius_radians() - 1.25_f32.to_radians() * 0.5).abs() < 1e-6);
+
+        let light_only = sun_looking_along(Vec3::NEG_Y);
+        let (light_scene, light_prepared) = scene(vec![light_only]);
+        let no_disc = celestial_bodies(&light_scene, &light_prepared);
+        assert!(!no_disc.has_lit_body());
+        assert!(
+            (no_disc.lit_angular_radius_radians()
+                - DEFAULT_SUN_ANGULAR_DIAMETER_DEGREES.to_radians() * 0.5)
+                .abs()
+                < 1e-6
+        );
     }
 
     #[test]

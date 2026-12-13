@@ -6,6 +6,7 @@ use crate::{
     device::{ErrorScope, Gpu},
     memory::{GpuMemory, GpuSerial, MemoryCategory, MemoryError, Reservation},
     pipelines::Layouts,
+    settings::{DEFAULT_SUN_ANGULAR_DIAMETER_DEGREES, MAX_CELESTIAL_BODIES, SkyBodies},
 };
 
 pub(crate) const TRANSMITTANCE_SIZE: [u32; 2] = [256, 64];
@@ -15,8 +16,9 @@ pub(crate) const AERIAL_SIZE: [u32; 3] = [32, 32, 32];
 pub(crate) const SKY_WORKGROUP_SIZE: u32 = 8;
 pub(crate) const AERIAL_WORKGROUP_SIZE: u32 = 4;
 pub(crate) const SOLAR_EXPOSURE_SCALE: f32 = 1.35;
-pub(crate) const SUN_DISK_ANGULAR_RADIUS: f32 = 0.00465;
 pub(crate) const AERIAL_MAX_DISTANCE_KM: f32 = 32.0;
+pub(crate) const DEFAULT_AUREOLE_INTENSITY: f32 = 1.0;
+pub(crate) const DEFAULT_AUREOLE_G: f32 = 0.992;
 pub(crate) const ATMOSPHERE_LUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 const ATMOSPHERE_NAME: &str = "atmosphere LUTs";
@@ -53,6 +55,15 @@ pub(crate) struct SkyParams {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct GpuCelestialBody {
+    pub(crate) direction: [f32; 3],
+    pub(crate) angular_radius: f32,
+    pub(crate) irradiance: [f32; 3],
+    pub(crate) lit: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct AtmosphereUniforms {
     pub(crate) inv_view_projection: [[f32; 4]; 4],
     pub(crate) camera_position: [f32; 3],
@@ -66,7 +77,10 @@ pub(crate) struct AtmosphereUniforms {
     pub(crate) sky_view_basis_z: [f32; 3],
     pub(crate) hdri_intensity: f32,
     pub(crate) hdri_rotation_radians: f32,
-    pub(crate) _pad: [f32; 3],
+    pub(crate) aureole_intensity: f32,
+    pub(crate) aureole_g: f32,
+    pub(crate) celestial_body_count: u32,
+    pub(crate) celestial_bodies: [GpuCelestialBody; MAX_CELESTIAL_BODIES],
 }
 
 impl AtmosphereUniforms {
@@ -76,24 +90,67 @@ impl AtmosphereUniforms {
         camera_position: Vec3,
         sun_direction: Vec3,
         solar_irradiance: Vec3,
+        sky_bodies: SkyBodies,
         sky: SkyParams,
     ) -> Self {
         let sun_dir = sun_direction.normalize_or(Vec3::Y);
+        let clamped_irradiance = solar_irradiance.max(Vec3::ZERO);
         let (basis_x, basis_z) = sky_view_basis(sun_dir);
+        let (celestial_bodies, celestial_body_count) =
+            pack_celestial_bodies(sky_bodies, sun_dir, clamped_irradiance);
+        let sun_angular_radius = sky_bodies.lit_angular_radius_radians();
         Self {
             inv_view_projection: inv_view_projection.to_cols_array_2d(),
             camera_position: camera_position.to_array(),
             camera_altitude_km: camera_altitude_km(camera_position.y),
             sun_direction: sun_dir.to_array(),
-            sun_angular_radius: SUN_DISK_ANGULAR_RADIUS,
-            solar_irradiance: solar_irradiance.max(Vec3::ZERO).to_array(),
+            sun_angular_radius,
+            solar_irradiance: clamped_irradiance.to_array(),
             aerial_max_distance_km: AERIAL_MAX_DISTANCE_KM,
             sky_view_basis_x: basis_x.to_array(),
             sky_mode: sky.mode,
             sky_view_basis_z: basis_z.to_array(),
             hdri_intensity: sky.intensity,
             hdri_rotation_radians: sky.rotation_radians,
-            _pad: [0.0; 3],
+            aureole_intensity: DEFAULT_AUREOLE_INTENSITY,
+            aureole_g: DEFAULT_AUREOLE_G,
+            celestial_body_count,
+            celestial_bodies,
+        }
+    }
+}
+
+fn pack_celestial_bodies(
+    sky_bodies: SkyBodies,
+    sun_dir: Vec3,
+    solar_irradiance: Vec3,
+) -> ([GpuCelestialBody; MAX_CELESTIAL_BODIES], u32) {
+    let mut packed = [GpuCelestialBody::zeroed(); MAX_CELESTIAL_BODIES];
+    match sky_bodies {
+        SkyBodies::DefaultSun => {
+            packed[0] = GpuCelestialBody {
+                direction: sun_dir.to_array(),
+                angular_radius: DEFAULT_SUN_ANGULAR_DIAMETER_DEGREES.to_radians() * 0.5,
+                irradiance: solar_irradiance.to_array(),
+                lit: 1,
+            };
+            (packed, 1)
+        }
+        SkyBodies::Scene { bodies, count } => {
+            let mut out = 0usize;
+            for body in bodies[..count.min(MAX_CELESTIAL_BODIES)].iter().flatten() {
+                let direction =
+                    if body.lit { sun_dir } else { body.direction.normalize_or(Vec3::Y) };
+                let irradiance = if body.lit { solar_irradiance } else { Vec3::ONE };
+                packed[out] = GpuCelestialBody {
+                    direction: direction.to_array(),
+                    angular_radius: body.angular_radius_radians(),
+                    irradiance: irradiance.to_array(),
+                    lit: u32::from(body.lit),
+                };
+                out += 1;
+            }
+            (packed, out as u32)
         }
     }
 }
@@ -535,12 +592,39 @@ mod tests {
     use glam::Quat;
 
     use super::*;
-    use crate::camera::Camera;
+    use crate::{camera::Camera, settings::CelestialBody};
 
     #[test]
     fn atmosphere_uniforms_is_16_byte_aligned() {
+        assert_eq!(size_of::<GpuCelestialBody>() % 16, 0);
         assert_eq!(size_of::<AtmosphereUniforms>() % 16, 0);
-        assert_eq!(size_of::<AtmosphereUniforms>(), 160);
+        assert_eq!(size_of::<AtmosphereUniforms>(), 288);
+    }
+
+    #[test]
+    fn pack_celestial_bodies_handles_default_lit_unlit_and_empty_scene() {
+        let sun = Vec3::new(0.0, 1.0, 0.0);
+        let irradiance = Vec3::splat(100_000.0);
+
+        let (default_packed, default_count) =
+            pack_celestial_bodies(SkyBodies::DefaultSun, sun, irradiance);
+        assert_eq!(default_count, 1);
+        assert_eq!(default_packed[0].lit, 1);
+
+        let empty_scene = SkyBodies::from_scene([]);
+        let (_, empty_count) = pack_celestial_bodies(empty_scene, sun, irradiance);
+        assert_eq!(empty_count, 0);
+
+        let mixed = SkyBodies::from_scene([
+            CelestialBody { direction: Vec3::Z, angular_diameter_degrees: 1.5, lit: true },
+            CelestialBody { direction: Vec3::X, angular_diameter_degrees: 3.0, lit: false },
+        ]);
+        let (mixed_packed, mixed_count) = pack_celestial_bodies(mixed, sun, irradiance);
+        assert_eq!(mixed_count, 2);
+        assert_eq!(mixed_packed[0].lit, 1);
+        assert_eq!(mixed_packed[0].direction, sun.to_array());
+        assert_eq!(mixed_packed[1].lit, 0);
+        assert_eq!(mixed_packed[1].direction, Vec3::X.to_array());
     }
 
     #[test]

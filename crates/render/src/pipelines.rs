@@ -4,6 +4,7 @@ use crate::{
     device::{ErrorScope, TEXTURE_SLOTS},
     pass::Pipeline,
     passes::{
+        bloom::BLOOM_FORMAT,
         gtao::{GTAO_AO_FORMAT, GTAO_DEPTH_FORMAT, GTAO_EDGES_FORMAT},
         ibl::IBL_LUT_FORMAT,
         shadows::ContactShadowParams,
@@ -51,6 +52,8 @@ pub(crate) struct Layouts {
     pub(crate) shadow_cull: wgpu::BindGroupLayout,
     pub(crate) contact_shadows: wgpu::BindGroupLayout,
     pub(crate) shadow_mask: wgpu::BindGroupLayout,
+    pub(crate) bloom: wgpu::BindGroupLayout,
+    pub(crate) lens_flare: wgpu::BindGroupLayout,
     pub(crate) tone_map: wgpu::BindGroupLayout,
     pub(crate) copy: wgpu::BindGroupLayout,
     pub(crate) cull: wgpu::BindGroupLayout,
@@ -295,6 +298,16 @@ impl Layouts {
             },
             count: None,
         };
+        let fragment_depth_texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some(label),
@@ -353,7 +366,25 @@ impl Layouts {
                     compute_texture(8, wgpu::TextureSampleType::Float { filterable: false }),
                 ],
             ),
-            tone_map: layout("tone map", &[texture(false, None)]),
+            bloom: layout(
+                "bloom",
+                &[
+                    fragment_uniform(0),
+                    fragment_filterable_texture(1),
+                    fragment_filtering_sampler(2),
+                ],
+            ),
+            lens_flare: layout("lens flare", &[fragment_uniform(0), fragment_depth_texture(1)]),
+            tone_map: layout(
+                "tone map",
+                &[
+                    fragment_unfilterable_texture(0),
+                    fragment_filterable_texture(1),
+                    fragment_filterable_texture(2),
+                    fragment_filtering_sampler(3),
+                    fragment_uniform(4),
+                ],
+            ),
             copy: layout("copy", &[texture(true, None), sampler]),
             cull: layout(
                 "cull",
@@ -537,6 +568,9 @@ pub(crate) struct Pipelines {
     pub(crate) lit: FacePipelines,
     pub(crate) luminance: FacePipelines,
     pub(crate) wireframe: Option<Pipeline>,
+    pub(crate) bloom_downsample: Pipeline,
+    pub(crate) bloom_upsample: Pipeline,
+    pub(crate) lens_flare: Pipeline,
     pub(crate) tone_map: Pipeline,
     pub(crate) copy: [Pipeline; 2],
     pub(crate) cull_phase1: wgpu::ComputePipeline,
@@ -603,6 +637,9 @@ impl Pipelines {
             "luminance",
             "luminance_mirrored",
             "sky_pass",
+            "bloom_downsample",
+            "bloom_upsample",
+            "lens_flare",
             "tone_map",
             "copy_bgra8",
             "copy_rgba8",
@@ -622,6 +659,9 @@ pub(crate) fn build(
     cache: Option<&wgpu::PipelineCache>,
 ) -> Result<Pipelines, ShaderError> {
     let opaque = compile(device, sources, &shader::OPAQUE)?;
+    let bloom_downsample = compile(device, sources, &shader::POST_BLOOM_DOWNSAMPLE)?;
+    let bloom_upsample = compile(device, sources, &shader::POST_BLOOM_UPSAMPLE)?;
+    let lens_flare = compile(device, sources, &shader::POST_LENS_FLARE)?;
     let tone_map = compile(device, sources, &shader::POST_TONE_MAP)?;
     let copy = compile(device, sources, &shader::POST_COPY)?;
     let cull = compile(device, sources, &shader::CULLING_CULL)?;
@@ -662,6 +702,8 @@ pub(crate) fn build(
             Some(&layouts.shadows),
         ],
     );
+    let bloom_layout = pipeline_layout(device, "bloom", &[Some(&layouts.bloom)]);
+    let lens_flare_layout = pipeline_layout(device, "lens flare", &[Some(&layouts.lens_flare)]);
     let tone_map_layout =
         pipeline_layout(device, "tone map", &[Some(&layouts.frame), Some(&layouts.tone_map)]);
     let copy_layout = pipeline_layout(device, "copy", &[Some(&layouts.copy)]);
@@ -789,7 +831,12 @@ pub(crate) fn build(
             },
         )
     };
-    let fullscreen = |label, layout, module, entry, format: wgpu::TextureFormat| {
+    let fullscreen_blend = |label,
+                            layout,
+                            module,
+                            entry,
+                            format: wgpu::TextureFormat,
+                            blend: Option<wgpu::BlendState>| {
         Pipeline::new(
             device,
             &wgpu::RenderPipelineDescriptor {
@@ -808,12 +855,19 @@ pub(crate) fn build(
                     module,
                     entry_point: Some(entry),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(format.into())],
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
                 }),
                 multiview_mask: None,
                 cache,
             },
         )
+    };
+    let fullscreen = |label, layout, module, entry, format: wgpu::TextureFormat| {
+        fullscreen_blend(label, layout, module, entry, format, None)
     };
     let compute = |label, layout, module, entry| {
         device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -905,6 +959,39 @@ pub(crate) fn build(
                 wgpu::PolygonMode::Line,
             )
         }),
+        bloom_downsample: fullscreen(
+            "bloom downsample",
+            &bloom_layout,
+            &bloom_downsample,
+            "fragmentMain",
+            BLOOM_FORMAT,
+        ),
+        bloom_upsample: fullscreen_blend(
+            "bloom upsample",
+            &bloom_layout,
+            &bloom_upsample,
+            "fragmentMain",
+            BLOOM_FORMAT,
+            Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::Zero,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            }),
+        ),
+        lens_flare: fullscreen(
+            "lens flare",
+            &lens_flare_layout,
+            &lens_flare,
+            "fragmentMain",
+            BLOOM_FORMAT,
+        ),
         tone_map: fullscreen("tone map", &tone_map_layout, &tone_map, "fragmentMain", DISPLAY),
         copy: WINDOW_FORMATS
             .map(|format| fullscreen("copy", &copy_layout, &copy, "fragmentMain", format)),
