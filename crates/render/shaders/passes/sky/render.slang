@@ -132,18 +132,6 @@ float4 fragmentMain(FullscreenOutput input) : SV_Target
         dot(direction, atmosphereUniforms.skyViewBasisZ));
     let skyUv = fromUnitToSubUvs(skyViewDirToUv(r, directionLocal), skyViewDims);
     var exposed = skyViewLut.SampleLevel(skySampler, skyUv, 0.0).rgb * frame.exposure;
-    if (direction.y < 0.015)
-    {
-        let horizLen = max(length(directionLocal.xz), 1e-5);
-        let horizonDir = float3(
-            directionLocal.x / horizLen * 0.99993,
-            0.012,
-            directionLocal.z / horizLen * 0.99993);
-        let horizonUv = fromUnitToSubUvs(skyViewDirToUv(r, horizonDir), skyViewDims);
-        let horizonColor = skyViewLut.SampleLevel(skySampler, horizonUv, 0.0).rgb * frame.exposure;
-        let mist = smoothstep(-0.045, 0.0, direction.y) * smoothstep(0.015, -0.002, direction.y);
-        exposed = lerp(exposed, horizonColor, mist * 0.65);
-    }
 
     let bodyCount = min(atmosphereUniforms.celestialBodyCount, maxCelestialBodies);
     for (uint i = 0u; i < bodyCount; i++)

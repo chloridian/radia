@@ -4,15 +4,15 @@ import common;
 import atmosphere;
 
 public static const float cloudBottomKm = 1.5;
-public static const float cloudTopKm = 4.5;
+public static const float cloudTopKm = 5.0;
 public static const float cloudBottomRadius = bottomRadius + cloudBottomKm;
 public static const float cloudTopRadius = bottomRadius + cloudTopKm;
 public static const float cloudThicknessKm = cloudTopKm - cloudBottomKm;
-public static const float cloudShapeScaleXZ = 0.068;
-public static const float cloudShapeScaleY = 0.24;
-public static const float cloudDetailScaleKm = 0.65;
-public static const float cloudWeatherScaleKm = 0.006;
-public static const float cloudExtinctionPerKm = 22.0;
+public static const float cloudShapeScaleXZ = 0.045;
+public static const float cloudShapeScaleY = 0.16;
+public static const float cloudDetailScaleKm = 0.45;
+public static const float cloudWeatherScaleKm = 0.008;
+public static const float cloudExtinctionPerKm = 55.0;
 static const float2 cloudWindDir = float2(0.85, 0.5267827);
 
 public struct CloudUniforms
@@ -171,12 +171,12 @@ public float sampleCloudDensityCoarse(
         0.0);
 
     let shapeFbm = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
-    let baseShape = saturate(remap(shape.r, (1.0 - shapeFbm) * 0.35, 1.0, 0.0, 1.0));
+    let baseShape = saturate(remap(shape.r, -(1.0 - shapeFbm), 1.0, 0.0, 1.0));
     let gradient = heightGradient(heightFraction, weather.g);
-    let shaped = baseShape * gradient;
+    let baseCloud = baseShape * gradient;
 
-    let localCoverage = saturate(coverage * lerp(0.55, 1.75, weather.r));
-    let cloud = saturate(remap(shaped, 1.0 - localCoverage, 1.0, 0.0, 1.0));
+    let localCoverage = saturate(coverage * lerp(0.45, 1.45, weather.r));
+    let cloud = saturate(remap(baseCloud, 1.0 - localCoverage, 1.0, 0.0, 1.0)) * localCoverage;
     if (cloud <= 0.001)
     {
         return 0.0;
@@ -224,12 +224,12 @@ public float sampleCloudDensity(
         0.0);
 
     let shapeFbm = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
-    let baseShape = saturate(remap(shape.r, (1.0 - shapeFbm) * 0.35, 1.0, 0.0, 1.0));
+    let baseShape = saturate(remap(shape.r, -(1.0 - shapeFbm), 1.0, 0.0, 1.0));
     let gradient = heightGradient(heightFraction, weather.g);
-    let shaped = baseShape * gradient;
+    let baseCloud = baseShape * gradient;
 
-    let localCoverage = saturate(coverage * lerp(0.55, 1.75, weather.r));
-    var cloud = saturate(remap(shaped, 1.0 - localCoverage, 1.0, 0.0, 1.0));
+    let localCoverage = saturate(coverage * lerp(0.45, 1.45, weather.r));
+    var cloud = saturate(remap(baseCloud, 1.0 - localCoverage, 1.0, 0.0, 1.0)) * localCoverage;
     if (cloud <= 0.001)
     {
         return 0.0;
@@ -244,8 +244,8 @@ public float sampleCloudDensity(
             planetPosKm.z + windKm.z * 1.4 + shear.y) + curlWarp;
         let detail = detailTex.SampleLevel(repeatSampler, detailPos * cloudDetailScaleKm, 0.0);
         let detailFbm = detail.r * 0.625 + detail.g * 0.25 + detail.b * 0.125;
-        let detailModifier = lerp(detailFbm, 1.0 - detailFbm, saturate(heightFraction * 8.0));
-        cloud = saturate(remap(cloud, detailModifier * 0.32, 1.0, 0.0, 1.0));
+        let detailModifier = lerp(detailFbm, 1.0 - detailFbm, saturate(heightFraction * 10.0));
+        cloud = saturate(remap(cloud, detailModifier * 0.2, 1.0, 0.0, 1.0));
     }
 
     let densityProfile = lerp(0.7, 1.3, weather.b);
