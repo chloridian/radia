@@ -171,12 +171,12 @@ public float sampleCloudDensityCoarse(
         0.0);
 
     let shapeFbm = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
-    let baseShape = saturate(remap(shape.r, (1.0 - shapeFbm) * 0.25, 1.0, 0.0, 1.0));
+    let baseShape = saturate(remap(shape.r, (1.0 - shapeFbm) * 0.30, 1.0, 0.0, 1.0));
     let gradient = heightGradient(heightFraction, weather.g);
     let baseCloud = baseShape * gradient;
 
-    let localCoverage = saturate(coverage * lerp(0.45, 1.45, weather.r));
-    let cloud = saturate(remap(baseCloud, 1.0 - localCoverage, 1.0, 0.0, 1.0)) * localCoverage;
+    let localCoverage = saturate(coverage * lerp(0.55, 1.65, weather.r));
+    let cloud = saturate(remap(baseCloud, 1.0 - localCoverage, 1.0, 0.0, 1.0));
     if (cloud <= 0.001)
     {
         return 0.0;
@@ -224,12 +224,12 @@ public float sampleCloudDensity(
         0.0);
 
     let shapeFbm = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
-    let baseShape = saturate(remap(shape.r, (1.0 - shapeFbm) * 0.25, 1.0, 0.0, 1.0));
+    let baseShape = saturate(remap(shape.r, (1.0 - shapeFbm) * 0.30, 1.0, 0.0, 1.0));
     let gradient = heightGradient(heightFraction, weather.g);
     let baseCloud = baseShape * gradient;
 
-    let localCoverage = saturate(coverage * lerp(0.45, 1.45, weather.r));
-    var cloud = saturate(remap(baseCloud, 1.0 - localCoverage, 1.0, 0.0, 1.0)) * localCoverage;
+    let localCoverage = saturate(coverage * lerp(0.55, 1.65, weather.r));
+    var cloud = saturate(remap(baseCloud, 1.0 - localCoverage, 1.0, 0.0, 1.0));
     if (cloud <= 0.001)
     {
         return 0.0;
