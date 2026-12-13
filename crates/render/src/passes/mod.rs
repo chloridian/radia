@@ -5,4 +5,6 @@ pub(crate) mod gtao;
 pub(crate) mod ibl;
 pub(crate) mod shadows;
 pub(crate) mod sky;
+#[expect(dead_code)]
+pub(crate) mod stbn;
 pub(crate) mod taa;
