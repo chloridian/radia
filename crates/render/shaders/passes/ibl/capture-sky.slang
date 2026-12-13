@@ -60,12 +60,22 @@ void computeMain(uint3 id : SV_DispatchThreadID)
             let windKm = cloudUniforms.windOffset * 0.001;
             let sunDir = safeNormalize(cloudUniforms.sunDirection, float3(0.0, 1.0, 0.0));
             let cosTheta = dot(direction, sunDir);
-            let sunLight = sampleCloudSunLight(
+            let sunLightBottom = sampleCloudSunLight(
                 transmittanceLut,
                 lutSampler,
-                bottomRadius + 0.5 * (cloudBottomKm + cloudTopKm),
+                cloudBottomRadius,
                 sunDir,
-                cloudUniforms.solarIrradiance);
+                cloudUniforms.solarIrradiance,
+                -0.025,
+                0.035);
+            let sunLightTop = sampleCloudSunLight(
+                transmittanceLut,
+                lutSampler,
+                cloudTopRadius,
+                sunDir,
+                cloudUniforms.solarIrradiance,
+                -0.055,
+                0.02);
             let zenithUv = fromUnitToSubUvs(skyViewDirToUv(r, float3(0.0, 1.0, 0.0)), skyViewDims);
             let horizonUv = fromUnitToSubUvs(skyViewDirToUv(r, float3(0.995, 0.1, 0.0)), skyViewDims);
             let ambientTop = skyViewLut.SampleLevel(lutSampler, zenithUv, 0.0).rgb;
@@ -113,8 +123,9 @@ void computeMain(uint3 id : SV_DispatchThreadID)
                             unusedHeight);
                         lightDepth += lightSigma * stepLen;
                     }
+                    let sunLight = lerp(sunLightBottom, sunLightTop, heightFraction);
                     let direct = evaluateCloudSunScatter(lightDepth, cosTheta, sunLight);
-                    let ambient = evaluateCloudAmbient(heightFraction, ambientTop, ambientBottom);
+                    let ambient = evaluateCloudAmbient(heightFraction, lightDepth, ambientTop, ambientBottom);
                     let stepTransmittance = exp(-sigma * dt);
                     inScatter += transmittance * (1.0 - stepTransmittance) * (direct + ambient);
                     transmittance *= stepTransmittance;

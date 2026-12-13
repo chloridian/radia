@@ -5,8 +5,10 @@ import atmosphere;
 
 public static const float cloudBottomKm = 1.5;
 public static const float cloudTopKm = 5.0;
+public static const float cloudCirrusKm = 9.5;
 public static const float cloudBottomRadius = bottomRadius + cloudBottomKm;
 public static const float cloudTopRadius = bottomRadius + cloudTopKm;
+public static const float cloudCirrusRadius = bottomRadius + cloudCirrusKm;
 public static const float cloudThicknessKm = cloudTopKm - cloudBottomKm;
 public static const float cloudShapeScaleXZ = 0.045;
 public static const float cloudShapeScaleY = 0.16;
@@ -289,16 +291,20 @@ public float3 evaluateCloudSunScatter(
 
     let powder = 1.0 - exp(-lightOpticalDepth * 2.0);
     let powderFactor = lerp(1.0, saturate(powder * 1.35 + 0.35), saturate(1.0 - cosTheta * 0.5));
-    return sunLight * scatter * powderFactor;
+    let silverLining = henyeyGreenstein(cosTheta, 0.90) * 0.42 * exp(-lightOpticalDepth * 0.35);
+    return sunLight * (scatter * powderFactor + silverLining);
 }
 
 public float3 evaluateCloudAmbient(
     float heightFraction,
+    float lightOpticalDepth,
     float3 ambientTop,
     float3 ambientBottom)
 {
-    let heightAo = lerp(0.38, 1.0, pow(saturate(heightFraction), 0.7));
-    return lerp(ambientBottom * 0.45, ambientTop * 0.85, saturate(heightFraction)) * heightAo;
+    let heightAo = lerp(0.38, 1.0, pow(saturate(heightFraction), 0.65));
+    let creviceAo = lerp(0.55, 1.0, exp(-lightOpticalDepth * 0.25));
+    return lerp(ambientBottom * 0.55, ambientTop * 0.95, saturate(heightFraction))
+        * (heightAo * creviceAo);
 }
 
 public float3 sampleCloudSunLight(
@@ -306,12 +312,87 @@ public float3 sampleCloudSunLight(
     SamplerState clampSampler,
     float radiusKm,
     float3 sunDir,
-    float3 solarIrradiance)
+    float3 solarIrradiance,
+    float horizonLow,
+    float horizonHigh)
 {
     let cosSunZenith = clamp(sunDir.y, -1.0, 1.0);
-    let horizonFade = smoothstep(-0.04, 0.04, sunDir.y);
+    let horizonFade = smoothstep(horizonLow, horizonHigh, sunDir.y);
     let transmittance = sampleTransmittanceLut(transmittanceLut, clampSampler, radiusKm, cosSunZenith);
     return solarIrradiance * transmittance * horizonFade;
+}
+
+public float4 evaluateCirrusLayer(
+    float3 originKm,
+    float3 rayDir,
+    float3 sunDir,
+    float3 solarIrradiance,
+    float3 windKm,
+    float coverage,
+    float3 ambientTop,
+    Texture2D<float4> weatherTex,
+    Texture2D<float4> transmittanceLut,
+    SamplerState repeatSampler,
+    SamplerState clampSampler)
+{
+    if (rayDir.y <= 0.01 || length(originKm) >= cloudCirrusRadius)
+    {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    if (raySphereShell(originKm, rayDir, bottomRadius).x > 0.0)
+    {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    let hit = raySphereShell(originKm, rayDir, cloudCirrusRadius);
+    if (hit.y <= 0.0)
+    {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    let tCirrus = hit.y;
+    let distFade = smoothstep(190.0, 55.0, tCirrus);
+    if (distFade <= 0.001)
+    {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+
+    let hitPos = originKm + rayDir * tCirrus;
+    let perpDir = float2(-cloudWindDir.y, cloudWindDir.x);
+    let windPos = hitPos.xz + windKm.xz * 1.65;
+    let stretchedUv = float2(dot(windPos, cloudWindDir) / 2.6, dot(windPos, perpDir));
+
+    let w1 = weatherTex.SampleLevel(repeatSampler, stretchedUv * 0.014, 0.0);
+    let warp = float2(w1.g - 0.5, w1.b - 0.5) * 0.08;
+    let w2 = weatherTex.SampleLevel(
+        repeatSampler,
+        stretchedUv * 0.032 + warp + float2(0.41, 0.73),
+        0.0);
+    let streak = saturate(w1.r * 0.62 + w2.b * 0.38);
+
+    let opticalDepth = smoothstep(0.54, 0.92, streak)
+        * saturate(0.35 + coverage * 0.65)
+        * 0.30
+        * distFade;
+    if (opticalDepth <= 1e-4)
+    {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+
+    let cirrusSun = sampleCloudSunLight(
+        transmittanceLut,
+        clampSampler,
+        cloudCirrusRadius,
+        sunDir,
+        solarIrradiance,
+        -0.085,
+        0.01);
+    let cosTheta = dot(rayDir, sunDir);
+    let phase = lerp(
+        henyeyGreenstein(cosTheta, 0.85),
+        henyeyGreenstein(cosTheta, -0.25),
+        0.25);
+    let cirrusTransmittance = exp(-opticalDepth);
+    let cirrusRgb = (cirrusSun * phase + ambientTop * 0.35) * (1.0 - cirrusTransmittance);
+    return float4(cirrusRgb, cirrusTransmittance);
 }
 
 public uint3 wrapCell3(int3 cell, int period)

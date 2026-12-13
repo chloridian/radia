@@ -55,6 +55,19 @@ float marchLightOpticalDepth(
             unusedHeight);
         opticalDepth += sigma * stepLen;
     }
+    float farHeight;
+    let sigmaFar = sampleCloudDensity(
+        samplePosKm + sunDir * 4.2,
+        windKm,
+        coverage,
+        densityScale,
+        shapeTex,
+        detailTex,
+        weatherTex,
+        repeatSampler,
+        false,
+        farHeight);
+    opticalDepth += sigmaFar * (2.4 * 0.65);
     return opticalDepth;
 }
 
@@ -102,12 +115,22 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     let windKm = cloudUniforms.windOffset * 0.001;
     let sunDir = safeNormalize(cloudUniforms.sunDirection, float3(0.0, 1.0, 0.0));
     let cosTheta = dot(rayDir, sunDir);
-    let sunLight = sampleCloudSunLight(
+    let sunLightBottom = sampleCloudSunLight(
         transmittanceLut,
         clampSampler,
-        bottomRadius + 0.5 * (cloudBottomKm + cloudTopKm),
+        cloudBottomRadius,
         sunDir,
-        cloudUniforms.solarIrradiance);
+        cloudUniforms.solarIrradiance,
+        -0.025,
+        0.035);
+    let sunLightTop = sampleCloudSunLight(
+        transmittanceLut,
+        clampSampler,
+        cloudTopRadius,
+        sunDir,
+        cloudUniforms.solarIrradiance,
+        -0.055,
+        0.02);
     let rAtmo = clampAtmosphereRadius(bottomRadius + atmosphereUniforms.cameraAltitudeKm);
     let zenithUv = fromUnitToSubUvs(skyViewDirToUv(rAtmo, float3(0.0, 1.0, 0.0)), skyViewDims);
     let horizonUv = fromUnitToSubUvs(skyViewDirToUv(rAtmo, float3(0.995, 0.1, 0.0)), skyViewDims);
@@ -151,8 +174,9 @@ void computeMain(uint3 id : SV_DispatchThreadID)
                 windKm,
                 cloudUniforms.coverage,
                 cloudUniforms.density);
+            let sunLight = lerp(sunLightBottom, sunLightTop, heightFraction);
             let direct = evaluateCloudSunScatter(lightDepth, cosTheta, sunLight);
-            let ambient = evaluateCloudAmbient(heightFraction, ambientTop, ambientBottom);
+            let ambient = evaluateCloudAmbient(heightFraction, lightDepth, ambientTop, ambientBottom);
             let stepTransmittance = exp(-sigma * dt);
             let stepWeight = transmittance * (1.0 - stepTransmittance);
             inScatter += stepWeight * (direct + ambient);
@@ -185,6 +209,24 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         let opacity = 1.0 - effectiveTransmittance;
         inScatter = lerp(inScatter * distanceFade, skyColor * opacity, aerialFade);
         transmittance = effectiveTransmittance;
+    }
+
+    if (transmittance > 0.01)
+    {
+        let cirrus = evaluateCirrusLayer(
+            originKm,
+            rayDir,
+            sunDir,
+            cloudUniforms.solarIrradiance,
+            windKm,
+            cloudUniforms.coverage,
+            ambientTop,
+            weatherTex,
+            transmittanceLut,
+            repeatSampler,
+            clampSampler);
+        inScatter += transmittance * cirrus.rgb;
+        transmittance *= cirrus.a;
     }
 
     traceOut.Store(id.xy, float4(clamp(inScatter, 0.0, maxRadiance), saturate(transmittance)));
