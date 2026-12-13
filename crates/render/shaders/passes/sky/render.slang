@@ -24,6 +24,8 @@ static const uint maxCelestialBodies = 4u;
 [[vk::binding(3, 1)]] SamplerState skySampler;
 [[vk::binding(4, 1)]] Texture2D<float4> environmentEquirect;
 [[vk::binding(5, 1)]] SamplerState equirectSampler;
+[[vk::binding(6, 1)]] Texture2D<float4> cloudHistory;
+[[vk::binding(7, 1)]] SamplerState cloudSampler;
 
 float3 spectralLimbDarkening(float mu)
 {
@@ -145,6 +147,9 @@ float4 fragmentMain(FullscreenOutput input) : SV_Target
             body.lit != 0u,
             frame.exposure);
     }
+
+    let cloud = cloudHistory.SampleLevel(cloudSampler, input.uv, 0.0);
+    exposed = exposed * cloud.a + cloud.rgb * frame.exposure;
 
     return float4(clamp(exposed, 0.0, maxRadiance), 1.0);
 }

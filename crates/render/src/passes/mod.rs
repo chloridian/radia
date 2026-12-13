@@ -1,4 +1,5 @@
 pub(crate) mod bloom;
+pub(crate) mod clouds;
 pub(crate) mod culling;
 pub(crate) mod exposure;
 pub(crate) mod gtao;

@@ -383,6 +383,8 @@ impl AtmosphereResources {
         uniforms: &wgpu::Buffer,
         equirect_view: &wgpu::TextureView,
         equirect_sampler: &wgpu::Sampler,
+        cloud_view: &wgpu::TextureView,
+        cloud_sampler: &wgpu::Sampler,
     ) {
         let Some(targets) = &mut self.targets else {
             return;
@@ -411,6 +413,14 @@ impl AtmosphereResources {
                 wgpu::BindGroupEntry {
                     binding: 5,
                     resource: wgpu::BindingResource::Sampler(equirect_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(cloud_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::Sampler(cloud_sampler),
                 },
             ],
         }));
@@ -488,6 +498,11 @@ impl AtmosphereResources {
     #[must_use]
     pub(crate) fn sky_view_view(&self) -> Option<&wgpu::TextureView> {
         self.targets.as_ref().map(|targets| &targets.sky_view_view)
+    }
+
+    #[must_use]
+    pub(crate) fn transmittance_view(&self) -> Option<&wgpu::TextureView> {
+        self.targets.as_ref().map(|targets| &targets.transmittance_view)
     }
 
     #[must_use]

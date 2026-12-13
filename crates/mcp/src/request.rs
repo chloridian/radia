@@ -86,6 +86,7 @@ pub enum Change {
     ResetCVars { user: bool },
     RenderSize(RenderSizeChange),
     TimeOfDay { hours: Option<f32>, scale: Option<f32> },
+    SetTimeFrozen(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,6 +261,7 @@ pub struct State {
     pub scene: Option<SceneState>,
     pub environment: EnvironmentState,
     pub time_of_day: Option<TimeOfDayState>,
+    pub time_frozen: bool,
     pub camera: CameraState,
     pub saved_views: Vec<SavedViewState>,
     pub cvars: BTreeMap<&'static str, CVarValue>,

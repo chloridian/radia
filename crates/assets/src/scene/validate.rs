@@ -3,7 +3,8 @@ use std::{collections::HashMap, fmt};
 use thiserror::Error;
 
 use super::{
-    Entity, Id, MAX_CELESTIAL_ANGULAR_DIAMETER_DEGREES, MAX_ENTITIES, MAX_FOV_DEGREES,
+    Entity, Id, MAX_CELESTIAL_ANGULAR_DIAMETER_DEGREES, MAX_CLOUD_COVERAGE, MAX_CLOUD_DENSITY,
+    MAX_CLOUD_SHADOW_STRENGTH, MAX_CLOUD_WIND_SPEED, MAX_ENTITIES, MAX_FOV_DEGREES,
     MAX_HDRI_INTENSITY, MAX_HDRI_ROTATION_DEGREES, MAX_ILLUMINANCE, MAX_NAME_BYTES,
     MAX_PARENT_DEPTH, MAX_TIME_OF_DAY_SCALE, MAX_TIME_OF_DAY_TILT_DEGREES, SceneFile, TimeOfDay,
 };
@@ -189,6 +190,20 @@ fn check_values(entity: &Entity) -> Result<(), SceneFileProblem> {
         }
         if !(0.0..=MAX_HDRI_ROTATION_DEGREES).contains(&sky.rotation) {
             return Err(bad("an HdriSky Rotation outside 0 to 360 degrees"));
+        }
+    }
+    if let Some(clouds) = entity.clouds {
+        if !(0.0..=MAX_CLOUD_COVERAGE).contains(&clouds.coverage) {
+            return Err(bad("a Clouds Coverage outside 0 to 1"));
+        }
+        if !(0.0..=MAX_CLOUD_DENSITY).contains(&clouds.density) {
+            return Err(bad("a Clouds Density outside 0 to 2"));
+        }
+        if !(0.0..=MAX_CLOUD_WIND_SPEED).contains(&clouds.wind_speed) {
+            return Err(bad("a Clouds WindSpeed outside 0 to 100"));
+        }
+        if !(0.0..=MAX_CLOUD_SHADOW_STRENGTH).contains(&clouds.shadow_strength) {
+            return Err(bad("a Clouds ShadowStrength outside 0 to 1"));
         }
     }
     Ok(())

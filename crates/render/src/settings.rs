@@ -210,10 +210,19 @@ impl SkyBodies {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Clouds {
+    pub coverage: f32,
+    pub density: f32,
+    pub wind_speed: f32,
+    pub shadow_strength: f32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Environment {
     pub sun: Sun,
     pub celestial_bodies: SkyBodies,
+    pub clouds: Option<Clouds>,
     pub hdri_intensity: f32,
     pub hdri_rotation_degrees: f32,
 }

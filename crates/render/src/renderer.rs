@@ -38,6 +38,11 @@ use crate::{
             BLOOM_FORMAT, BloomParams, BloomResources, LensFlareParams, MAX_BLOOM_PASSES,
             ToneMapParams, bloom_mip_name, bloom_mip_sizes,
         },
+        clouds::{
+            CLOUD_WORKGROUP_SIZE, CloudError, CloudResources, CloudUniforms, DETAIL_SIZE,
+            NOISE_WORKGROUP_2D, NOISE_WORKGROUP_3D, SHADOW_EXTENT_KM, SHADOW_SIZE, SHAPE_SIZE,
+            WEATHER_SIZE, shadow_view_projection, should_reset_cloud_history,
+        },
         culling::{HiZBuild, IndirectList, hiz_mip_count},
         exposure::{ExposureParams, ExposureResources, HISTOGRAM_WORKGROUP_SIZE},
         gtao::{
@@ -46,8 +51,9 @@ use crate::{
         },
         ibl::{
             BRDF_LUT_SIZE, CAPTURE_SLICE_FACES, ENV_CUBE_FACES, ENV_CUBE_SIZE, EnvironmentMap,
-            IBL_WORKGROUP_SIZE, IblCadence, IblDirty, IblEnsureOutcome, IblEnvUpdate, IblError,
-            IblOpaqueBindings, IblSlice, SkyIblResources, env_cube_mip_size,
+            IBL_WORKGROUP_SIZE, IblCadence, IblCloudBindings, IblDirty, IblEnsureOutcome,
+            IblEnvUpdate, IblError, IblOpaqueBindings, IblSlice, SkyIblResources,
+            env_cube_mip_size,
         },
         shadows::{
             CascadeCullMode, ContactShadowParams, MAX_BEND_DISPATCHES, MAX_SHADOW_CASCADES,
@@ -73,7 +79,9 @@ use crate::{
     },
     resources::{CategoryUsage, GraphSnapshot, MemorySnapshot, ResourcesSnapshot},
     scene::{GpuScene, SceneError, SceneUpdate, TextureDefaults},
-    settings::{CascadeSettings, Environment, ExposureMode, RenderSettings, RenderSize, ViewMode},
+    settings::{
+        CascadeSettings, Clouds, Environment, ExposureMode, RenderSettings, RenderSize, ViewMode,
+    },
     shader::{ShaderError, Sources},
     timing::FrameQueries,
 };
@@ -132,6 +140,8 @@ enum DrawError {
     Gtao(#[from] GtaoError),
     #[error(transparent)]
     Stbn(#[from] StbnError),
+    #[error(transparent)]
+    Clouds(#[from] CloudError),
 }
 
 struct ShadowMapTargets {
@@ -289,6 +299,7 @@ pub(crate) struct DrawTarget<'t> {
     pub(crate) environment: &'t Environment,
     pub(crate) render_size: RenderSize,
     pub(crate) delta_seconds: f32,
+    pub(crate) simulation_delta_seconds: f32,
     pub(crate) reset_exposure: bool,
 }
 
@@ -313,6 +324,7 @@ struct GraphKey {
     auto_exposure: bool,
     bloom_mips: usize,
     lens_flare_enabled: bool,
+    clouds_enabled: bool,
 }
 
 struct ShadowMaskBindings<'a> {
@@ -342,6 +354,7 @@ struct ShadowGroupKey {
     shadow_mask: Option<usize>,
     contact: Option<PooledTextureId>,
     gtao: Option<usize>,
+    cloud_shadow: bool,
 }
 
 struct ShadowGroupBindings<'a> {
@@ -355,6 +368,9 @@ struct ShadowGroupBindings<'a> {
     atmosphere_uniforms: &'a wgpu::Buffer,
     gtao_key: Option<usize>,
     gtao_view: &'a wgpu::TextureView,
+    cloud_uniforms: &'a wgpu::Buffer,
+    cloud_shadow_active: bool,
+    cloud_shadow_view: &'a wgpu::TextureView,
 }
 
 #[derive(Clone, Copy)]
@@ -379,6 +395,8 @@ pub(crate) struct Renderer {
     shadow_cascade_groups: [wgpu::BindGroup; MAX_SHADOW_CASCADES],
     atmosphere_uniforms: wgpu::Buffer,
     atmosphere: AtmosphereResources,
+    cloud_uniforms: wgpu::Buffer,
+    clouds: CloudResources,
     ibl: SkyIblResources,
     gtao_uniforms: wgpu::Buffer,
     gtao_taa_uniforms: wgpu::Buffer,
@@ -392,7 +410,7 @@ pub(crate) struct Renderer {
     pool: TexturePool,
     exposure_histogram_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     bloom_groups: HashMap<(usize, PooledTextureId, bool), wgpu::BindGroup>,
-    lens_flare_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
+    lens_flare_groups: HashMap<(PooledTextureId, Option<usize>), wgpu::BindGroup>,
     tone_map_groups: HashMap<ToneMapGroupKey, wgpu::BindGroup>,
     copy_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     hiz_builds: HashMap<(PooledTextureId, PooledTextureId), HiZBuild>,
@@ -409,9 +427,13 @@ pub(crate) struct Renderer {
     gtao_taa_history: ScalarTaaHistory,
     shadow_frame_index: u32,
     gtao_frame_index: u32,
+    cloud_frame_index: u32,
+    cloud_wind_offset: Vec3,
     prev_view_projection: Option<Mat4>,
     prev_camera: Option<Camera>,
     prev_sun_dir: Option<Vec3>,
+    prev_clouds: Option<Clouds>,
+    prev_clouds_active: bool,
     prev_shadows_active: bool,
     prev_exposure_auto: bool,
     prev_contact_active: bool,
@@ -532,6 +554,12 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let cloud_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cloud uniforms"),
+            size: size_of::<CloudUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let gtao_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gtao uniforms"),
             size: size_of::<GtaoUniforms>() as u64,
@@ -580,6 +608,8 @@ impl Renderer {
             shadow_cascade_groups,
             atmosphere_uniforms,
             atmosphere: AtmosphereResources::default(),
+            cloud_uniforms,
+            clouds: CloudResources::default(),
             ibl: SkyIblResources::default(),
             gtao_uniforms,
             gtao_taa_uniforms,
@@ -610,9 +640,13 @@ impl Renderer {
             gtao_taa_history: ScalarTaaHistory::new("gtao taa history"),
             shadow_frame_index: 0,
             gtao_frame_index: 0,
+            cloud_frame_index: 0,
+            cloud_wind_offset: Vec3::ZERO,
             prev_view_projection: None,
             prev_camera: None,
             prev_sun_dir: None,
+            prev_clouds: None,
+            prev_clouds_active: false,
             prev_shadows_active: false,
             prev_exposure_auto: false,
             prev_contact_active: false,
@@ -780,10 +814,12 @@ impl Renderer {
         self.shadow_taa_history.release(&mut self.memory, last_submitted);
         self.gtao_taa_history.release(&mut self.memory, last_submitted);
         self.atmosphere.release(&mut self.memory, last_submitted);
+        self.clouds.release(&mut self.memory, last_submitted);
         self.ibl.release(&mut self.memory, last_submitted);
         self.gtao.release(&mut self.memory, last_submitted);
         self.stbn.release(&mut self.memory, last_submitted);
         self.tone_map_groups.clear();
+        self.lens_flare_groups.clear();
         self.gtao_prefilter_groups.clear();
         self.gtao_main_groups.clear();
         self.gtao_taa_groups.clear();
@@ -793,6 +829,8 @@ impl Renderer {
         self.prev_view_projection = None;
         self.prev_camera = None;
         self.prev_sun_dir = None;
+        self.prev_clouds = None;
+        self.prev_clouds_active = false;
         self.prev_shadows_active = false;
         self.prev_gtao_active = false;
         self.capture.cancel_on_loss(&mut self.memory)
@@ -953,6 +991,7 @@ impl Renderer {
             self.shadow_mask_groups.clear();
             self.gtao_main_groups.clear();
             self.tone_map_groups.clear();
+            self.lens_flare_groups.clear();
         }
         let atmosphere_created = self.atmosphere.ensure(
             gpu,
@@ -960,7 +999,11 @@ impl Renderer {
             &self.layouts,
             &self.atmosphere_uniforms,
         )?;
-        let ibl_outcome = if let Some(sky_view) = self.atmosphere.sky_view_view() {
+        let clouds_noise_created = self.clouds.ensure_noise(gpu, &mut self.memory)?;
+        let ibl_outcome = if let Some(sky_view) = self.atmosphere.sky_view_view()
+            && let Some(transmittance_view) = self.atmosphere.transmittance_view()
+            && let Some(cloud_noise) = self.clouds.noise()
+        {
             self.ibl.ensure(
                 gpu,
                 &mut self.memory,
@@ -968,26 +1011,128 @@ impl Renderer {
                 &self.layouts,
                 &self.atmosphere_uniforms,
                 sky_view,
-                atmosphere_created,
+                atmosphere_created || clouds_noise_created,
+                &IblCloudBindings {
+                    uniforms: &self.cloud_uniforms,
+                    shape_view: &cloud_noise.shape_view,
+                    weather_view: &cloud_noise.weather_view,
+                    transmittance_view,
+                    repeat_sampler: &cloud_noise.repeat_sampler,
+                },
             )?
         } else {
             IblEnsureOutcome { targets_created: false, equirect_changed: false }
         };
-        if (atmosphere_created || ibl_outcome.targets_created || ibl_outcome.equirect_changed)
-            && let Some((equirect_view, equirect_sampler)) = self.ibl.equirect_binding()
+        if atmosphere_created || ibl_outcome.targets_created || clouds_noise_created {
+            self.shadow_groups.clear();
+            self.lens_flare_groups.clear();
+        }
+        let equirect = self.ibl.is_equirectangular();
+        let clouds_active = view_mode == ViewMode::Lit && !equirect && environment.clouds.is_some();
+        let cloud_write_index = (self.cloud_frame_index & 1) as usize;
+        let cloud_read_index = cloud_write_index ^ 1;
+        let cloud_targets_created = if clouds_active {
+            let created = self.clouds.ensure_targets(
+                gpu,
+                &mut self.memory,
+                self.submissions.last_submitted(),
+                width,
+                height,
+            )?;
+            if created {
+                self.shadow_groups.clear();
+                self.lens_flare_groups.clear();
+            }
+            created
+        } else {
+            false
+        };
+        if let Some(clouds_cfg) = environment.clouds
+            && clouds_active
         {
+            let wind_dir = Vec3::new(0.85, 0.0, 0.526_782_7);
+            self.cloud_wind_offset +=
+                wind_dir * (clouds_cfg.wind_speed * target.simulation_delta_seconds.max(0.0));
+            let cloud_reset = should_reset_cloud_history(
+                self.clouds.history_needs_reset || cloud_targets_created || target.reset_exposure,
+                self.prev_clouds_active,
+                self.prev_camera.as_ref(),
+                target.camera,
+                self.prev_clouds,
+                clouds_cfg,
+                self.prev_sun_dir,
+                sun_dir,
+            );
+            self.clouds.history_needs_reset = false;
+            let prev_vp = if cloud_reset {
+                view_projection
+            } else {
+                self.prev_view_projection.unwrap_or(view_projection)
+            };
+            let (trace_size, history_size) = self
+                .clouds
+                .targets()
+                .map_or(([1, 1], [1, 1]), |targets| (targets.trace_size, targets.half_size));
+            let shadow_vp = shadow_view_projection(
+                target.camera.position,
+                sun_dir,
+                SHADOW_EXTENT_KM,
+                SHADOW_SIZE,
+            );
+            let cloud_uniforms = CloudUniforms {
+                inv_view_projection: inv_view_projection.to_cols_array_2d(),
+                prev_view_projection: prev_vp.to_cols_array_2d(),
+                shadow_view_projection: shadow_vp.to_cols_array_2d(),
+                camera_position: target.camera.position.to_array(),
+                camera_altitude_km: altitude_km,
+                sun_direction: sun_dir.normalize_or(Vec3::Y).to_array(),
+                coverage: clouds_cfg.coverage,
+                solar_irradiance: solar_irradiance.max(Vec3::ZERO).to_array(),
+                density: clouds_cfg.density,
+                wind_offset: self.cloud_wind_offset.to_array(),
+                shadow_strength: clouds_cfg.shadow_strength,
+                trace_size,
+                history_size,
+                full_size: [width, height],
+                frame_index: self.cloud_frame_index,
+                reset_history: u32::from(cloud_reset),
+                enabled: 1,
+                shadow_extent_km: SHADOW_EXTENT_KM,
+                _pad: [0; 2],
+            };
+            gpu.queue.write_buffer(&self.cloud_uniforms, 0, bytemuck::bytes_of(&cloud_uniforms));
+        } else {
+            let disabled = CloudUniforms {
+                shadow_view_projection: Mat4::IDENTITY.to_cols_array_2d(),
+                shadow_extent_km: SHADOW_EXTENT_KM,
+                ..CloudUniforms::zeroed()
+            };
+            gpu.queue.write_buffer(&self.cloud_uniforms, 0, bytemuck::bytes_of(&disabled));
+        }
+        if (atmosphere_created
+            || ibl_outcome.targets_created
+            || ibl_outcome.equirect_changed
+            || clouds_noise_created
+            || clouds_active
+            || self.prev_clouds_active)
+            && let Some((equirect_view, equirect_sampler)) = self.ibl.equirect_binding()
+            && let Some(cloud_noise) = self.clouds.noise()
+        {
+            let cloud_view = if clouds_active && let Some(cloud_targets) = self.clouds.targets() {
+                &cloud_targets.history_views[cloud_write_index]
+            } else {
+                &cloud_noise.fallback_cloud_view
+            };
             self.atmosphere.update_sky_pass(
                 &gpu.device,
                 &self.layouts.sky_pass,
                 &self.atmosphere_uniforms,
                 equirect_view,
                 equirect_sampler,
+                cloud_view,
+                &cloud_noise.clamp_sampler,
             );
         }
-        if atmosphere_created || ibl_outcome.targets_created {
-            self.shadow_groups.clear();
-        }
-        let equirect = self.ibl.is_equirectangular();
         let uniforms = frame_uniforms(
             target.camera,
             settings,
@@ -1028,6 +1173,8 @@ impl Renderer {
             solar_irradiance,
             environment.hdri_intensity,
             environment.hdri_rotation_degrees,
+            clouds_active.then_some(environment.clouds).flatten(),
+            self.cloud_wind_offset,
             ibl_cadence,
         );
         let temporal_frame = self.shadow_frame_index % 64;
@@ -1279,6 +1426,9 @@ impl Renderer {
         let shadow_mask_group = OnceCell::new();
         let shadow_taa_group = OnceCell::new();
         let shadow_group = OnceCell::new();
+        let cloud_shadow_group = OnceCell::new();
+        let cloud_trace_group = OnceCell::new();
+        let cloud_reproject_group = OnceCell::new();
         let limits = GraphLimits {
             max_dimension: gpu.device.limits().max_texture_dimension_2d,
             max_array_layers: gpu.device.limits().max_texture_array_layers,
@@ -1354,6 +1504,12 @@ impl Renderer {
         let shadow_mask_cell = &shadow_mask_group;
         let shadow_taa_cell = &shadow_taa_group;
         let shadow_cell = &shadow_group;
+        let cloud_shadow_cell = &cloud_shadow_group;
+        let cloud_trace_cell = &cloud_trace_group;
+        let cloud_reproject_cell = &cloud_reproject_group;
+        let cloud_sizes = clouds_active
+            .then(|| self.clouds.targets().map(|targets| (targets.trace_size, targets.half_size)))
+            .flatten();
         let viewport = letterbox(size, window);
         let opaque_reads: Vec<_> = contact_shadows.into_iter().collect();
         let depth_normals_reads: Vec<_> = depth_normals.into_iter().collect();
@@ -1607,6 +1763,27 @@ impl Renderer {
                     },
                 );
             }
+            if clouds_active {
+                graph.compute(
+                    ComputePassDesc {
+                        marker: profiler::marker!("CloudShadow", shadows_and_depth),
+                        reads: &[],
+                        writes: &[],
+                    },
+                    move |pass, _| {
+                        let Some(group) = cloud_shadow_cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.cloud_shadow);
+                        pass.set_bind_group(0, group, &[]);
+                        pass.dispatch_workgroups(
+                            SHADOW_SIZE.div_ceil(CLOUD_WORKGROUP_SIZE),
+                            SHADOW_SIZE.div_ceil(CLOUD_WORKGROUP_SIZE),
+                            1,
+                        );
+                    },
+                );
+            }
             graph.render(
                 RenderPassDesc {
                     marker: profiler::marker!("OpaquePass", opaque),
@@ -1629,6 +1806,46 @@ impl Renderer {
                 },
             );
             if view_mode == ViewMode::Lit {
+                if let Some((trace_size, half_size)) = cloud_sizes {
+                    graph.compute(
+                        ComputePassDesc {
+                            marker: profiler::marker!("CloudTrace", other),
+                            reads: &[depth],
+                            writes: &[],
+                        },
+                        move |pass, _| {
+                            let Some(group) = cloud_trace_cell.get() else {
+                                return;
+                            };
+                            pass.set_pipeline(&pipelines.cloud_trace);
+                            pass.set_bind_group(0, group, &[]);
+                            pass.dispatch_workgroups(
+                                trace_size[0].div_ceil(CLOUD_WORKGROUP_SIZE),
+                                trace_size[1].div_ceil(CLOUD_WORKGROUP_SIZE),
+                                1,
+                            );
+                        },
+                    );
+                    graph.compute(
+                        ComputePassDesc {
+                            marker: profiler::marker!("CloudReproject", other),
+                            reads: &[],
+                            writes: &[],
+                        },
+                        move |pass, _| {
+                            let Some(group) = cloud_reproject_cell.get() else {
+                                return;
+                            };
+                            pass.set_pipeline(&pipelines.cloud_reproject);
+                            pass.set_bind_group(0, group, &[]);
+                            pass.dispatch_workgroups(
+                                half_size[0].div_ceil(CLOUD_WORKGROUP_SIZE),
+                                half_size[1].div_ceil(CLOUD_WORKGROUP_SIZE),
+                                1,
+                            );
+                        },
+                    );
+                }
                 graph.render(
                     RenderPassDesc {
                         marker: profiler::marker!("SkyPass", other),
@@ -1805,7 +2022,7 @@ impl Renderer {
         for id in self.pool.drain_freed() {
             self.exposure_histogram_groups.remove(&id);
             self.bloom_groups.retain(|&(_, tex_id, _), _| tex_id != id);
-            self.lens_flare_groups.remove(&id);
+            self.lens_flare_groups.retain(|&(tex_id, _), _| tex_id != id);
             self.tone_map_groups.retain(|key, _| {
                 key.scene != id && key.bloom != Some(id) && key.lens_flare != Some(id)
             });
@@ -1962,7 +2179,14 @@ impl Renderer {
         }
         if let Some(ibl) = self.ibl.opaque_bindings()
             && let Some(aerial_view) = self.atmosphere.aerial_view()
+            && let Some(cloud_noise) = self.clouds.noise()
         {
+            let cloud_shadow_view =
+                if clouds_active && let Some(cloud_targets) = self.clouds.targets() {
+                    &cloud_targets.shadow_view
+                } else {
+                    &cloud_noise.fallback_shadow_view
+                };
             let group = cached_shadow_group(
                 &mut self.shadow_groups,
                 &gpu.device,
@@ -1978,9 +2202,140 @@ impl Renderer {
                     atmosphere_uniforms: &self.atmosphere_uniforms,
                     gtao_key,
                     gtao_view,
+                    cloud_uniforms: &self.cloud_uniforms,
+                    cloud_shadow_active: clouds_active,
+                    cloud_shadow_view,
                 },
             );
             shadow_group.get_or_init(|| group);
+        }
+        if clouds_active
+            && let Some(cloud_noise) = self.clouds.noise()
+            && let Some(cloud_targets) = self.clouds.targets()
+            && let Some(transmittance_view) = self.atmosphere.transmittance_view()
+            && let Some(sky_view) = self.atmosphere.sky_view_view()
+            && let Some(stbn_scalar) = self.stbn.scalar_view()
+            && let Some(depth_pooled) = plan.slot(depth).and_then(|slot| views.get(slot))
+        {
+            let shadow_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud shadow"),
+                layout: &self.layouts.cloud_shadow,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.cloud_uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&cloud_noise.shape_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&cloud_noise.detail_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&cloud_noise.weather_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(&cloud_noise.repeat_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&cloud_targets.shadow_view),
+                    },
+                ],
+            });
+            cloud_shadow_group.get_or_init(|| shadow_bg);
+
+            let trace_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud trace"),
+                layout: &self.layouts.cloud_trace,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.cloud_uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&cloud_noise.shape_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&cloud_noise.detail_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&cloud_noise.weather_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(transmittance_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(sky_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: self.atmosphere_uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(&depth_pooled.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::TextureView(stbn_scalar),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: wgpu::BindingResource::Sampler(&cloud_noise.repeat_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: wgpu::BindingResource::Sampler(&cloud_noise.clamp_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 11,
+                        resource: wgpu::BindingResource::TextureView(&cloud_targets.trace_view),
+                    },
+                ],
+            });
+            cloud_trace_group.get_or_init(|| trace_bg);
+
+            let reproject_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud reproject"),
+                layout: &self.layouts.cloud_reproject,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.cloud_uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&cloud_targets.trace_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(
+                            &cloud_targets.history_views[cloud_read_index],
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&cloud_noise.clamp_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(
+                            &cloud_targets.history_views[cloud_write_index],
+                        ),
+                    },
+                ],
+            });
+            cloud_reproject_group.get_or_init(|| reproject_bg);
         }
         if let Some(hiz) = hiz
             && let Some(depth_pooled) = plan.slot(depth).and_then(|slot| views.get(slot))
@@ -2056,13 +2411,25 @@ impl Renderer {
                 bloom_pass_groups[slot].get_or_init(|| group);
             }
         }
-        if lens_flare_active && let Some(pooled) = depth_pooled {
+        if lens_flare_active
+            && let Some(pooled) = depth_pooled
+            && let Some(cloud_noise) = self.clouds.noise()
+        {
+            let (cloud_key, cloud_view) =
+                if clouds_active && let Some(cloud_targets) = self.clouds.targets() {
+                    (Some(cloud_write_index), &cloud_targets.history_views[cloud_write_index])
+                } else {
+                    (None, &cloud_noise.fallback_cloud_view)
+                };
             let group = cached_lens_flare_group(
                 &mut self.lens_flare_groups,
                 &gpu.device,
                 &self.layouts.lens_flare,
                 &self.bloom,
                 pooled,
+                cloud_key,
+                cloud_view,
+                &cloud_noise.clamp_sampler,
             );
             lens_flare_group.get_or_init(|| group);
         }
@@ -2109,6 +2476,7 @@ impl Renderer {
             auto_exposure,
             bloom_mips: bloom_mips.len(),
             lens_flare_enabled: lens_flare_active,
+            clouds_enabled: clouds_active,
         };
         if self.graph_cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
             let (textures, passes) = graph.describe(&plan);
@@ -2150,6 +2518,17 @@ impl Renderer {
             None => None,
         };
         let mut queries = queries;
+        if clouds_active && self.clouds.noise_dirty {
+            record_cloud_noise_passes(
+                &gpu.device,
+                encoder,
+                queries.as_deref_mut(),
+                &self.layouts,
+                pipelines,
+                &self.clouds,
+            );
+            self.clouds.noise_dirty = false;
+        }
         if atmosphere_dirty.any() {
             record_atmosphere_passes(
                 encoder,
@@ -2184,9 +2563,14 @@ impl Renderer {
         self.prev_view_projection = Some(view_projection);
         self.prev_camera = Some(*target.camera);
         self.prev_sun_dir = Some(sun_dir);
+        self.prev_clouds = environment.clouds;
+        self.prev_clouds_active = clouds_active;
         self.prev_shadows_active = shadows_active;
         self.prev_contact_active = contact_active;
         self.prev_gtao_active = gtao_active;
+        if clouds_active {
+            self.cloud_frame_index = self.cloud_frame_index.wrapping_add(1);
+        }
         if shadows_active {
             self.shadow_taa_history.advance();
             self.shadow_frame_index = self.shadow_frame_index.wrapping_add(1);
@@ -2235,6 +2619,8 @@ impl Renderer {
                     self.working_sources = Some(sources);
                     self.shader_error = None;
                     self.atmosphere.invalidate();
+                    self.clouds.noise_dirty = true;
+                    self.clouds.history_needs_reset = true;
                     self.ibl.invalidate_all();
                     self.shadow_taa_history.invalidate();
                     self.gtao_taa_history.invalidate();
@@ -2256,12 +2642,82 @@ impl Drop for Renderer {
     fn drop(&mut self) {
         let last_submitted = self.submissions.last_submitted();
         self.atmosphere.release(&mut self.memory, last_submitted);
+        self.clouds.release(&mut self.memory, last_submitted);
         self.ibl.release(&mut self.memory, last_submitted);
         self.gtao.release(&mut self.memory, last_submitted);
         self.cached_shadow_map.release(&mut self.memory, last_submitted);
         self.shadow_taa_history.release(&mut self.memory, last_submitted);
         self.gtao_taa_history.release(&mut self.memory, last_submitted);
     }
+}
+
+fn record_cloud_noise_passes(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    mut queries: Option<&mut FrameQueries>,
+    layouts: &Layouts,
+    pipelines: &Pipelines,
+    clouds: &CloudResources,
+) {
+    let Some(noise) = clouds.noise() else {
+        return;
+    };
+    let shape_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("cloud noise shape"),
+        layout: &layouts.cloud_noise_3d,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&noise.shape_view),
+        }],
+    });
+    dispatch_compute_pass(
+        encoder,
+        queries.as_deref_mut(),
+        profiler::marker!("CloudNoiseShape", other),
+        &pipelines.cloud_noise_shape,
+        &shape_group,
+        [
+            SHAPE_SIZE.div_ceil(NOISE_WORKGROUP_3D),
+            SHAPE_SIZE.div_ceil(NOISE_WORKGROUP_3D),
+            SHAPE_SIZE.div_ceil(NOISE_WORKGROUP_3D),
+        ],
+    );
+    let detail_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("cloud noise detail"),
+        layout: &layouts.cloud_noise_3d,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&noise.detail_view),
+        }],
+    });
+    dispatch_compute_pass(
+        encoder,
+        queries.as_deref_mut(),
+        profiler::marker!("CloudNoiseDetail", other),
+        &pipelines.cloud_noise_detail,
+        &detail_group,
+        [
+            DETAIL_SIZE.div_ceil(NOISE_WORKGROUP_3D),
+            DETAIL_SIZE.div_ceil(NOISE_WORKGROUP_3D),
+            DETAIL_SIZE.div_ceil(NOISE_WORKGROUP_3D),
+        ],
+    );
+    let weather_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("cloud noise weather"),
+        layout: &layouts.cloud_noise_2d,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&noise.weather_view),
+        }],
+    });
+    dispatch_compute_pass(
+        encoder,
+        queries,
+        profiler::marker!("CloudNoiseWeather", other),
+        &pipelines.cloud_noise_weather,
+        &weather_group,
+        [WEATHER_SIZE.div_ceil(NOISE_WORKGROUP_2D), WEATHER_SIZE.div_ceil(NOISE_WORKGROUP_2D), 1],
+    );
 }
 
 fn record_atmosphere_passes(
@@ -2621,6 +3077,14 @@ fn create_shadow_bind_group(
                 binding: 9,
                 resource: wgpu::BindingResource::TextureView(bindings.gtao_view),
             },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: bindings.cloud_uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: wgpu::BindingResource::TextureView(bindings.cloud_shadow_view),
+            },
         ],
     })
 }
@@ -2672,6 +3136,7 @@ fn cached_shadow_group(
         shadow_mask: bindings.shadow_mask_key,
         contact: bindings.contact_id,
         gtao: bindings.gtao_key,
+        cloud_shadow: bindings.cloud_shadow_active,
     };
     groups.entry(key).or_insert_with(|| create_shadow_bind_group(device, layout, &bindings)).clone()
 }
@@ -2881,14 +3346,17 @@ fn cached_bloom_group(
 }
 
 fn cached_lens_flare_group(
-    groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
+    groups: &mut HashMap<(PooledTextureId, Option<usize>), wgpu::BindGroup>,
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     bloom: &BloomResources,
     depth: &PooledView,
+    cloud_key: Option<usize>,
+    cloud_view: &wgpu::TextureView,
+    cloud_sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     groups
-        .entry(depth.id)
+        .entry((depth.id, cloud_key))
         .or_insert_with(|| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("lens flare"),
@@ -2901,6 +3369,14 @@ fn cached_lens_flare_group(
                     wgpu::BindGroupEntry {
                         binding: 1,
                         resource: wgpu::BindingResource::TextureView(&depth.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(cloud_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(cloud_sampler),
                     },
                 ],
             })

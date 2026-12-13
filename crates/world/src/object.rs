@@ -1,6 +1,6 @@
 use std::{collections::HashMap, fmt};
 
-use assets::scene::Id;
+use assets::scene::{Clouds, Id};
 
 use crate::transform::Transform;
 
@@ -85,6 +85,12 @@ impl World {
                 model: *model,
             })
             .collect()
+    }
+
+    #[must_use]
+    pub fn clouds(&self) -> Option<Clouds> {
+        let mut query = self.entities.query::<(&Id, &Clouds)>();
+        query.iter().min_by_key(|(id, _)| **id).map(|(_, clouds)| *clouds)
     }
 }
 

@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     project::Project,
     registry::{AssetRegistry, MetaPolicy},
-    scene::{CelestialBody, MAX_ENTITIES, MAX_PARENT_DEPTH, TimeOfDay},
+    scene::{CelestialBody, Clouds, MAX_ENTITIES, MAX_PARENT_DEPTH, TimeOfDay},
     test_dir::TempDir,
 };
 
@@ -270,6 +270,54 @@ fn read_rejects_bad_scenes() {
             |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
         ),
         (
+            "clouds coverage negative",
+            scene(&[entity(
+                1,
+                "Clouds:\n  Coverage: -0.1\n  Density: 1.0\n  WindSpeed: 10.0\n  ShadowStrength: 0.5",
+            )]),
+            |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
+        ),
+        (
+            "clouds coverage above 1",
+            scene(&[entity(
+                1,
+                "Clouds:\n  Coverage: 1.1\n  Density: 1.0\n  WindSpeed: 10.0\n  ShadowStrength: 0.5",
+            )]),
+            |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
+        ),
+        (
+            "clouds coverage NaN",
+            scene(&[entity(
+                1,
+                "Clouds:\n  Coverage: .nan\n  Density: 1.0\n  WindSpeed: 10.0\n  ShadowStrength: 0.5",
+            )]),
+            |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
+        ),
+        (
+            "clouds density above 2",
+            scene(&[entity(
+                1,
+                "Clouds:\n  Coverage: 0.5\n  Density: 2.1\n  WindSpeed: 10.0\n  ShadowStrength: 0.5",
+            )]),
+            |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
+        ),
+        (
+            "clouds wind speed above 100",
+            scene(&[entity(
+                1,
+                "Clouds:\n  Coverage: 0.5\n  Density: 1.0\n  WindSpeed: 100.1\n  ShadowStrength: 0.5",
+            )]),
+            |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
+        ),
+        (
+            "clouds shadow strength Inf",
+            scene(&[entity(
+                1,
+                "Clouds:\n  Coverage: 0.5\n  Density: 1.0\n  WindSpeed: 10.0\n  ShadowStrength: .inf",
+            )]),
+            |error| invalid(error, |problem| matches!(problem, SceneFileProblem::BadValue { .. })),
+        ),
+        (
             "time of day unknown hours field",
             format!(
                 "SceneId: {SCENE_ID}\nSceneName: Hall\nTimeOfDay:\n  Hours: 12\n  Scale: 0\n  Tilt: 23.4\nEntities: []\n"
@@ -468,6 +516,22 @@ fn celestial_body_round_trips_through_yaml() {
         Some(CelestialBody { angular_diameter: 0.533 })
     );
     let yaml = loaded.file.to_yaml().expect("serializing celestial body failed");
+    assert_eq!(yaml, text);
+}
+
+#[test]
+fn clouds_round_trips_through_yaml() {
+    let fixture = Fixture::new();
+    let text = scene(&[entity(
+        1,
+        "Tag: Clouds\nClouds:\n  Coverage: 0.48\n  Density: 1.0\n  WindSpeed: 15.0\n  ShadowStrength: 0.85",
+    )]);
+    let loaded = fixture.read(text.as_bytes()).expect("reading clouds scene failed");
+    assert_eq!(
+        loaded.file.entities[0].clouds,
+        Some(Clouds { coverage: 0.48, density: 1.0, wind_speed: 15.0, shadow_strength: 0.85 })
+    );
+    let yaml = loaded.file.to_yaml().expect("serializing clouds failed");
     assert_eq!(yaml, text);
 }
 

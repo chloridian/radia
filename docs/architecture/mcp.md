@@ -43,6 +43,7 @@ The server only accepts requests that look like a local agent's.
 | `set_cvars`, `reset_cvars` | Sets console variables on the Session layer as one validated batch, or clears Session (and User with `user: true`). Returns a `ChangeId` |
 | `set_render_size` | Renders at a fixed `width` and `height` (both or neither, each 256 to 4096) or follows the window when both are omitted; `r.render_scale` still applies. Returns a `ChangeId` |
 | `set_time_of_day` | Sets the scene's time-of-day clock `hours` (0 to 24) and/or `scale` in game-minutes per real second (-1440 to 1440; 0 pauses), initializing default tilt (`23.4°`) when the scene has none. Returns a `ChangeId` |
+| `set_time_frozen` | Freezes (`frozen: true`) or unfreezes (`frozen: false`) simulation time (cloud wind and time-of-day progression) for deterministic captures without clobbering the scene clock. Returns a `ChangeId` |
 | `list_scenes` | Lists the open project's scene names and paths (1 to 100 per page) |
 | `open_scene` | Opens a scene by project `name` (including `"test"`) or `.scn` `path` inside the project. Pass `wait: true` to wait for loading to finish within `WAIT_LIMIT` |
 | `list_objects` | Lists objects with their transforms, mesh keys and material keys, 1 to 100 per page |
@@ -71,7 +72,7 @@ Every tool failure is a `ToolError`. Its message starts with a stable code.
 | `scene_loading` | The operation can't start while a scene is still loading |
 | `superseded` | A newer `open_scene` request replaced this one before it finished |
 | `window_hidden` | The capture's target frame can't be reached while the window is hidden |
-| `benchmark_running` | A benchmark is running. `open_scene`, `capture`, `start_recording`, `stop_recording`, `set_camera`, `set_cvars`, `reset_cvars`, `set_render_size`, `set_time_of_day`, `set_environment` and `start_benchmark` return it |
+| `benchmark_running` | A benchmark is running. `open_scene`, `capture`, `start_recording`, `stop_recording`, `set_camera`, `set_cvars`, `reset_cvars`, `set_render_size`, `set_time_of_day`, `set_time_frozen`, `set_environment` and `start_benchmark` return it |
 | `no_working_shaders` | No shader has compiled yet |
 | `shader_error` | The current shaders don't compile |
 | `device_lost` | The GPU device was lost |

@@ -14,6 +14,7 @@ use super::{ALL, compile::compile_all, sources::slangc};
 use crate::{
     passes::{
         bloom::{BloomParams, LensFlareParams, ToneMapParams},
+        clouds::CloudUniforms,
         culling::{CullParams, DrawIndexedIndirectArgs, GpuCullObject, GpuMeshSpan},
         exposure::{ExposureParams, ExposureState},
         gtao::GtaoUniforms,
@@ -274,6 +275,29 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
                 aureole_g,
                 celestial_body_count,
                 celestial_bodies
+            }),
+        ),
+        (
+            "CloudUniforms",
+            layout!(CloudUniforms {
+                inv_view_projection,
+                prev_view_projection,
+                shadow_view_projection,
+                camera_position,
+                camera_altitude_km,
+                sun_direction,
+                coverage,
+                solar_irradiance,
+                density,
+                wind_offset,
+                shadow_strength,
+                trace_size,
+                history_size,
+                full_size,
+                frame_index,
+                reset_history,
+                enabled,
+                shadow_extent_km
             }),
         ),
         (

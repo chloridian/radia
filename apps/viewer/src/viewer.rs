@@ -16,10 +16,11 @@ use mcp::{
 };
 use profiler::Profiler;
 use render::{
-    AdapterSummary, Begin, Camera, Capabilities, CloseOutcome, DeviceGeneration, EnvironmentMap,
-    Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output, ProfilerWindowUpdate,
-    RENDER_SIDE, Ready, RenderSize, RenderStart, RenderThread, ResourcesSnapshot, SendFailure,
-    SkyBodies, SurfaceReply, SurfaceSize, ThreadExit, ToRender, WakeMain, time_of_day_hours_at,
+    AdapterSummary, Begin, Camera, Capabilities, CloseOutcome, Clouds, DeviceGeneration,
+    EnvironmentMap, Frame, FrameDone, FrameId, FrameOutcome, FromRender, NotReady, Output,
+    ProfilerWindowUpdate, RENDER_SIDE, Ready, RenderSize, RenderStart, RenderThread,
+    ResourcesSnapshot, SendFailure, SkyBodies, SurfaceReply, SurfaceSize, ThreadExit, ToRender,
+    WakeMain, time_of_day_hours_at,
 };
 #[cfg(debug_assertions)]
 use render::{ShaderCheck, ShaderCheckError};
@@ -92,11 +93,6 @@ impl TimeOfDayClock {
             Self::Override { hours, scale, tilt } => (hours, scale, tilt),
         }
     }
-
-    fn snapshot_override(self, unix_secs_utc: f64) -> Self {
-        let (hours, scale, tilt) = self.resolve(unix_secs_utc);
-        Self::Override { hours, scale, tilt }
-    }
 }
 
 #[cfg(debug_assertions)]
@@ -134,9 +130,12 @@ pub struct Viewer {
     scene_celestial_bodies: SkyBodies,
     scene_default_time_of_day: Option<TimeOfDay>,
     scene_time_of_day: Option<TimeOfDayClock>,
+    time_frozen: bool,
+    frozen_time_of_day_hours: Option<f32>,
     last_nonzero_time_scale: f32,
     last_time_of_day_step: Option<Instant>,
     benchmark_saved_time_of_day: Option<Option<TimeOfDayClock>>,
+    benchmark_saved_time_frozen: Option<(bool, Option<f32>)>,
     scene_picker: ScenePickerState,
     folder_picker: FolderPicker,
     wake: WakeMain,
@@ -254,9 +253,12 @@ impl Viewer {
             scene_celestial_bodies: SkyBodies::DefaultSun,
             scene_default_time_of_day: None,
             scene_time_of_day: None,
+            time_frozen: false,
+            frozen_time_of_day_hours: None,
             last_nonzero_time_scale: 1.0,
             last_time_of_day_step: None,
             benchmark_saved_time_of_day: None,
+            benchmark_saved_time_frozen: None,
             scene_picker,
             folder_picker: FolderPicker::default(),
             wake,
@@ -574,8 +576,11 @@ impl Viewer {
                 cvars: &mut self.cvars,
                 render_size: &mut self.render_size,
                 scene_time_of_day: &mut self.scene_time_of_day,
+                time_frozen: &mut self.time_frozen,
+                frozen_time_of_day_hours: &mut self.frozen_time_of_day_hours,
                 last_time_of_day_step: &mut self.last_time_of_day_step,
                 benchmark_saved_time_of_day: &mut self.benchmark_saved_time_of_day,
+                benchmark_saved_time_frozen: &mut self.benchmark_saved_time_frozen,
                 frames: &mut self.frames,
                 last_step: &mut self.last_step,
                 reset_exposure: &mut self.reset_exposure,
@@ -660,8 +665,15 @@ impl Viewer {
         self.advance_time_of_day(now);
         let mut environment = self.cvars.settings().environment;
         environment.celestial_bodies = self.scene_celestial_bodies;
+        environment.clouds = self.world.clouds().map(|clouds| Clouds {
+            coverage: clouds.coverage,
+            density: clouds.density,
+            wind_speed: clouds.wind_speed,
+            shadow_strength: clouds.shadow_strength,
+        });
         if let Some(clock) = self.scene_time_of_day {
-            let (hours, _, tilt) = clock.resolve(current_unix_secs_utc());
+            let (hours, _, tilt) =
+                resolve_time_of_day(clock, self.frozen_time_of_day_hours, current_unix_secs_utc());
             scene_environment::apply_time_of_day(&mut environment, hours, tilt);
         }
         let delta_seconds = if self.benchmark.is_running() {
@@ -675,6 +687,13 @@ impl Viewer {
             self.last_frame_instant = Some(now);
             elapsed
         };
+        let simulation_delta_seconds = if self.benchmark.is_running() {
+            BENCHMARK_FRAME_STEP_SECONDS
+        } else if self.time_frozen {
+            0.0
+        } else {
+            delta_seconds
+        };
         let reset_exposure = mem::take(&mut self.reset_exposure);
         let frame = Frame {
             frame: ready.frame,
@@ -686,6 +705,7 @@ impl Viewer {
             render_size: self.render_size,
             environment,
             delta_seconds,
+            simulation_delta_seconds,
             reset_exposure,
             scene,
             overlay,
@@ -709,7 +729,11 @@ impl Viewer {
                 has_scene_clock: false,
             },
             |clock| {
-                let (hours, scale, _) = clock.resolve(current_unix_secs_utc());
+                let (hours, scale, _) = resolve_time_of_day(
+                    clock,
+                    self.frozen_time_of_day_hours,
+                    current_unix_secs_utc(),
+                );
                 TimeOfDayPanelState {
                     hours,
                     scale,
@@ -854,8 +878,11 @@ impl Viewer {
                 match apply_time_of_day_change(
                     &mut self.scene_time_of_day,
                     &mut self.last_time_of_day_step,
+                    self.time_frozen,
+                    &mut self.frozen_time_of_day_hours,
                     hours,
                     scale,
+                    current_unix_secs_utc(),
                 ) {
                     Ok(()) => {
                         if hours.is_some() {
@@ -880,8 +907,11 @@ impl Viewer {
                 if let Err(error) = apply_time_of_day_change(
                     &mut self.scene_time_of_day,
                     &mut self.last_time_of_day_step,
+                    self.time_frozen,
+                    &mut self.frozen_time_of_day_hours,
                     None,
                     Some(resume_scale),
+                    current_unix_secs_utc(),
                 ) {
                     warn!(%error, "time of day wasn't resumed");
                 }
@@ -1011,6 +1041,8 @@ impl Viewer {
             loader,
             render_size,
             scene_time_of_day,
+            time_frozen,
+            frozen_time_of_day_hours,
             last_time_of_day_step,
             reset_exposure,
         ) = (
@@ -1019,6 +1051,8 @@ impl Viewer {
             &self.loader,
             &mut self.render_size,
             &mut self.scene_time_of_day,
+            &mut self.time_frozen,
+            &mut self.frozen_time_of_day_hours,
             &mut self.last_time_of_day_step,
             &mut self.reset_exposure,
         );
@@ -1043,10 +1077,29 @@ impl Viewer {
                 Ok(())
             }
             &Change::TimeOfDay { hours, scale } => {
-                apply_time_of_day_change(scene_time_of_day, last_time_of_day_step, hours, scale)?;
+                apply_time_of_day_change(
+                    scene_time_of_day,
+                    last_time_of_day_step,
+                    *time_frozen,
+                    frozen_time_of_day_hours,
+                    hours,
+                    scale,
+                    current_unix_secs_utc(),
+                )?;
                 if hours.is_some() {
                     *reset_exposure = true;
                 }
+                Ok(())
+            }
+            &Change::SetTimeFrozen(frozen) => {
+                apply_time_frozen_change(
+                    time_frozen,
+                    frozen_time_of_day_hours,
+                    *scene_time_of_day,
+                    last_time_of_day_step,
+                    frozen,
+                    current_unix_secs_utc(),
+                );
                 Ok(())
             }
         });
@@ -1111,6 +1164,10 @@ impl Viewer {
     }
 
     fn advance_time_of_day(&mut self, now: Instant) {
+        if self.time_frozen && !self.benchmark.is_running() {
+            self.last_time_of_day_step = None;
+            return;
+        }
         let Some(TimeOfDayClock::Override { hours, scale, .. }) = &mut self.scene_time_of_day
         else {
             self.last_time_of_day_step = None;
@@ -1205,7 +1262,11 @@ impl Viewer {
             Ok(()) | Err(ShaderCheckError::Shader(_)) => Ok(build_state(StateInputs {
                 scene: self.loader.status().as_ref().map(mcp_bridge::scene_status),
                 environment: self.environment.mcp_state(),
-                time_of_day: time_of_day_state(self.scene_time_of_day),
+                time_of_day: time_of_day_state(
+                    self.scene_time_of_day,
+                    self.frozen_time_of_day_hours,
+                ),
+                time_frozen: self.time_frozen,
                 saved_views: mcp_bridge::saved_views(&self.loader.views()),
                 benchmark: &self.benchmark,
                 navigation: &self.navigation,
@@ -1247,6 +1308,10 @@ impl Viewer {
         if let Some(time_of_day) = self.benchmark_saved_time_of_day.take() {
             self.scene_time_of_day = time_of_day;
             self.last_time_of_day_step = None;
+        }
+        if let Some((frozen, frozen_hours)) = self.benchmark_saved_time_frozen.take() {
+            self.time_frozen = frozen;
+            self.frozen_time_of_day_hours = frozen_hours;
         }
         restore_benchmark_state(
             saved,
@@ -1515,6 +1580,11 @@ impl Viewer {
         self.last_step = None;
         self.last_frame_instant = None;
         self.last_time_of_day_step = None;
+        self.frozen_time_of_day_hours = if self.time_frozen {
+            self.scene_time_of_day.map(|clock| clock.resolve(current_unix_secs_utc()).0)
+        } else {
+            None
+        };
         self.reset_exposure = true;
         Ok(open)
     }
@@ -1547,8 +1617,11 @@ struct McpHandler<'v> {
     cvars: &'v mut Registry<Settings>,
     render_size: &'v mut RenderSize,
     scene_time_of_day: &'v mut Option<TimeOfDayClock>,
+    time_frozen: &'v mut bool,
+    frozen_time_of_day_hours: &'v mut Option<f32>,
     last_time_of_day_step: &'v mut Option<Instant>,
     benchmark_saved_time_of_day: &'v mut Option<Option<TimeOfDayClock>>,
+    benchmark_saved_time_frozen: &'v mut Option<(bool, Option<f32>)>,
     frames: &'v mut FrameClock,
     last_step: &'v mut Option<Instant>,
     reset_exposure: &'v mut bool,
@@ -1748,9 +1821,18 @@ impl McpHandler<'_> {
         match result {
             Ok(()) => {
                 *self.benchmark_saved_time_of_day = Some(*self.scene_time_of_day);
+                *self.benchmark_saved_time_frozen =
+                    Some((*self.time_frozen, *self.frozen_time_of_day_hours));
                 if let Some(clock) = self.scene_time_of_day {
-                    *clock = clock.snapshot_override(current_unix_secs_utc());
+                    let (hours, scale, tilt) = resolve_time_of_day(
+                        *clock,
+                        *self.frozen_time_of_day_hours,
+                        current_unix_secs_utc(),
+                    );
+                    *clock = TimeOfDayClock::Override { hours, scale, tilt };
                 }
+                *self.time_frozen = false;
+                *self.frozen_time_of_day_hours = None;
                 *self.last_time_of_day_step = None;
                 *self.reset_exposure = true;
                 self.frames.limit(self.cvars.settings().frame_limit());
@@ -1816,6 +1898,10 @@ impl McpHandler<'_> {
             *self.scene_time_of_day = time_of_day;
             *self.last_time_of_day_step = None;
         }
+        if let Some((frozen, frozen_hours)) = self.benchmark_saved_time_frozen.take() {
+            *self.time_frozen = frozen;
+            *self.frozen_time_of_day_hours = frozen_hours;
+        }
         restore_benchmark_state(
             saved,
             self.navigation,
@@ -1850,7 +1936,8 @@ impl McpHandler<'_> {
         build_state(StateInputs {
             scene: self.loader.status().as_ref().map(mcp_bridge::scene_status),
             environment: self.environment.mcp_state(),
-            time_of_day: time_of_day_state(*self.scene_time_of_day),
+            time_of_day: time_of_day_state(*self.scene_time_of_day, *self.frozen_time_of_day_hours),
+            time_frozen: *self.time_frozen,
             saved_views: mcp_bridge::saved_views(&self.loader.views()),
             benchmark: self.benchmark,
             navigation: self.navigation,
@@ -1870,6 +1957,7 @@ struct StateInputs<'a> {
     scene: Option<SceneState>,
     environment: EnvironmentState,
     time_of_day: Option<TimeOfDayState>,
+    time_frozen: bool,
     saved_views: Vec<SavedViewState>,
     benchmark: &'a Benchmark,
     navigation: &'a Navigation,
@@ -1896,6 +1984,7 @@ fn build_state(inputs: StateInputs<'_>) -> State {
         scene: inputs.scene,
         environment: inputs.environment,
         time_of_day: inputs.time_of_day,
+        time_frozen: inputs.time_frozen,
         camera: CameraState {
             position: camera.position.to_array(),
             forward: forward.to_array(),
@@ -1950,19 +2039,55 @@ fn current_unix_secs_utc() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |duration| duration.as_secs_f64())
 }
 
-fn time_of_day_state(time_of_day: Option<TimeOfDayClock>) -> Option<TimeOfDayState> {
+fn resolve_time_of_day(
+    clock: TimeOfDayClock,
+    frozen_hours: Option<f32>,
+    unix_secs_utc: f64,
+) -> (f32, f32, f32) {
+    let (hours, scale, tilt) = clock.resolve(unix_secs_utc);
+    (frozen_hours.unwrap_or(hours), scale, tilt)
+}
+
+fn time_of_day_state(
+    time_of_day: Option<TimeOfDayClock>,
+    frozen_hours: Option<f32>,
+) -> Option<TimeOfDayState> {
     let unix_secs = current_unix_secs_utc();
     time_of_day.map(|clock| {
-        let (hours, scale, tilt) = clock.resolve(unix_secs);
+        let (hours, scale, tilt) = resolve_time_of_day(clock, frozen_hours, unix_secs);
         TimeOfDayState { hours, scale, tilt }
     })
+}
+
+fn apply_time_frozen_change(
+    time_frozen: &mut bool,
+    frozen_time_of_day_hours: &mut Option<f32>,
+    scene_time_of_day: Option<TimeOfDayClock>,
+    last_time_of_day_step: &mut Option<Instant>,
+    frozen: bool,
+    unix_secs_utc: f64,
+) {
+    if frozen {
+        if !*time_frozen {
+            *frozen_time_of_day_hours =
+                scene_time_of_day.map(|clock| clock.resolve(unix_secs_utc).0);
+        }
+        *time_frozen = true;
+    } else {
+        *time_frozen = false;
+        *frozen_time_of_day_hours = None;
+    }
+    *last_time_of_day_step = None;
 }
 
 fn apply_time_of_day_change(
     scene_time_of_day: &mut Option<TimeOfDayClock>,
     last_time_of_day_step: &mut Option<Instant>,
+    time_frozen: bool,
+    frozen_time_of_day_hours: &mut Option<f32>,
     hours: Option<f32>,
     scale: Option<f32>,
+    unix_secs_utc: f64,
 ) -> Result<(), String> {
     if let Some(hours) = hours
         && !(0.0..=24.0).contains(&hours)
@@ -1976,13 +2101,17 @@ fn apply_time_of_day_change(
     }
     let (current_hours, current_scale, current_tilt) = scene_time_of_day
         .map_or((DEFAULT_TIME_OF_DAY_HOURS, 0.0, DEFAULT_TIME_OF_DAY_TILT), |clock| {
-            clock.resolve(current_unix_secs_utc())
+            resolve_time_of_day(clock, *frozen_time_of_day_hours, unix_secs_utc)
         });
+    let next_hours = hours.unwrap_or(current_hours);
     *scene_time_of_day = Some(TimeOfDayClock::Override {
-        hours: hours.unwrap_or(current_hours),
+        hours: next_hours,
         scale: scale.unwrap_or(current_scale),
         tilt: current_tilt,
     });
+    if time_frozen {
+        *frozen_time_of_day_hours = Some(next_hours);
+    }
     *last_time_of_day_step = None;
     Ok(())
 }
@@ -2067,5 +2196,82 @@ fn open_in_file_manager(path: &Path) {
     command.arg(path);
     if let Err(error) = command.spawn() {
         warn!(path = %path.display(), %error, "couldn't open project folder");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_time_frozen_snapshots_scene_clock_without_clobbering_it() {
+        let clock = TimeOfDayClock::Scene(TimeOfDay { scale: 60.0, tilt: 23.4 });
+        let mut time_frozen = false;
+        let mut frozen_hours = None;
+        let mut last_step = Some(Instant::now());
+
+        apply_time_frozen_change(
+            &mut time_frozen,
+            &mut frozen_hours,
+            Some(clock),
+            &mut last_step,
+            true,
+            600.0,
+        );
+        assert!(time_frozen);
+        assert_eq!(last_step, None);
+        let expected_hours = time_of_day_hours_at(600.0, 60.0);
+        assert_eq!(frozen_hours, Some(expected_hours));
+        let (resolved_later, scale, tilt) = resolve_time_of_day(clock, frozen_hours, 1200.0);
+        assert_eq!(resolved_later, expected_hours);
+        assert_eq!(scale, 60.0);
+        assert_eq!(tilt, 23.4);
+
+        apply_time_frozen_change(
+            &mut time_frozen,
+            &mut frozen_hours,
+            Some(clock),
+            &mut last_step,
+            false,
+            1200.0,
+        );
+        assert!(!time_frozen);
+        assert_eq!(frozen_hours, None);
+        let (resumed_hours, _, _) = resolve_time_of_day(clock, frozen_hours, 1200.0);
+        assert_eq!(resumed_hours, time_of_day_hours_at(1200.0, 60.0));
+    }
+
+    #[test]
+    fn set_time_of_day_while_frozen_updates_frozen_hours() {
+        let mut scene_clock = Some(TimeOfDayClock::Scene(TimeOfDay { scale: 60.0, tilt: 23.4 }));
+        let mut time_frozen = false;
+        let mut frozen_hours = None;
+        let mut last_step = Some(Instant::now());
+
+        apply_time_frozen_change(
+            &mut time_frozen,
+            &mut frozen_hours,
+            scene_clock,
+            &mut last_step,
+            true,
+            600.0,
+        );
+        apply_time_of_day_change(
+            &mut scene_clock,
+            &mut last_step,
+            time_frozen,
+            &mut frozen_hours,
+            Some(16.5),
+            None,
+            900.0,
+        )
+        .expect("updating hours while frozen failed");
+        assert!(time_frozen);
+        assert_eq!(frozen_hours, Some(16.5));
+        let (hours, scale, tilt) =
+            resolve_time_of_day(scene_clock.expect("override clock"), frozen_hours, 1500.0);
+        assert_eq!(hours, 16.5);
+        assert_eq!(scale, 60.0);
+        assert_eq!(tilt, 23.4);
     }
 }
