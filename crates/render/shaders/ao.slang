@@ -57,13 +57,6 @@ public float3 uvToViewPosition(AoUniforms params, float2 uv, float linearDepth)
     return float3(ndc * params.tanHalfFov * linearDepth, linearDepth);
 }
 
-public float2 viewPositionToUv(AoUniforms params, float3 viewPos)
-{
-    let invZ = 1.0 / max(viewPos.z, 1e-5);
-    let ndc = viewPos.xy * invZ / max(params.tanHalfFov, float2(1e-5));
-    return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-}
-
 public float2 encodeOctahedralNormal(float3 n)
 {
     let invL1 = 1.0 / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-6);

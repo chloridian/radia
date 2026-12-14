@@ -254,7 +254,7 @@ mod tests {
         assert!(defaults.shadow.contact.enabled);
         assert_eq!(
             defaults.ao,
-            AoSettings { enabled: true, rays: 16, radius: 0.75, power: 1.6, temporal_alpha: 0.08 }
+            AoSettings { enabled: true, rays: 16, radius: 0.75, power: 1.6, temporal_alpha: 0.06 }
         );
     }
 }

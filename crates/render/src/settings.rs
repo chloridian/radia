@@ -314,7 +314,7 @@ pub struct AoSettings {
 
 impl Default for AoSettings {
     fn default() -> Self {
-        Self { enabled: true, rays: 16, radius: 0.75, power: 1.6, temporal_alpha: 0.08 }
+        Self { enabled: true, rays: 16, radius: 0.75, power: 1.6, temporal_alpha: 0.06 }
     }
 }
 

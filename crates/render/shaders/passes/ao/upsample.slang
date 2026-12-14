@@ -179,8 +179,9 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         clamp(prevBentRaw, minBent - bentNudge, maxBent + bentNudge),
         currentBent);
 
-    let staticAlpha = min(params.temporalAlpha, 0.06);
-    let alpha = lerp(staticAlpha, 0.16, motion);
+    let staticAlpha = saturate(params.temporalAlpha);
+    let motionAlpha = max(staticAlpha, 0.16);
+    let alpha = lerp(staticAlpha, motionAlpha, motion);
     let finalAo = saturate(lerp(prevAo, currentAo, alpha));
     let finalBent = safeNormalize(lerp(prevBent, currentBent, alpha), n0);
     currAoHistory.Store(id.xy, float4(finalBent * 0.5 + 0.5, finalAo));
