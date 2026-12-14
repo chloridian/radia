@@ -130,7 +130,6 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
         (
             "AoUniforms",
             layout!(AoUniforms {
-                full_size,
                 target_size,
                 inv_target_size,
                 tan_half_fov,
@@ -140,21 +139,12 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
                 rays,
                 max_mip,
                 frame_index,
-                half_res,
                 view_rows => 3
             }),
         ),
         (
             "AoUpsampleParams",
-            layout!(AoUpsampleParams {
-                full_size,
-                trace_size,
-                near,
-                temporal_alpha,
-                disocclusion_threshold,
-                reset,
-                half_res
-            }),
+            layout!(AoUpsampleParams { size, near, temporal_alpha, disocclusion_threshold, reset }),
         ),
         ("CaptureSkyParams", layout!(CaptureSkyParams { face_offset, face_count })),
         ("PrefilterParams", layout!(PrefilterParams { roughness, mip_size })),

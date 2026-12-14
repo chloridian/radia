@@ -306,7 +306,6 @@ pub struct ShadowSettings {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AoSettings {
     pub enabled: bool,
-    pub half_res: bool,
     pub rays: u32,
     pub radius: f32,
     pub power: f32,
@@ -315,14 +314,7 @@ pub struct AoSettings {
 
 impl Default for AoSettings {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            half_res: true,
-            rays: 16,
-            radius: 0.75,
-            power: 1.6,
-            temporal_alpha: 0.08,
-        }
+        Self { enabled: true, rays: 16, radius: 0.75, power: 1.6, temporal_alpha: 0.08 }
     }
 }
 
@@ -756,9 +748,6 @@ pub fn render_cvars() -> Vec<CVar<RenderSettings>> {
             |s| &mut s.shadow.temporal.variance_gamma,
         ),
         CVar::bool("r.ao.enabled", "Screen-space ambient occlusion.", |s| &mut s.ao.enabled),
-        CVar::bool("r.ao.half_res", "Compute ambient occlusion at half resolution.", |s| {
-            &mut s.ao.half_res
-        }),
         CVar::int("r.ao.rays", "Hemisphere rays per pixel for ambient occlusion.", AO_RAYS, |s| {
             &mut s.ao.rays
         }),

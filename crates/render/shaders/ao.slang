@@ -7,7 +7,6 @@ public static const float aoSkyThreshold = 65500.0;
 
 public struct AoUniforms
 {
-    public uint2 fullSize;
     public uint2 targetSize;
     public float2 invTargetSize;
     public float2 tanHalfFov;
@@ -17,7 +16,6 @@ public struct AoUniforms
     public uint rays;
     public uint maxMip;
     public uint frameIndex;
-    public uint halfRes;
     public float4 viewRow0;
     public float4 viewRow1;
     public float4 viewRow2;
@@ -25,13 +23,11 @@ public struct AoUniforms
 
 public struct AoUpsampleParams
 {
-    public uint2 fullSize;
-    public uint2 traceSize;
+    public uint2 size;
     public float near;
     public float temporalAlpha;
     public float disocclusionThreshold;
     public uint reset;
-    public uint halfRes;
 }
 
 public struct DepthNormalSample

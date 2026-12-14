@@ -29,7 +29,6 @@ const FALLBACK_BYTES: u64 = 4;
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub(crate) struct AoUniforms {
-    pub(crate) full_size: [u32; 2],
     pub(crate) target_size: [u32; 2],
     pub(crate) inv_target_size: [f32; 2],
     pub(crate) tan_half_fov: [f32; 2],
@@ -39,8 +38,6 @@ pub(crate) struct AoUniforms {
     pub(crate) rays: u32,
     pub(crate) max_mip: u32,
     pub(crate) frame_index: u32,
-    pub(crate) half_res: u32,
-    pub(crate) _pad: u32,
     pub(crate) view_rows: [[f32; 4]; 3],
 }
 
@@ -53,15 +50,15 @@ impl AoUniforms {
         frame_index: u32,
         settings: &AoSettings,
     ) -> Self {
-        let (target_w, target_h) = ao_target_size(width, height, settings.half_res);
-        let aspect = width.max(1) as f32 / height.max(1) as f32;
+        let target_w = width.max(1);
+        let target_h = height.max(1);
+        let aspect = target_w as f32 / target_h as f32;
         let proj = directx::perspective_infinite_reverse(camera.fov_y, aspect, Camera::NEAR);
         let tan_half_fov_y = (1.0 / proj.y_axis.y).max(1e-5);
         let tan_half_fov_x = (1.0 / proj.x_axis.x).max(1e-5);
         Self {
-            full_size: [width, height],
             target_size: [target_w, target_h],
-            inv_target_size: [1.0 / target_w.max(1) as f32, 1.0 / target_h.max(1) as f32],
+            inv_target_size: [1.0 / target_w as f32, 1.0 / target_h as f32],
             tan_half_fov: [tan_half_fov_x, tan_half_fov_y],
             radius: settings.radius,
             power: settings.power,
@@ -69,8 +66,6 @@ impl AoUniforms {
             rays: settings.rays.clamp(8, 32),
             max_mip: ao_mip_count(target_w, target_h).saturating_sub(1),
             frame_index: frame_index % NOISE_INDEX_PERIOD,
-            half_res: u32::from(settings.half_res),
-            _pad: 0,
             view_rows: ao_view_rows(camera.rotation),
         }
     }
@@ -79,29 +74,24 @@ impl AoUniforms {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub(crate) struct AoUpsampleParams {
-    pub(crate) full_size: [u32; 2],
-    pub(crate) trace_size: [u32; 2],
+    pub(crate) size: [u32; 2],
     pub(crate) near: f32,
     pub(crate) temporal_alpha: f32,
     pub(crate) disocclusion_threshold: f32,
     pub(crate) reset: u32,
-    pub(crate) half_res: u32,
-    pub(crate) _pad: [u32; 3],
+    pub(crate) _pad: [u32; 2],
 }
 
 impl AoUpsampleParams {
     #[must_use]
     pub(crate) fn new(width: u32, height: u32, reset: bool, settings: &AoSettings) -> Self {
-        let (trace_w, trace_h) = ao_target_size(width, height, settings.half_res);
         Self {
-            full_size: [width, height],
-            trace_size: [trace_w, trace_h],
+            size: [width.max(1), height.max(1)],
             near: Camera::NEAR,
             temporal_alpha: settings.temporal_alpha,
             disocclusion_threshold: DEFAULT_DISOCCLUSION_THRESHOLD,
             reset: u32::from(reset),
-            half_res: u32::from(settings.half_res),
-            _pad: [0; 3],
+            _pad: [0; 2],
         }
     }
 }
@@ -131,9 +121,6 @@ pub(crate) struct AoTargets {
     trace_view: wgpu::TextureView,
     width: u32,
     height: u32,
-    half_res: bool,
-    target_width: u32,
-    target_height: u32,
     reservation: Reservation,
 }
 
@@ -209,7 +196,7 @@ impl AoTargets {
 
     #[must_use]
     pub(crate) fn target_size(&self) -> (u32, u32) {
-        (self.target_width, self.target_height)
+        (self.width, self.height)
     }
 }
 
@@ -261,29 +248,22 @@ impl AoResources {
         last_submitted: GpuSerial,
         layouts: &Layouts,
         size: SurfaceSize,
-        half_res: bool,
     ) -> Result<bool, AoError> {
         let (width, height) = (size.width.get(), size.height.get());
         if let Some(targets) = &self.targets
             && targets.width == width
             && targets.height == height
-            && targets.half_res == half_res
         {
             return Ok(false);
         }
-        let (target_width, target_height) = ao_target_size(width, height, half_res);
-        let mips = ao_mip_count(target_width, target_height);
-        let bytes = ao_targets_bytes(width, height, half_res);
+        let mips = ao_mip_count(width, height);
+        let bytes = ao_targets_bytes(width, height);
         let reservation = memory.reserve(AO_TARGETS_NAME, MemoryCategory::RenderTargets, bytes)?;
         let scope = ErrorScope::push(&gpu.device);
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
         let pyramid = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ao depth normal pyramid"),
-            size: wgpu::Extent3d {
-                width: target_width,
-                height: target_height,
-                depth_or_array_layers: 1,
-            },
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: mips,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -293,11 +273,7 @@ impl AoResources {
         });
         let trace = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ao trace"),
-            size: wgpu::Extent3d {
-                width: target_width,
-                height: target_height,
-                depth_or_array_layers: 1,
-            },
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -322,7 +298,7 @@ impl AoResources {
             .collect();
         let mut downsample_groups = Vec::with_capacity(mips.saturating_sub(1) as usize);
         for level in 1..mips {
-            let (mip_w, mip_h) = ao_mip_size(target_width, target_height, level);
+            let (mip_w, mip_h) = ao_mip_size(width, height, level);
             let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ao pyramid downsample"),
                 layout: &layouts.ao_pack_downsample,
@@ -364,9 +340,6 @@ impl AoResources {
             trace_view,
             width,
             height,
-            half_res,
-            target_width,
-            target_height,
             reservation,
         };
         if let Some(old) = self.targets.replace(next) {
@@ -564,15 +537,6 @@ pub(crate) fn ao_view_rows(rotation: Quat) -> [[f32; 4]; 3] {
 }
 
 #[must_use]
-pub(crate) fn ao_target_size(width: u32, height: u32, half_res: bool) -> (u32, u32) {
-    if half_res {
-        (width.div_ceil(2).max(1), height.div_ceil(2).max(1))
-    } else {
-        (width.max(1), height.max(1))
-    }
-}
-
-#[must_use]
 pub(crate) fn ao_mip_count(width: u32, height: u32) -> u32 {
     let max_dim = width.max(height).max(1);
     (u32::BITS - max_dim.leading_zeros()).min(AO_PYRAMID_MIPS)
@@ -584,8 +548,9 @@ pub(crate) fn ao_mip_size(width: u32, height: u32, level: u32) -> (u32, u32) {
 }
 
 #[must_use]
-pub(crate) fn ao_targets_bytes(width: u32, height: u32, half_res: bool) -> u64 {
-    let (target_w, target_h) = ao_target_size(width, height, half_res);
+pub(crate) fn ao_targets_bytes(width: u32, height: u32) -> u64 {
+    let target_w = width.max(1);
+    let target_h = height.max(1);
     let pyramid_texel = u64::from(AO_PYRAMID_FORMAT.block_copy_size(None).unwrap_or(4));
     let trace_texel = u64::from(AO_TRACE_FORMAT.block_copy_size(None).unwrap_or(4));
     let mips = ao_mip_count(target_w, target_h);

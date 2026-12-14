@@ -28,7 +28,7 @@ float bilateralWeight(float tapDepth, float3 tapNormal, float centerDepth, float
 [numthreads(8, 8, 1)]
 void computeMain(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= params.fullSize.x || id.y >= params.fullSize.y)
+    if (id.x >= params.size.x || id.y >= params.size.y)
     {
         return;
     }
@@ -45,146 +45,53 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     let z0 = params.near / z;
     currLinearDepth.Store(id.xy, min(z0, aoSkyDepth));
 
-    let maxFull = int2(params.fullSize) - 1;
-    let maxTrace = int2(params.traceSize) - 1;
+    let maxCoord = int2(params.size) - 1;
     let n0 = safeNormalize(depthNormals.Load(int3(coord, 0)).xyz * 2.0 - 1.0, float3(0.0, 1.0, 0.0));
     let depthDenom = max(0.02 * z0, 1e-4);
 
-    var bentSum = float3(0.0);
-    var aoSum = 0.0;
-    var weightSum = 0.0;
-    var bestFallbackDist = 1e30;
-    var fallbackSample = float4(n0 * 0.5 + 0.5, 1.0);
-    var minAo = 1.0;
-    var maxAo = 0.0;
-    var minBent = float3(1.0);
-    var maxBent = float3(-1.0);
-    var hasValidBound = false;
+    let centerSample = traceTexture.Load(int3(coord, 0));
+    let centerBent = safeNormalize(centerSample.rgb * 2.0 - 1.0, n0);
+    var bentSum = centerBent;
+    var aoSum = centerSample.a;
+    var weightSum = 1.0;
+    var minAo = centerSample.a;
+    var maxAo = centerSample.a;
+    var minBent = centerBent;
+    var maxBent = centerBent;
 
-    if (params.halfRes != 0u)
+    int2 offsets[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+    for (uint i = 0u; i < 4u; i++)
     {
-        let tracePos = (float2(id.xy) + 0.5) * 0.5 - 0.5;
-        let baseFloat = floor(tracePos);
-        let base = int2(baseFloat);
-        let f = saturate(tracePos - baseFloat);
-
-        int2 offsets[4] = { int2(0, 0), int2(1, 0), int2(0, 1), int2(1, 1) };
-        float spatialWeights[4] = {
-            (1.0 - f.x) * (1.0 - f.y),
-            f.x * (1.0 - f.y),
-            (1.0 - f.x) * f.y,
-            f.x * f.y,
-        };
-
-        for (uint i = 0u; i < 4u; i++)
+        let sc = clamp(coord + offsets[i], 0, maxCoord);
+        let tapRawZ = depthTexture.Load(int3(sc, 0));
+        if (tapRawZ <= 0.0)
         {
-            let tc = clamp(base + offsets[i], 0, maxTrace);
-            let fullTap = clamp(tc * 2, 0, maxFull);
-            let tapRawZ = depthTexture.Load(int3(fullTap, 0));
-            if (tapRawZ <= 0.0)
-            {
-                continue;
-            }
-            let tapZ = params.near / tapRawZ;
-            let tapN = safeNormalize(
-                depthNormals.Load(int3(fullTap, 0)).xyz * 2.0 - 1.0,
-                n0);
-            let tapSample = traceTexture.Load(int3(tc, 0));
+            continue;
+        }
+        let tapZ = params.near / tapRawZ;
+        let tapN = safeNormalize(depthNormals.Load(int3(sc, 0)).xyz * 2.0 - 1.0, n0);
+        let bw = bilateralWeight(tapZ, tapN, z0, n0, depthDenom);
+        if (bw > 0.05)
+        {
+            let tapSample = traceTexture.Load(int3(sc, 0));
             let tapBent = safeNormalize(tapSample.rgb * 2.0 - 1.0, n0);
-
-            let depthDist = abs(tapZ - z0);
-            if (depthDist < bestFallbackDist)
-            {
-                bestFallbackDist = depthDist;
-                fallbackSample = tapSample;
-            }
-
-            let bw = bilateralWeight(tapZ, tapN, z0, n0, depthDenom);
-            if (bw > 0.05)
-            {
-                minAo = min(minAo, tapSample.a);
-                maxAo = max(maxAo, tapSample.a);
-                minBent = min(minBent, tapBent);
-                maxBent = max(maxBent, tapBent);
-                hasValidBound = true;
-            }
-            let w = spatialWeights[i] * bw;
+            minAo = min(minAo, tapSample.a);
+            maxAo = max(maxAo, tapSample.a);
+            minBent = min(minBent, tapBent);
+            maxBent = max(maxBent, tapBent);
+            let w = 0.5 * bw;
             bentSum += tapBent * w;
             aoSum += tapSample.a * w;
             weightSum += w;
         }
     }
-    else
-    {
-        for (int dy = -1; dy <= 1; dy++)
-        {
-            for (int dx = -1; dx <= 1; dx++)
-            {
-                let sc = clamp(coord + int2(dx, dy), 0, maxFull);
-                let tapRawZ = depthTexture.Load(int3(sc, 0));
-                if (tapRawZ <= 0.0)
-                {
-                    continue;
-                }
-                let tapZ = params.near / tapRawZ;
-                let tapN = safeNormalize(
-                    depthNormals.Load(int3(sc, 0)).xyz * 2.0 - 1.0,
-                    n0);
-                let tapSample = traceTexture.Load(int3(sc, 0));
-                let tapBent = safeNormalize(tapSample.rgb * 2.0 - 1.0, n0);
 
-                let depthDist = abs(tapZ - z0);
-                if (depthDist < bestFallbackDist)
-                {
-                    bestFallbackDist = depthDist;
-                    fallbackSample = tapSample;
-                }
-
-                let spatialW = (dx == 0 && dy == 0) ? 1.0 : ((dx == 0 || dy == 0) ? 0.5 : 0.25);
-                let bw = bilateralWeight(tapZ, tapN, z0, n0, depthDenom);
-                if (bw > 0.05)
-                {
-                    minAo = min(minAo, tapSample.a);
-                    maxAo = max(maxAo, tapSample.a);
-                    minBent = min(minBent, tapBent);
-                    maxBent = max(maxBent, tapBent);
-                    hasValidBound = true;
-                }
-                let w = spatialW * bw;
-                bentSum += tapBent * w;
-                aoSum += tapSample.a * w;
-                weightSum += w;
-            }
-        }
-    }
-
-    var currentAo: float;
-    var currentBent: float3;
-    if (weightSum > 1e-5)
-    {
-        currentAo = saturate(aoSum / weightSum);
-        currentBent = safeNormalize(bentSum, n0);
-    }
-    else
-    {
-        currentAo = fallbackSample.a;
-        currentBent = safeNormalize(fallbackSample.rgb * 2.0 - 1.0, n0);
-    }
-
-    if (!hasValidBound)
-    {
-        minAo = currentAo;
-        maxAo = currentAo;
-        minBent = currentBent;
-        maxBent = currentBent;
-    }
-    else
-    {
-        minAo = min(minAo, currentAo);
-        maxAo = max(maxAo, currentAo);
-        minBent = min(minBent, currentBent);
-        maxBent = max(maxBent, currentBent);
-    }
+    let currentAo = saturate(aoSum / weightSum);
+    let currentBent = safeNormalize(bentSum, n0);
+    minAo = min(minAo, currentAo);
+    maxAo = max(maxAo, currentAo);
+    minBent = min(minBent, currentBent);
+    maxBent = max(maxBent, currentBent);
 
     if (params.reset != 0u)
     {
@@ -192,7 +99,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    let dims = float2(params.fullSize);
+    let dims = float2(params.size);
     let uv = (float2(id.xy) + 0.5) / dims;
     let velocity = velocityTexture.Load(int3(coord, 0));
     let prevUv = uv + velocity;
@@ -210,10 +117,10 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         let threshold = params.disocclusionThreshold + length(velocity) * disocclusionMotionScale;
 
         int2 coords[4] = {
-            clamp(base + int2(0, 0), 0, maxFull),
-            clamp(base + int2(1, 0), 0, maxFull),
-            clamp(base + int2(0, 1), 0, maxFull),
-            clamp(base + int2(1, 1), 0, maxFull),
+            clamp(base + int2(0, 0), 0, maxCoord),
+            clamp(base + int2(1, 0), 0, maxCoord),
+            clamp(base + int2(0, 1), 0, maxCoord),
+            clamp(base + int2(1, 1), 0, maxCoord),
         };
         var validMask = 0u;
         for (uint i = 0u; i < 4u; i++)

@@ -18,11 +18,8 @@ void packMip0Main(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    let maxFull = int2(params.fullSize) - 1;
-    let fullCoord = params.halfRes != 0u
-        ? clamp(int2(id.xy) * 2, 0, maxFull)
-        : int2(id.xy);
-    let z = depthTexture.Load(int3(fullCoord, 0));
+    let coord = int2(id.xy);
+    let z = depthTexture.Load(int3(coord, 0));
     if (z <= 0.0)
     {
         dstMip.Store(id.xy, packDepthNormal(aoSkyDepth, float3(0.0, 0.0, -1.0)));
@@ -31,7 +28,7 @@ void packMip0Main(uint3 id : SV_DispatchThreadID)
 
     let linearZ = min(params.near / z, aoSkyDepth);
     let worldNormal = safeNormalize(
-        depthNormals.Load(int3(fullCoord, 0)).xyz * 2.0 - 1.0,
+        depthNormals.Load(int3(coord, 0)).xyz * 2.0 - 1.0,
         float3(0.0, 1.0, 0.0));
     let viewNormal = safeNormalize(worldToView(params, worldNormal), float3(0.0, 0.0, -1.0));
     dstMip.Store(id.xy, packDepthNormal(linearZ, viewNormal));

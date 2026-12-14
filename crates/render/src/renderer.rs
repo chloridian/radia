@@ -1437,7 +1437,6 @@ impl Renderer {
                 self.submissions.last_submitted(),
                 &self.layouts,
                 size,
-                settings.ao.half_res,
             )?;
             let ao_history_recreated = self.ao_history.ensure(
                 gpu,
