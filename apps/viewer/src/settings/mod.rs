@@ -124,10 +124,7 @@ pub fn apply_overrides(
 #[cfg(test)]
 mod tests {
     use cvars::{Enumeration, Source, Value};
-    use render::{
-        AoSettings, AoTemporalSettings, ShadowBiasSettings, ShadowFilterSettings,
-        ShadowTemporalSettings,
-    };
+    use render::{AoSettings, ShadowBiasSettings, ShadowFilterSettings, ShadowTemporalSettings};
 
     use super::*;
 
@@ -196,12 +193,12 @@ mod tests {
     #[test]
     fn graphics_preset_sets_each_group_level() {
         let cases = [
-            (Level::Low, 1024, 2, 100.0, 32, false, false),
-            (Level::Medium, 2048, 4, 160.0, 60, true, true),
-            (Level::High, 3072, 4, 200.0, 96, true, true),
-            (Level::Ultra, 4096, 4, 250.0, 160, true, true),
+            (Level::Low, 1024, 2, 100.0, 32, false, false, 16),
+            (Level::Medium, 2048, 4, 160.0, 60, true, true, 16),
+            (Level::High, 3072, 4, 200.0, 96, true, true, 24),
+            (Level::Ultra, 4096, 4, 250.0, 160, true, true, 32),
         ];
-        for (level, resolution, cascades, distance, steps, contact, ao) in cases {
+        for (level, resolution, cascades, distance, steps, contact, ao, rays) in cases {
             let mut registry = registry().expect("building the registry failed");
             let preset = [("sg.preset", Value::Text(level.name().to_owned()))];
             assert_eq!(registry.set(Layer::Session, preset), Ok(()));
@@ -213,8 +210,13 @@ mod tests {
                 render.shadow.contact.step_count,
                 render.shadow.contact.enabled,
                 render.ao.enabled,
+                render.ao.rays,
             );
-            assert_eq!(actual, (resolution, cascades, distance, steps, contact, ao), "{level:?}");
+            assert_eq!(
+                actual,
+                (resolution, cascades, distance, steps, contact, ao, rays),
+                "{level:?}"
+            );
             assert_eq!(registry.settings().scalability.shadow, level, "{level:?}");
         }
         let registry = registry().expect("building the registry failed");
@@ -252,19 +254,7 @@ mod tests {
         assert!(defaults.shadow.contact.enabled);
         assert_eq!(
             defaults.ao,
-            AoSettings {
-                enabled: true,
-                slices: 3,
-                steps_per_slice: 3,
-                radius: 0.7285,
-                falloff_range: 0.615,
-                power: 2.2,
-                sample_distribution_power: 2.0,
-                thin_occluder_compensation: 0.0,
-                depth_mip_offset: 3.3,
-                denoise_blur_beta: 1.2,
-                temporal: AoTemporalSettings { alpha: 0.05 },
-            }
+            AoSettings { enabled: true, rays: 16, radius: 0.75, power: 1.6, temporal_alpha: 0.06 }
         );
     }
 }

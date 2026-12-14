@@ -13,11 +13,11 @@ use serde_json::Value;
 use super::{ALL, compile::compile_all, sources::slangc};
 use crate::{
     passes::{
+        ao::{AoUniforms, AoUpsampleParams},
         bloom::{BloomParams, LensFlareParams, ToneMapParams},
         clouds::CloudUniforms,
         culling::{CullParams, DrawIndexedIndirectArgs, GpuCullObject, GpuMeshSpan},
         exposure::{ExposureParams, ExposureState},
-        gtao::GtaoUniforms,
         ibl::{CaptureSkyParams, IRRADIANCE_SH_BYTES, PrefilterParams},
         shadows::{
             ContactShadowParams, ShadowCascadeUniform, ShadowCullParams, ShadowDenoiseParams,
@@ -128,28 +128,23 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
             }),
         ),
         (
-            "GtaoUniforms",
-            layout!(GtaoUniforms {
-                viewport_size,
-                viewport_pixel_size,
-                depth_unpack_consts,
-                camera_tan_half_fov,
-                ndc_to_view_mul,
-                ndc_to_view_add,
-                ndc_to_view_mul_x_pixel_size,
+            "AoUniforms",
+            layout!(AoUniforms {
+                target_size,
+                inv_target_size,
+                tan_half_fov,
                 radius,
-                falloff_range,
-                max_mip,
                 power,
-                denoise_blur_beta,
-                sample_distribution_power,
-                thin_occluder_compensation,
-                depth_mip_offset,
-                noise_index,
-                slice_count,
-                steps_per_slice,
+                near,
+                rays,
+                max_mip,
+                frame_index,
                 view_rows => 3
             }),
+        ),
+        (
+            "AoUpsampleParams",
+            layout!(AoUpsampleParams { size, near, temporal_alpha, disocclusion_threshold, reset }),
         ),
         ("CaptureSkyParams", layout!(CaptureSkyParams { face_offset, face_count })),
         ("PrefilterParams", layout!(PrefilterParams { roughness, mip_size })),
@@ -327,8 +322,7 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
                 blend_alpha,
                 near,
                 disocclusion_threshold,
-                variance_gamma,
-                history_clamp
+                variance_gamma
             }),
         ),
         (

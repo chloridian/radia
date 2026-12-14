@@ -34,6 +34,10 @@ use crate::{
     memory::{GpuMemory, GpuSerial, MIB, MemoryCategory, MemoryError, Reservation, Submissions},
     pass::PassEncoder,
     passes::{
+        ao::{
+            AO_WORKGROUP_SIZE, AoError, AoHistory, AoResetState, AoResources, AoUniforms,
+            AoUpsampleParams, AoUpsampleViews, should_reset_ao_history,
+        },
         bloom::{
             BLOOM_FORMAT, BloomParams, BloomResources, LensFlareParams, MAX_BLOOM_PASSES,
             ToneMapParams, bloom_mip_name, bloom_mip_sizes,
@@ -45,10 +49,6 @@ use crate::{
         },
         culling::{HiZBuild, IndirectList, hiz_mip_count},
         exposure::{ExposureParams, ExposureResources, HISTOGRAM_WORKGROUP_SIZE},
-        gtao::{
-            GTAO_DENOISE_TILE_WIDTH, GTAO_PREFILTER_TILE_SIZE, GTAO_WORKGROUP_SIZE, GtaoError,
-            GtaoResources, GtaoTaaResetState, GtaoUniforms, should_reset_gtao_taa,
-        },
         ibl::{
             BRDF_LUT_SIZE, CAPTURE_SLICE_FACES, ENV_CUBE_FACES, ENV_CUBE_SIZE, EnvironmentMap,
             IBL_WORKGROUP_SIZE, IblCadence, IblCloudBindings, IblDirty, IblEnsureOutcome,
@@ -69,9 +69,9 @@ use crate::{
         },
         stbn::{StbnError, StbnResources},
         taa::{
-            HistoryClamp, LinearDepthHistory, ScalarTaaHistory, ScalarTaaHistoryError,
-            ScalarTaaParams, ScalarTaaViews, TAA_WORKGROUP_SIZE, TaaHistory, TaaParams, TaaViews,
-            TemporalBlend, apply_projection_jitter, camera_jumped, halton_jitter,
+            LinearDepthHistory, ScalarTaaHistory, ScalarTaaHistoryError, ScalarTaaParams,
+            ScalarTaaViews, TAA_WORKGROUP_SIZE, TaaHistory, TaaParams, TaaViews, TemporalBlend,
+            apply_projection_jitter, camera_jumped, halton_jitter,
         },
     },
     pipeline_cache::PipelineCache,
@@ -151,7 +151,7 @@ enum DrawError {
     #[error(transparent)]
     Ibl(#[from] IblError),
     #[error(transparent)]
-    Gtao(#[from] GtaoError),
+    Ao(#[from] AoError),
     #[error(transparent)]
     Stbn(#[from] StbnError),
     #[error(transparent)]
@@ -347,7 +347,7 @@ struct GraphKey {
     wireframe: bool,
     shadows_enabled: bool,
     contact_shadows_enabled: bool,
-    gtao_enabled: bool,
+    ao_enabled: bool,
     taa_enabled: bool,
     auto_exposure: bool,
     bloom_mips: usize,
@@ -401,10 +401,19 @@ struct ShadowDenoiseBindings<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct AoUpsampleGroupKey {
+    depth: PooledTextureId,
+    depth_normals: PooledTextureId,
+    velocity: PooledTextureId,
+    ao_write_index: usize,
+    linear_depth_write_index: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ShadowGroupKey {
     shadow_mask: Option<PooledTextureId>,
     contact: Option<PooledTextureId>,
-    gtao: Option<usize>,
+    ao: Option<usize>,
     cloud_shadow: bool,
 }
 
@@ -417,8 +426,8 @@ struct ShadowGroupBindings<'a> {
     ibl: IblOpaqueBindings<'a>,
     aerial_view: &'a wgpu::TextureView,
     atmosphere_uniforms: &'a wgpu::Buffer,
-    gtao_key: Option<usize>,
-    gtao_view: &'a wgpu::TextureView,
+    ao_key: Option<usize>,
+    ao_view: &'a wgpu::TextureView,
     cloud_uniforms: &'a wgpu::Buffer,
     cloud_shadow_active: bool,
     cloud_shadow_view: &'a wgpu::TextureView,
@@ -450,10 +459,10 @@ pub(crate) struct Renderer {
     cloud_uniforms: wgpu::Buffer,
     clouds: CloudResources,
     ibl: SkyIblResources,
-    gtao_uniforms: wgpu::Buffer,
-    gtao_taa_uniforms: wgpu::Buffer,
+    ao_uniforms: wgpu::Buffer,
+    ao_upsample_uniforms: wgpu::Buffer,
     hdr_taa_uniforms: wgpu::Buffer,
-    gtao: GtaoResources,
+    ao: AoResources,
     stbn: StbnResources,
     exposure: ExposureResources,
     bloom: BloomResources,
@@ -469,9 +478,9 @@ pub(crate) struct Renderer {
     copy_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
     hiz_builds: HashMap<(PooledTextureId, PooledTextureId), HiZBuild>,
     hiz_read_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
-    gtao_prefilter_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
-    gtao_main_groups: HashMap<PooledTextureId, wgpu::BindGroup>,
-    gtao_taa_groups: HashMap<(PooledTextureId, PooledTextureId, usize, usize), wgpu::BindGroup>,
+    ao_pack_groups: HashMap<(PooledTextureId, PooledTextureId), wgpu::BindGroup>,
+    ao_trace_group: Option<wgpu::BindGroup>,
+    ao_upsample_groups: HashMap<AoUpsampleGroupKey, wgpu::BindGroup>,
     contact_shadow_build_groups: HashMap<(PooledTextureId, PooledTextureId), wgpu::BindGroup>,
     shadow_mask_groups: HashMap<ShadowMaskGroupKey, wgpu::BindGroup>,
     shadow_taa_groups:
@@ -482,10 +491,10 @@ pub(crate) struct Renderer {
     cascade_history: CascadeHistory,
     linear_depth_history: LinearDepthHistory,
     shadow_taa_history: ScalarTaaHistory,
-    gtao_taa_history: ScalarTaaHistory,
+    ao_history: AoHistory,
     taa_history: TaaHistory,
     shadow_frame_index: u32,
-    gtao_frame_index: u32,
+    ao_frame_index: u32,
     cloud_frame_index: u32,
     taa_frame_index: u32,
     cloud_wind_offset: Vec3,
@@ -497,7 +506,7 @@ pub(crate) struct Renderer {
     prev_shadows_active: bool,
     prev_exposure_auto: bool,
     prev_contact_active: bool,
-    prev_gtao_active: bool,
+    prev_ao_active: bool,
     prev_taa_active: bool,
     memory: GpuMemory,
     submissions: Submissions,
@@ -627,15 +636,15 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let gtao_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("gtao uniforms"),
-            size: size_of::<GtaoUniforms>() as u64,
+        let ao_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ao uniforms"),
+            size: size_of::<AoUniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let gtao_taa_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("gtao taa uniforms"),
-            size: size_of::<ScalarTaaParams>() as u64,
+        let ao_upsample_uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ao upsample uniforms"),
+            size: size_of::<AoUpsampleParams>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -663,7 +672,7 @@ impl Renderer {
         });
         let mut memory = GpuMemory::default();
         let texture_defaults = TextureDefaults::new(gpu, &mut memory);
-        let gtao = GtaoResources::new(gpu, &mut memory);
+        let ao = AoResources::new(gpu, &mut memory);
         let exposure = ExposureResources::new(gpu, &layouts.exposure_adapt, &mut memory);
         let bloom = BloomResources::new(gpu, &mut memory);
         let mut renderer = Self {
@@ -685,10 +694,10 @@ impl Renderer {
             cloud_uniforms,
             clouds: CloudResources::default(),
             ibl: SkyIblResources::default(),
-            gtao_uniforms,
-            gtao_taa_uniforms,
+            ao_uniforms,
+            ao_upsample_uniforms,
             hdr_taa_uniforms,
-            gtao,
+            ao,
             stbn: StbnResources::default(),
             exposure,
             bloom,
@@ -704,9 +713,9 @@ impl Renderer {
             copy_groups: HashMap::new(),
             hiz_builds: HashMap::new(),
             hiz_read_groups: HashMap::new(),
-            gtao_prefilter_groups: HashMap::new(),
-            gtao_main_groups: HashMap::new(),
-            gtao_taa_groups: HashMap::new(),
+            ao_pack_groups: HashMap::new(),
+            ao_trace_group: None,
+            ao_upsample_groups: HashMap::new(),
             contact_shadow_build_groups: HashMap::new(),
             shadow_mask_groups: HashMap::new(),
             shadow_taa_groups: HashMap::new(),
@@ -716,10 +725,10 @@ impl Renderer {
             cascade_history: CascadeHistory::default(),
             linear_depth_history: LinearDepthHistory::new(),
             shadow_taa_history: ScalarTaaHistory::new("shadow taa history"),
-            gtao_taa_history: ScalarTaaHistory::new("gtao taa history"),
+            ao_history: AoHistory::new(),
             taa_history: TaaHistory::new(),
             shadow_frame_index: 0,
-            gtao_frame_index: 0,
+            ao_frame_index: 0,
             cloud_frame_index: 0,
             taa_frame_index: 0,
             cloud_wind_offset: Vec3::ZERO,
@@ -731,7 +740,7 @@ impl Renderer {
             prev_shadows_active: false,
             prev_exposure_auto: false,
             prev_contact_active: false,
-            prev_gtao_active: false,
+            prev_ao_active: false,
             prev_taa_active: false,
             memory,
             submissions: Submissions::default(),
@@ -814,7 +823,7 @@ impl Renderer {
                     }
                     self.cascade_history.invalidate();
                     self.shadow_taa_history.invalidate();
-                    self.gtao_taa_history.invalidate();
+                    self.ao_history.invalidate();
                     self.taa_history.invalidate();
                     changes
                 }
@@ -906,21 +915,21 @@ impl Renderer {
         self.cascade_history.invalidate();
         self.linear_depth_history.release(&mut self.memory, last_submitted);
         self.shadow_taa_history.release(&mut self.memory, last_submitted);
-        self.gtao_taa_history.release(&mut self.memory, last_submitted);
+        self.ao_history.release(&mut self.memory, last_submitted);
         self.taa_history.release(&mut self.memory, last_submitted);
         self.atmosphere.release(&mut self.memory, last_submitted);
         self.clouds.release(&mut self.memory, last_submitted);
         self.ibl.release(&mut self.memory, last_submitted);
-        self.gtao.release(&mut self.memory, last_submitted);
+        self.ao.release(&mut self.memory, last_submitted);
         self.stbn.release(&mut self.memory, last_submitted);
         self.hdr_taa_groups.clear();
         self.exposure_histogram_groups.clear();
         self.bloom_groups.clear();
         self.tone_map_groups.clear();
         self.lens_flare_groups.clear();
-        self.gtao_prefilter_groups.clear();
-        self.gtao_main_groups.clear();
-        self.gtao_taa_groups.clear();
+        self.ao_pack_groups.clear();
+        self.ao_trace_group = None;
+        self.ao_upsample_groups.clear();
         self.shadow_mask_groups.clear();
         self.shadow_taa_groups.clear();
         self.shadow_denoise_groups.clear();
@@ -931,7 +940,7 @@ impl Renderer {
         self.prev_clouds = None;
         self.prev_clouds_active = false;
         self.prev_shadows_active = false;
-        self.prev_gtao_active = false;
+        self.prev_ao_active = false;
         self.capture.cancel_on_loss(&mut self.memory)
     }
 
@@ -1010,9 +1019,7 @@ impl Renderer {
                         | DrawError::ShadowMap(ShadowMapError::Memory(memory))
                         | DrawError::Atmosphere(AtmosphereError::Memory(memory))
                         | DrawError::Ibl(IblError::Memory(memory))
-                        | DrawError::Gtao(GtaoError::Memory(memory)) => {
-                            CaptureError::Memory(memory)
-                        }
+                        | DrawError::Ao(AoError::Memory(memory)) => CaptureError::Memory(memory),
                         other => CaptureError::BufferCreate(other.to_string()),
                     };
                     immediate_capture =
@@ -1076,7 +1083,7 @@ impl Renderer {
         let shadows_active =
             prepass && settings.shadow.enabled && environment.sun.illuminance > 0.0;
         let contact_active = shadows_active && settings.shadow.contact.enabled;
-        let gtao_active = prepass
+        let ao_active = prepass
             && settings.ao.enabled
             && matches!(view_mode, ViewMode::Lit | ViewMode::AmbientOcclusion);
         let unjittered_vp = target.camera.view_projection(aspect);
@@ -1098,7 +1105,7 @@ impl Renderer {
         let stbn_created = self.stbn.ensure(gpu, &mut self.memory)?;
         if stbn_created {
             self.shadow_mask_groups.clear();
-            self.gtao_main_groups.clear();
+            self.ao_trace_group = None;
             self.hdr_taa_groups.clear();
             self.exposure_histogram_groups.clear();
             self.bloom_groups.clear();
@@ -1290,7 +1297,7 @@ impl Renderer {
             self.cloud_wind_offset,
             ibl_cadence,
         );
-        let linear_depth_recreated = if shadows_active || gtao_active {
+        let linear_depth_recreated = if shadows_active || ao_active {
             let recreated = self.linear_depth_history.ensure(
                 gpu,
                 &mut self.memory,
@@ -1300,7 +1307,7 @@ impl Renderer {
             )?;
             if recreated {
                 self.shadow_taa_groups.clear();
-                self.gtao_taa_groups.clear();
+                self.ao_upsample_groups.clear();
             }
             recreated
         } else {
@@ -1355,12 +1362,10 @@ impl Renderer {
                 width,
                 height,
                 shadow_taa_reset,
-                !gtao_active,
+                !ao_active,
                 TemporalBlend {
                     alpha: settings.shadow.temporal.alpha,
-                    clamp: HistoryClamp::Variance {
-                        gamma: settings.shadow.temporal.variance_gamma,
-                    },
+                    variance_gamma: settings.shadow.temporal.variance_gamma,
                 },
             );
             let denoise_params = ShadowDenoiseParams::new(width, height);
@@ -1425,56 +1430,44 @@ impl Renderer {
             }
         }
 
-        if gtao_active {
-            let gtao_recreated = self.gtao.ensure(
+        if ao_active {
+            let ao_recreated = self.ao.ensure(
                 gpu,
                 &mut self.memory,
                 self.submissions.last_submitted(),
                 &self.layouts,
-                &self.gtao_uniforms,
                 size,
             )?;
-            let gtao_history_recreated = self.gtao_taa_history.ensure(
+            let ao_history_recreated = self.ao_history.ensure(
                 gpu,
                 &mut self.memory,
                 self.submissions.last_submitted(),
                 width,
                 height,
             )?;
-            if gtao_recreated {
-                self.gtao_prefilter_groups.clear();
-                self.gtao_main_groups.clear();
+            if ao_recreated {
+                self.ao_pack_groups.clear();
+                self.ao_trace_group = None;
             }
-            if gtao_recreated || gtao_history_recreated {
-                self.gtao_taa_groups.clear();
+            if ao_recreated || ao_history_recreated {
+                self.ao_upsample_groups.clear();
                 self.shadow_groups.clear();
             }
-            let gtao_taa_reset = should_reset_gtao_taa(&GtaoTaaResetState {
-                history_recreated: gtao_history_recreated || linear_depth_recreated,
-                history_needs_reset: self.gtao_taa_history.take_reset(),
-                prev_active: self.prev_gtao_active,
+            let ao_reset = should_reset_ao_history(&AoResetState {
+                history_recreated: ao_history_recreated || ao_recreated || linear_depth_recreated,
+                history_needs_reset: self.ao_history.take_reset(),
+                prev_active: self.prev_ao_active,
                 prev_camera: self.prev_camera.as_ref(),
                 camera: target.camera,
             });
-            let gtao_params = GtaoUniforms::new(
-                target.camera,
-                width,
-                height,
-                self.gtao_frame_index,
-                &settings.ao,
-            );
-            let gtao_taa_params = ScalarTaaParams::new(
-                width,
-                height,
-                gtao_taa_reset,
-                true,
-                TemporalBlend { alpha: settings.ao.temporal.alpha, clamp: HistoryClamp::MinMax },
-            );
-            gpu.queue.write_buffer(&self.gtao_uniforms, 0, bytemuck::bytes_of(&gtao_params));
+            let ao_params =
+                AoUniforms::new(target.camera, width, height, self.ao_frame_index, &settings.ao);
+            let ao_upsample_params = AoUpsampleParams::new(width, height, ao_reset, &settings.ao);
+            gpu.queue.write_buffer(&self.ao_uniforms, 0, bytemuck::bytes_of(&ao_params));
             gpu.queue.write_buffer(
-                &self.gtao_taa_uniforms,
+                &self.ao_upsample_uniforms,
                 0,
-                bytemuck::bytes_of(&gtao_taa_params),
+                bytemuck::bytes_of(&ao_upsample_params),
             );
         }
 
@@ -1590,9 +1583,9 @@ impl Renderer {
         let copy_group = OnceCell::new();
         let hiz_build: OnceCell<HiZBuild> = OnceCell::new();
         let hiz_read_group = OnceCell::new();
-        let gtao_prefilter_group = OnceCell::new();
-        let gtao_main_group = OnceCell::new();
-        let gtao_taa_group = OnceCell::new();
+        let ao_pack_group = OnceCell::new();
+        let ao_trace_group = OnceCell::new();
+        let ao_upsample_group = OnceCell::new();
         let contact_shadow_build_group = OnceCell::new();
         let shadow_mask_group = OnceCell::new();
         let shadow_taa_group = OnceCell::new();
@@ -1655,7 +1648,7 @@ impl Renderer {
         let scene = self.scene.as_ref();
         let frame_group = &self.frame_group;
         let sky_pass_group = self.atmosphere.sky_pass_group();
-        let gtao_targets = gtao_active.then(|| self.gtao.targets()).flatten();
+        let ao_targets = ao_active.then(|| self.ao.targets()).flatten();
         let scene_pipelines = match (view_mode, &pipelines.wireframe) {
             (ViewMode::Luminance, _) => pipelines.luminance.as_draw(),
             (ViewMode::Wireframe, Some(wireframe)) => DrawPipelines::uniform(wireframe),
@@ -1673,9 +1666,9 @@ impl Renderer {
         let copy_cell = &copy_group;
         let hiz_build_cell = &hiz_build;
         let hiz_read_cell = &hiz_read_group;
-        let gtao_prefilter_cell = &gtao_prefilter_group;
-        let gtao_main_cell = &gtao_main_group;
-        let gtao_taa_cell = &gtao_taa_group;
+        let ao_pack_cell = &ao_pack_group;
+        let ao_trace_cell = &ao_trace_group;
+        let ao_upsample_cell = &ao_upsample_group;
         let contact_shadow_build_cell = &contact_shadow_build_group;
         let shadow_mask_cell = &shadow_mask_group;
         let shadow_taa_cell = &shadow_taa_group;
@@ -1692,7 +1685,6 @@ impl Renderer {
         if let Some(denoised) = denoised_shadow_mask {
             opaque_reads.push(denoised);
         }
-        let depth_normals_reads: Vec<_> = depth_normals.into_iter().collect();
         let opaque_colors =
             [ColorTarget { texture: scene_color, load: ColorLoad::Clear(wgpu::Color::BLACK) }];
         graph.group(VIEWER_LOOP, |graph| {
@@ -1799,30 +1791,33 @@ impl Renderer {
                     },
                 );
             }
-            if let Some(targets) = gtao_targets {
+            if let Some(targets) = ao_targets {
+                let (ao_w, ao_h) = targets.target_size();
+                let mut ao_pack_reads = vec![depth];
+                ao_pack_reads.extend(depth_normals);
                 graph.compute(
                     ComputePassDesc {
-                        marker: profiler::marker!("GtaoPrefilterDepth", global_illumination),
-                        reads: &[depth],
+                        marker: profiler::marker!("AoPackDepthNormal", global_illumination),
+                        reads: &ao_pack_reads,
                         writes: &[],
                     },
                     move |pass, _| {
-                        let Some(prefilter_group) = gtao_prefilter_cell.get() else {
+                        let Some(pack_group) = ao_pack_cell.get() else {
                             return;
                         };
-                        pass.set_pipeline(&pipelines.gtao_prefilter_0_to_3);
-                        pass.set_bind_group(0, prefilter_group, &[]);
+                        pass.set_pipeline(&pipelines.ao_pack_mip0);
+                        pass.set_bind_group(0, pack_group, &[]);
                         pass.dispatch_workgroups(
-                            width.div_ceil(GTAO_PREFILTER_TILE_SIZE),
-                            height.div_ceil(GTAO_PREFILTER_TILE_SIZE),
+                            ao_w.div_ceil(AO_WORKGROUP_SIZE),
+                            ao_h.div_ceil(AO_WORKGROUP_SIZE),
                             1,
                         );
-                        if let Some((mip4_group, mip4_w, mip4_h)) = targets.mip4_group() {
-                            pass.set_pipeline(&pipelines.gtao_prefilter_mip4);
-                            pass.set_bind_group(0, mip4_group, &[]);
+                        pass.set_pipeline(&pipelines.ao_pack_downsample);
+                        for (group, mip_w, mip_h) in targets.downsample_groups() {
+                            pass.set_bind_group(0, group, &[]);
                             pass.dispatch_workgroups(
-                                mip4_w.div_ceil(GTAO_WORKGROUP_SIZE),
-                                mip4_h.div_ceil(GTAO_WORKGROUP_SIZE),
+                                mip_w.div_ceil(AO_WORKGROUP_SIZE),
+                                mip_h.div_ceil(AO_WORKGROUP_SIZE),
                                 1,
                             );
                         }
@@ -1830,54 +1825,41 @@ impl Renderer {
                 );
                 graph.compute(
                     ComputePassDesc {
-                        marker: profiler::marker!("GtaoMain", global_illumination),
-                        reads: &depth_normals_reads,
-                        writes: &[],
-                    },
-                    move |pass, _| {
-                        let Some(main_group) = gtao_main_cell.get() else {
-                            return;
-                        };
-                        pass.set_pipeline(&pipelines.gtao_main);
-                        pass.set_bind_group(0, main_group, &[]);
-                        pass.dispatch_workgroups(
-                            width.div_ceil(GTAO_WORKGROUP_SIZE),
-                            height.div_ceil(GTAO_WORKGROUP_SIZE),
-                            1,
-                        );
-                    },
-                );
-                graph.compute(
-                    ComputePassDesc {
-                        marker: profiler::marker!("GtaoDenoise", global_illumination),
+                        marker: profiler::marker!("AoTrace", global_illumination),
                         reads: &[],
                         writes: &[],
                     },
                     move |pass, _| {
-                        let groups_x = width.div_ceil(GTAO_DENOISE_TILE_WIDTH);
-                        let groups_y = height.div_ceil(GTAO_WORKGROUP_SIZE);
-                        pass.set_pipeline(&pipelines.gtao_denoise_final);
-                        pass.set_bind_group(0, targets.denoise_group(), &[]);
-                        pass.dispatch_workgroups(groups_x, groups_y, 1);
+                        let Some(trace_group) = ao_trace_cell.get() else {
+                            return;
+                        };
+                        pass.set_pipeline(&pipelines.ao_trace);
+                        pass.set_bind_group(0, trace_group, &[]);
+                        pass.dispatch_workgroups(
+                            ao_w.div_ceil(AO_WORKGROUP_SIZE),
+                            ao_h.div_ceil(AO_WORKGROUP_SIZE),
+                            1,
+                        );
                     },
                 );
-                let mut gtao_taa_reads = vec![depth];
-                gtao_taa_reads.extend(velocity);
+                let mut ao_upsample_reads = vec![depth];
+                ao_upsample_reads.extend(depth_normals);
+                ao_upsample_reads.extend(velocity);
                 graph.compute(
                     ComputePassDesc {
-                        marker: profiler::marker!("GtaoTaa", global_illumination),
-                        reads: &gtao_taa_reads,
+                        marker: profiler::marker!("AoUpsample", global_illumination),
+                        reads: &ao_upsample_reads,
                         writes: &[],
                     },
                     move |pass, _| {
-                        let Some(group) = gtao_taa_cell.get() else {
+                        let Some(upsample_group) = ao_upsample_cell.get() else {
                             return;
                         };
-                        pass.set_pipeline(&pipelines.scalar_taa);
-                        pass.set_bind_group(0, group, &[]);
+                        pass.set_pipeline(&pipelines.ao_upsample);
+                        pass.set_bind_group(0, upsample_group, &[]);
                         pass.dispatch_workgroups(
-                            width.div_ceil(TAA_WORKGROUP_SIZE),
-                            height.div_ceil(TAA_WORKGROUP_SIZE),
+                            width.div_ceil(AO_WORKGROUP_SIZE),
+                            height.div_ceil(AO_WORKGROUP_SIZE),
                             1,
                         );
                     },
@@ -2273,10 +2255,10 @@ impl Renderer {
             self.copy_groups.remove(&id);
             self.hiz_builds.retain(|&(depth_id, hiz_id), _| depth_id != id && hiz_id != id);
             self.hiz_read_groups.remove(&id);
-            self.gtao_prefilter_groups.remove(&id);
-            self.gtao_main_groups.remove(&id);
-            self.gtao_taa_groups
-                .retain(|&(depth_id, velocity_id, _, _), _| depth_id != id && velocity_id != id);
+            self.ao_pack_groups
+                .retain(|&(depth_id, normal_id), _| depth_id != id && normal_id != id);
+            self.ao_upsample_groups
+                .retain(|key, _| key.depth != id && key.depth_normals != id && key.velocity != id);
             self.contact_shadow_build_groups
                 .retain(|&(depth_id, contact_id), _| depth_id != id && contact_id != id);
             self.shadow_mask_groups.retain(|key, _| {
@@ -2298,76 +2280,78 @@ impl Renderer {
             velocity.and_then(|texture| plan.slot(texture)).and_then(|slot| views.get(slot));
         let linear_depth_views = self.linear_depth_history.views();
         let linear_depth_write_index = self.linear_depth_history.write_index();
-        let mut gtao_key = None;
-        let mut gtao_view = self.gtao.fallback_view();
+        let mut ao_key = None;
+        let mut ao_view = self.ao.fallback_view();
         if let Some(depth_pooled) = depth_pooled
-            && let Some(targets) = gtao_targets
+            && let Some(depth_normals_pooled) = depth_normals_pooled
+            && let Some(targets) = ao_targets
         {
-            if let Some(depth_normals_pooled) = depth_normals_pooled
-                && let Some(stbn_vec2) = self.stbn.vec2_view()
-            {
-                let main_group = self
-                    .gtao_main_groups
-                    .entry(depth_normals_pooled.id)
-                    .or_insert_with(|| {
-                        targets.create_main_group(
+            let pack_group = self
+                .ao_pack_groups
+                .entry((depth_pooled.id, depth_normals_pooled.id))
+                .or_insert_with(|| {
+                    targets.create_pack_group(
+                        &gpu.device,
+                        &self.layouts,
+                        &self.ao_uniforms,
+                        &depth_pooled.view,
+                        &depth_normals_pooled.view,
+                    )
+                })
+                .clone();
+            ao_pack_group.get_or_init(|| pack_group);
+
+            if let Some(stbn_vec2) = self.stbn.vec2_view() {
+                let trace_group = self
+                    .ao_trace_group
+                    .get_or_insert_with(|| {
+                        targets.create_trace_group(
                             &gpu.device,
                             &self.layouts,
-                            &self.gtao_uniforms,
-                            self.gtao.point_sampler(),
-                            &depth_normals_pooled.view,
+                            &self.ao_uniforms,
                             stbn_vec2,
                         )
                     })
                     .clone();
-                gtao_main_group.get_or_init(|| main_group);
+                ao_trace_group.get_or_init(|| trace_group);
             }
-            let group = cached_gtao_prefilter_group(
-                &mut self.gtao_prefilter_groups,
-                &gpu.device,
-                &self.layouts.gtao_prefilter_0_to_3,
-                &self.gtao_uniforms,
-                self.gtao.point_sampler(),
-                depth_pooled,
-                targets.prefilter_mip_views(),
-            );
-            gtao_prefilter_group.get_or_init(|| group);
 
             if let Some(velocity_pooled) = velocity_pooled
-                && let Some((prev_value, curr_value)) = self.gtao_taa_history.views()
+                && let Some((prev_history, curr_history)) = self.ao_history.views()
                 && let Some((prev_depth, curr_depth)) = linear_depth_views
             {
-                let write_index = self.gtao_taa_history.write_index();
-                let taa_views = ScalarTaaViews {
-                    current: targets.ao_denoised_view(),
+                let write_index = self.ao_history.write_index();
+                let upsample_views = AoUpsampleViews {
                     depth: &depth_pooled.view,
+                    depth_normals: &depth_normals_pooled.view,
                     velocity: &velocity_pooled.view,
-                    prev_value,
                     prev_depth,
+                    trace: targets.trace_view(),
+                    prev_history,
                     linear_sampler: &self.sampler,
-                    curr_value,
+                    curr_history,
                     curr_depth,
                 };
-                let taa_group = self
-                    .gtao_taa_groups
-                    .entry((
-                        depth_pooled.id,
-                        velocity_pooled.id,
-                        write_index,
+                let upsample_group = self
+                    .ao_upsample_groups
+                    .entry(AoUpsampleGroupKey {
+                        depth: depth_pooled.id,
+                        depth_normals: depth_normals_pooled.id,
+                        velocity: velocity_pooled.id,
+                        ao_write_index: write_index,
                         linear_depth_write_index,
-                    ))
+                    })
                     .or_insert_with(|| {
-                        taa_views.create_bind_group(
+                        upsample_views.create_bind_group(
                             &gpu.device,
-                            "gtao taa",
-                            &self.layouts.scalar_taa,
-                            &self.gtao_taa_uniforms,
+                            &self.layouts.ao_upsample,
+                            &self.ao_upsample_uniforms,
                         )
                     })
                     .clone();
-                gtao_taa_group.get_or_init(|| taa_group);
-                gtao_key = Some(write_index);
-                gtao_view = curr_value;
+                ao_upsample_group.get_or_init(|| upsample_group);
+                ao_key = Some(write_index);
+                ao_view = curr_history;
             }
         }
         let contact_pooled =
@@ -2495,8 +2479,8 @@ impl Renderer {
                     ibl,
                     aerial_view,
                     atmosphere_uniforms: &self.atmosphere_uniforms,
-                    gtao_key,
-                    gtao_view,
+                    ao_key,
+                    ao_view,
                     cloud_uniforms: &self.cloud_uniforms,
                     cloud_shadow_active: clouds_active,
                     cloud_shadow_view,
@@ -2813,7 +2797,7 @@ impl Renderer {
             wireframe: pipelines.wireframe.is_some(),
             shadows_enabled: shadows_active,
             contact_shadows_enabled: contact_active,
-            gtao_enabled: gtao_targets.is_some(),
+            ao_enabled: ao_targets.is_some(),
             taa_enabled: taa_active,
             auto_exposure,
             bloom_mips: bloom_mips.len(),
@@ -2911,7 +2895,7 @@ impl Renderer {
         self.prev_clouds_active = clouds_active;
         self.prev_shadows_active = shadows_active;
         self.prev_contact_active = contact_active;
-        self.prev_gtao_active = gtao_active;
+        self.prev_ao_active = ao_active;
         self.prev_taa_active = taa_active;
         if taa_active {
             self.taa_history.advance();
@@ -2919,16 +2903,16 @@ impl Renderer {
         if clouds_active {
             self.cloud_frame_index = self.cloud_frame_index.wrapping_add(1);
         }
-        if shadows_active || gtao_active {
+        if shadows_active || ao_active {
             self.linear_depth_history.advance();
         }
         if shadows_active {
             self.shadow_taa_history.advance();
             self.shadow_frame_index = self.shadow_frame_index.wrapping_add(1);
         }
-        if gtao_active {
-            self.gtao_taa_history.advance();
-            self.gtao_frame_index = self.gtao_frame_index.wrapping_add(1);
+        if ao_active {
+            self.ao_history.advance();
+            self.ao_frame_index = self.ao_frame_index.wrapping_add(1);
         }
         Ok(capture_result)
     }
@@ -2975,7 +2959,7 @@ impl Renderer {
                     self.ibl.invalidate_all();
                     self.cascade_history.invalidate();
                     self.shadow_taa_history.invalidate();
-                    self.gtao_taa_history.invalidate();
+                    self.ao_history.invalidate();
                     self.taa_history.invalidate();
                     info!("shaders reloaded");
                 }
@@ -2997,12 +2981,12 @@ impl Drop for Renderer {
         self.atmosphere.release(&mut self.memory, last_submitted);
         self.clouds.release(&mut self.memory, last_submitted);
         self.ibl.release(&mut self.memory, last_submitted);
-        self.gtao.release(&mut self.memory, last_submitted);
+        self.ao.release(&mut self.memory, last_submitted);
         self.cached_shadow_map.release(&mut self.memory, last_submitted);
         self.cascade_history.invalidate();
         self.linear_depth_history.release(&mut self.memory, last_submitted);
         self.shadow_taa_history.release(&mut self.memory, last_submitted);
-        self.gtao_taa_history.release(&mut self.memory, last_submitted);
+        self.ao_history.release(&mut self.memory, last_submitted);
         self.taa_history.release(&mut self.memory, last_submitted);
     }
 }
@@ -3434,7 +3418,7 @@ fn create_shadow_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 9,
-                resource: wgpu::BindingResource::TextureView(bindings.gtao_view),
+                resource: wgpu::BindingResource::TextureView(bindings.ao_view),
             },
             wgpu::BindGroupEntry {
                 binding: 10,
@@ -3494,57 +3478,10 @@ fn cached_shadow_group(
     let key = ShadowGroupKey {
         shadow_mask: bindings.shadow_mask_key,
         contact: bindings.contact_id,
-        gtao: bindings.gtao_key,
+        ao: bindings.ao_key,
         cloud_shadow: bindings.cloud_shadow_active,
     };
     groups.entry(key).or_insert_with(|| create_shadow_bind_group(device, layout, &bindings)).clone()
-}
-
-fn cached_gtao_prefilter_group(
-    groups: &mut HashMap<PooledTextureId, wgpu::BindGroup>,
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    uniforms: &wgpu::Buffer,
-    point_sampler: &wgpu::Sampler,
-    depth: &PooledView,
-    mip_views: &[wgpu::TextureView; 4],
-) -> wgpu::BindGroup {
-    groups
-        .entry(depth.id)
-        .or_insert_with(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("gtao prefilter 0..3"),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&depth.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(point_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&mip_views[0]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&mip_views[1]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&mip_views[2]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(&mip_views[3]),
-                    },
-                ],
-            })
-        })
-        .clone()
 }
 
 fn cached_shadow_denoise_group(

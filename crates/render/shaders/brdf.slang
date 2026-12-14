@@ -47,7 +47,7 @@ float3 schlickFresnel(float3 f0, float vDotH)
     return f0 + (1.0 - f0) * weight;
 }
 
-float3 gtaoMultiBounce(float ao, float3 albedo)
+float3 aoMultiBounce(float ao, float3 albedo)
 {
     let a = 2.0404 * albedo - 0.3324;
     let b = -4.7951 * albedo + 0.6417;
@@ -66,6 +66,7 @@ public struct Surface
     public float metallic;
     public float roughness;
     public float3 normal;
+    public float3 bentNormal;
     public float ao;
     public float materialAo;
 
@@ -97,8 +98,11 @@ public struct Surface
         let fAvg = f0 + (1.0 - f0) / 21.0;
         let fmsEms = fssEss * fAvg * ems / max(1.0 - fAvg * ems, 1e-4);
         let kd = diffuseColor * max(1.0 - fssEss - fmsEms, 0.0);
-        let aoDiffuse = gtaoMultiBounce(ao, diffuseColor);
-        let aoSpecular = specularOcclusion(nDotV, ao, roughness);
+        let aoDiffuse = aoMultiBounce(ao, diffuseColor);
+        let reflection = reflect(-toView, normal);
+        let bentAlignment = saturate(dot(reflection, bentNormal) * 0.5 + 0.5);
+        let aoSpecular = specularOcclusion(nDotV, ao, roughness)
+            * lerp(1.0, lerp(0.7, 1.0, bentAlignment), 1.0 - ao);
         let ibl = (kd / pi) * diffuseIrradiance * aoDiffuse
             + (fssEss + fmsEms) * prefiltered * aoSpecular;
         return direct + ibl;

@@ -83,7 +83,7 @@ static const float3 upDirection = float3(0.0, 1.0, 0.0);
 [[vk::binding(6, 3)]] Texture3D<float4> aerialPerspectiveLut;
 [[vk::binding(7, 3)]] SamplerState environmentSampler;
 [[vk::binding(8, 3)]] ConstantBuffer<AtmosphereUniforms> atmosphereUniforms;
-[[vk::binding(9, 3)]] Texture2D<float4> gtaoMap;
+[[vk::binding(9, 3)]] Texture2D<float4> aoMap;
 [[vk::binding(10, 3)]] ConstantBuffer<CloudUniforms> cloudUniforms;
 [[vk::binding(11, 3)]] Texture2D<float4> cloudShadowMap;
 
@@ -173,11 +173,11 @@ Surface surfaceAt(VertexOutput input, float3 geometric)
         geometric);
     let roughness = max(material.roughness * packed.r, minRoughness);
 
-    uint gtaoWidth;
-    uint gtaoHeight;
-    gtaoMap.GetDimensions(gtaoWidth, gtaoHeight);
-    let gtaoCoord = clamp(int2(input.clip.xy), 0, int2(gtaoWidth, gtaoHeight) - 1);
-    let gtaoOcclusion = gtaoMap.Load(int3(gtaoCoord, 0)).r;
+    uint aoWidth;
+    uint aoHeight;
+    aoMap.GetDimensions(aoWidth, aoHeight);
+    let aoCoord = clamp(int2(input.clip.xy), 0, int2(aoWidth, aoHeight) - 1);
+    let aoTexel = aoMap.Load(int3(aoCoord, 0));
 
     Surface surface;
     surface.baseColor = material.baseColor * base.rgb;
@@ -185,7 +185,10 @@ Surface surfaceAt(VertexOutput input, float3 geometric)
     surface.roughness = specularAntialiasedRoughness(roughness, geometric);
     surface.normal = material.normalTexture != 0u ? mapped : geometric;
     let materialAo = lerp(1.0, occlusion, material.occlusionStrength);
-    surface.ao = min(materialAo, gtaoOcclusion);
+    surface.ao = min(materialAo, aoTexel.a);
+    let aoBentNormal = aoTexel.rgb * 2.0 - 1.0;
+    surface.bentNormal =
+        dot(aoBentNormal, aoBentNormal) > 0.01 ? normalize(aoBentNormal) : surface.normal;
     surface.materialAo = materialAo;
     return surface;
 }
@@ -254,7 +257,7 @@ float3 shadeSurface(Surface surface, float3 toView, float shadow)
     uint levels;
     environmentCube.GetDimensions(0, width, height, levels);
     let lod = saturate(surface.roughness) * float(max(levels, 1u) - 1u);
-    let diffuseIrradiance = iblIrradiance.evaluate(surface.normal);
+    let diffuseIrradiance = iblIrradiance.evaluate(surface.bentNormal);
     let prefiltered = environmentCube.SampleLevel(environmentSampler, reflection, lod).rgb;
     let environmentBrdf =
         brdfLut.SampleLevel(environmentSampler, float2(nDotV, saturate(surface.roughness)), 0.0).rg;
