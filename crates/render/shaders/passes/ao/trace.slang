@@ -2,25 +2,14 @@ import common;
 import ao;
 import noise;
 
-static const uint ringCount = 3u;
-static const uint samplesPerRing = 4u;
-static const uint maxOccluders = 12u;
-static const float cosGoldenAngle = -0.73736888;
-static const float sinGoldenAngle = 0.67549029;
+static const uint stepsPerSide = 4u;
+static const uint bentSectors = 8u;
+static const float halfPi = 1.57079632679;
 
 [[vk::binding(0, 0)]] ConstantBuffer<AoUniforms> params;
 [[vk::binding(1, 0)]] Texture2D<uint> depthNormalPyramid;
 [[vk::binding(2, 0)]] Texture3D<float2> stbnVec2Tex;
 [[vk::binding(3, 0)]] [format("rgba8")] WTexture2D<float4> dstAo;
-
-void buildTangentBasis(float3 n, out float3 t, out float3 b)
-{
-    let s = n.z >= 0.0 ? 1.0 : -1.0;
-    let a = -1.0 / (s + n.z);
-    let c = n.x * n.y * a;
-    t = float3(1.0 + s * n.x * n.x * a, s * c, -s * n.x);
-    b = float3(c, s + n.y * n.y * a, -n.y);
-}
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -43,156 +32,138 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     let viewN = receiver.viewNormal;
     let worldN = safeNormalize(viewToWorld(params, viewN), float3(0.0, 1.0, 0.0));
     let viewPos = uvToViewPosition(params, uv, receiver.linearDepth);
-    let origin = viewPos + viewN * (0.002 * receiver.linearDepth);
-
-    float3 tangent;
-    float3 bitangent;
-    buildTangentBasis(viewN, tangent, bitangent);
+    let viewDir = safeNormalize(-viewPos, float3(0.0, 0.0, -1.0));
 
     let noise = stbnVec2(stbnVec2Tex, int2(id.xy), params.frameIndex);
+    let sliceCount = clamp(params.rays / 8u, 1u, 4u);
     let radius = max(params.radius, 0.05);
     let radiusSq = radius * radius;
+    let thickness = clamp(radius * 0.25, 0.08, 0.35) * (1.0 + receiver.linearDepth * 0.035);
     let targetSizeF = float2(params.targetSize);
     let maxScreenRadiusPx = clamp(
         (radius / max(2.0 * params.tanHalfFov.y * receiver.linearDepth, 1e-4)) * targetSizeF.y,
         3.0,
-        160.0);
+        180.0);
 
-    float4 occluders[maxOccluders];
-    uint occluderCount = 0u;
-    let ringAngleBase = noise.y * (2.0 * pi);
+    var visSum = 0.0;
+    var weightSum = 0.0;
+    var bentViewSum = float3(0.0);
 
-    for (uint ring = 0u; ring < ringCount; ring++)
+    for (uint slice = 0u; slice < sliceCount; slice++)
     {
-        let ringFrac = (float(ring) + 0.40 + 0.30 * noise.x) / float(ringCount);
-        let ringPx = max(ringFrac * ringFrac * maxScreenRadiusPx, 1.5);
-        let mip = min(uint(floor(log2(max(ringPx * 0.25, 1.0)))), params.maxMip);
-        let mipSize = max(params.targetSize >> mip, uint2(1u));
-        let mipSizeF = float2(mipSize);
-        let maxMipCoord = int2(mipSize) - 1;
-        let mipScale = float(1u << mip);
-        let ringAngle = ringAngleBase + float(ring) * 0.52359878;
-        let dir0 = float2(cos(ringAngle), sin(ringAngle));
-        float2 ringDirs[samplesPerRing] = {
-            dir0,
-            float2(-dir0.y, dir0.x),
-            -dir0,
-            float2(dir0.y, -dir0.x),
-        };
-        let ringUvRadius = ringPx * params.invTargetSize;
-        let allowBackface = mip < 2u;
-
-        for (uint s = 0u; s < samplesPerRing; s++)
+        let phi = (float(slice) + noise.x) * (pi / float(sliceCount));
+        let omega = float2(cos(phi), sin(phi));
+        let sliceDir = float3(omega.x, -omega.y, 0.0);
+        let planeNormal = safeNormalize(cross(sliceDir, viewDir), float3(0.0, 1.0, 0.0));
+        let sliceTangent = safeNormalize(sliceDir - viewDir * dot(sliceDir, viewDir), sliceDir);
+        let projNormal = viewN - planeNormal * dot(viewN, planeNormal);
+        let projNormalLen = length(projNormal);
+        if (projNormalLen < 1e-4)
         {
-            let sampleUv = uv + ringDirs[s] * ringUvRadius;
-            if (sampleUv.x < 0.0 || sampleUv.x > 1.0 || sampleUv.y < 0.0 || sampleUv.y > 1.0)
-            {
-                continue;
-            }
-
-            let sampleCoord = clamp(int2(sampleUv * mipSizeF), 0, maxMipCoord);
-            let samplePacked = depthNormalPyramid.Load(int3(sampleCoord, int(mip)));
-            let occluder = unpackDepthNormal(samplePacked);
-            if (occluder.linearDepth >= aoSkyThreshold)
-            {
-                continue;
-            }
-
-            let sampleCenterUv = (float2(sampleCoord) + 0.5) / mipSizeF;
-            let q = uvToViewPosition(params, sampleCenterUv, occluder.linearDepth);
-            let toQ = q - origin;
-            let distSq = dot(toQ, toQ);
-            if (distSq <= 1e-6 || distSq > radiusSq)
-            {
-                continue;
-            }
-
-            let invDist = rsqrt(distSq);
-            let dist = distSq * invDist;
-            let dirToQ = toQ * invDist;
-            let toQZ = dot(dirToQ, viewN);
-            if (toQZ <= 0.04)
-            {
-                continue;
-            }
-
-            let facing = dot(dirToQ, occluder.viewNormal);
-            if (facing > 0.0 && !allowBackface)
-            {
-                continue;
-            }
-
-            let texelWorld =
-                2.0 * params.tanHalfFov.y * occluder.linearDepth * params.invTargetSize.y * mipScale;
-            let discRadius = clamp(max(texelWorld * 1.4, dist * 0.45), 0.02, radius * 0.55);
-            let falloff = 1.0 - smoothstep(radius * 0.35, radius, dist);
-            let orientScale = facing < 0.0
-                ? lerp(0.65, 1.0, saturate(-facing))
-                : (mip == 0u ? 0.40 : 0.20);
-            let effRadius = discRadius * orientScale * falloff;
-            let sinAlpha = saturate(effRadius * invDist);
-            if (sinAlpha <= 0.01)
-            {
-                continue;
-            }
-
-            let cosCone = sqrt(max(1.0 - sinAlpha * sinAlpha, 0.0));
-            let dirLocal = float3(dot(dirToQ, tangent), dot(dirToQ, bitangent), toQZ);
-            occluders[occluderCount] = float4(dirLocal, cosCone);
-            occluderCount++;
+            continue;
         }
-    }
+        let projNormalNorm = projNormal / projNormalLen;
+        let cosN = clamp(dot(projNormalNorm, viewDir), -1.0, 1.0);
+        let sinN = dot(projNormalNorm, sliceTangent);
+        let nAngle = atan2(sinN, cosN);
+        let slicePerp = sliceTangent * cosN - viewDir * sinN;
 
-    if (occluderCount == 0u)
-    {
-        dstAo.Store(id.xy, float4(worldN * 0.5 + 0.5, 1.0));
-        return;
-    }
+        var bitmask = 0u;
+        let stepUvScale = omega * params.invTargetSize;
 
-    let rayCount = clamp(params.rays, 1u, 32u);
-    let invRays = 1.0 / float(rayCount);
-    let phiOffset = noise.x * (2.0 * pi);
-    var c = cos(phiOffset);
-    var sn = sin(phiOffset);
-
-    var unoccludedWeight = 0.0;
-    var unoccludedDirLocal = float3(0.0);
-
-    for (uint r = 0u; r < rayCount; r++)
-    {
-        let u = (float(r) + 0.5) * invRays;
-        let sinTheta = sqrt(u);
-        let cosTheta = sqrt(max(1.0 - u, 0.0));
-        let dirLocal = float3(c * sinTheta, sn * sinTheta, cosTheta);
-
-        var occluded = false;
-        for (uint k = 0u; k < occluderCount; k++)
+        for (int sideIdx = 0; sideIdx < 2; sideIdx++)
         {
-            if (dot(dirLocal, occluders[k].xyz) >= occluders[k].w)
+            let side = sideIdx == 0 ? -1.0 : 1.0;
+            let stepJitter = frac(noise.y + float(slice) * 0.61803399 + float(sideIdx) * 0.5);
+
+            for (uint step = 0u; step < stepsPerSide; step++)
             {
-                occluded = true;
-                break;
+                let fracStep = (float(step) + 0.25 + 0.75 * stepJitter) / float(stepsPerSide);
+                let stepPx = max(fracStep * fracStep * maxScreenRadiusPx, 1.25);
+                let sampleUv = uv + stepUvScale * (side * stepPx);
+                if (sampleUv.x < 0.0 || sampleUv.x > 1.0 || sampleUv.y < 0.0 || sampleUv.y > 1.0)
+                {
+                    break;
+                }
+
+                let mip = min(uint(floor(log2(max(stepPx * 0.25, 1.0)))), params.maxMip);
+                let mipSize = max(params.targetSize >> mip, uint2(1u));
+                let mipSizeF = float2(mipSize);
+                let sampleCoord = clamp(int2(sampleUv * mipSizeF), 0, int2(mipSize) - 1);
+                let samplePacked = depthNormalPyramid.Load(int3(sampleCoord, int(mip)));
+                let sampleDepth = unpackLinearDepth(samplePacked);
+                if (sampleDepth >= aoSkyThreshold)
+                {
+                    continue;
+                }
+
+                let sampleCenterUv = (float2(sampleCoord) + 0.5) / mipSizeF;
+                let samplePos = uvToViewPosition(params, sampleCenterUv, sampleDepth);
+                let frontVec = samplePos - viewPos;
+                let distSq = dot(frontVec, frontVec);
+                if (distSq <= 1e-6 || distSq > radiusSq)
+                {
+                    continue;
+                }
+
+                let dist = sqrt(distSq);
+                let frontDir = frontVec / dist;
+                let backVec = frontVec - viewDir * thickness;
+                let backDir = safeNormalize(backVec, frontDir);
+
+                let frontAngle = atan2(dot(frontDir, sliceTangent), dot(frontDir, viewDir));
+                let backAngle = atan2(dot(backDir, sliceTangent), dot(backDir, viewDir));
+                let d0 = frontAngle - nAngle;
+                let d1 = backAngle - nAngle;
+                let minD = min(d0, d1);
+                let maxD = max(d0, d1);
+                if (maxD <= -halfPi || minD >= halfPi)
+                {
+                    continue;
+                }
+
+                let falloff = 1.0 - smoothstep(radius * 0.65, radius, dist);
+                let cMin = clamp(minD, -halfPi, halfPi);
+                let cMax = clamp(maxD, -halfPi, halfPi);
+                let u0 = 0.5 + 0.5 * sin(cMin);
+                let u1 = 0.5 + 0.5 * sin(cMax);
+                let uMid = 0.5 * (u0 + u1);
+                let uHalf = 0.5 * (u1 - u0) * falloff;
+                let a = saturate(uMid - uHalf);
+                let b = saturate(uMid + uHalf);
+
+                let startBit = min(uint(floor(a * 32.0)), 31u);
+                let endBit = min(uint(ceil(b * 32.0)), 32u);
+                if (endBit > startBit)
+                {
+                    let count = endBit - startBit;
+                    let mask = (count >= 32u ? 0xFFFFFFFFu : ((1u << count) - 1u)) << startBit;
+                    bitmask |= mask;
+                }
             }
         }
 
-        if (!occluded)
-        {
-            unoccludedWeight += 1.0;
-            unoccludedDirLocal += dirLocal;
-        }
+        let sliceVis = 1.0 - float(countbits(bitmask)) * (1.0 / 32.0);
+        visSum += sliceVis * projNormalLen;
+        weightSum += projNormalLen;
 
-        let nextC = c * cosGoldenAngle - sn * sinGoldenAngle;
-        let nextS = sn * cosGoldenAngle + c * sinGoldenAngle;
-        c = nextC;
-        sn = nextS;
+        let unoccluded = ~bitmask;
+        var sliceBent = float3(0.0);
+        for (uint k = 0u; k < bentSectors; k++)
+        {
+            let openBits = countbits((unoccluded >> (k * 4u)) & 0xFu);
+            if (openBits > 0u)
+            {
+                let sinDelta = (float(k) + 0.5) * (2.0 / float(bentSectors)) - 1.0;
+                let cosDelta = sqrt(max(1.0 - sinDelta * sinDelta, 0.0));
+                sliceBent += (projNormalNorm * cosDelta + slicePerp * sinDelta) * float(openBits);
+            }
+        }
+        bentViewSum += sliceBent * projNormalLen;
     }
 
-    let ao = pow(saturate(unoccludedWeight * invRays), params.power);
-    let bentView = safeNormalize(
-        tangent * unoccludedDirLocal.x
-            + bitangent * unoccludedDirLocal.y
-            + viewN * unoccludedDirLocal.z,
-        viewN);
+    let ao = pow(saturate(visSum / max(weightSum, 1e-5)), params.power);
+    let bentView = safeNormalize(bentViewSum, viewN);
     let bentWorld = safeNormalize(viewToWorld(params, bentView), worldN);
     dstAo.Store(id.xy, float4(bentWorld * 0.5 + 0.5, ao));
 }

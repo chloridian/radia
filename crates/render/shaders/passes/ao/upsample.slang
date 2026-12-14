@@ -48,7 +48,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     let maxFull = int2(params.fullSize) - 1;
     let maxTrace = int2(params.traceSize) - 1;
     let n0 = safeNormalize(depthNormals.Load(int3(coord, 0)).xyz * 2.0 - 1.0, float3(0.0, 1.0, 0.0));
-    let depthDenom = max(0.025 * z0, 1e-4);
+    let depthDenom = max(0.02 * z0, 1e-4);
 
     var bentSum = float3(0.0);
     var aoSum = 0.0;
@@ -61,16 +61,25 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     var maxBent = float3(-1.0);
     var hasValidBound = false;
 
-    let isHalf = params.halfRes != 0u;
-    let tracePos = isHalf ? ((float2(id.xy) + 0.5) * 0.5 - 0.5) : float2(id.xy);
-    let centerTrace = clamp(int2(round(tracePos)), 0, maxTrace);
-
-    for (int dy = -1; dy <= 1; dy++)
+    if (params.halfRes != 0u)
     {
-        for (int dx = -1; dx <= 1; dx++)
+        let tracePos = (float2(id.xy) + 0.5) * 0.5 - 0.5;
+        let baseFloat = floor(tracePos);
+        let base = int2(baseFloat);
+        let f = saturate(tracePos - baseFloat);
+
+        int2 offsets[4] = { int2(0, 0), int2(1, 0), int2(0, 1), int2(1, 1) };
+        float spatialWeights[4] = {
+            (1.0 - f.x) * (1.0 - f.y),
+            f.x * (1.0 - f.y),
+            (1.0 - f.x) * f.y,
+            f.x * f.y,
+        };
+
+        for (uint i = 0u; i < 4u; i++)
         {
-            let tc = clamp(centerTrace + int2(dx, dy), 0, maxTrace);
-            let fullTap = isHalf ? clamp(tc * 2, 0, maxFull) : tc;
+            let tc = clamp(base + offsets[i], 0, maxTrace);
+            let fullTap = clamp(tc * 2, 0, maxFull);
             let tapRawZ = depthTexture.Load(int3(fullTap, 0));
             if (tapRawZ <= 0.0)
             {
@@ -90,8 +99,6 @@ void computeMain(uint3 id : SV_DispatchThreadID)
                 fallbackSample = tapSample;
             }
 
-            let delta = float2(tc) - tracePos;
-            let spatialW = rcp(1.0 + dot(delta, delta));
             let bw = bilateralWeight(tapZ, tapN, z0, n0, depthDenom);
             if (bw > 0.05)
             {
@@ -101,10 +108,53 @@ void computeMain(uint3 id : SV_DispatchThreadID)
                 maxBent = max(maxBent, tapBent);
                 hasValidBound = true;
             }
-            let w = spatialW * bw;
+            let w = spatialWeights[i] * bw;
             bentSum += tapBent * w;
             aoSum += tapSample.a * w;
             weightSum += w;
+        }
+    }
+    else
+    {
+        for (int dy = -1; dy <= 1; dy++)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                let sc = clamp(coord + int2(dx, dy), 0, maxFull);
+                let tapRawZ = depthTexture.Load(int3(sc, 0));
+                if (tapRawZ <= 0.0)
+                {
+                    continue;
+                }
+                let tapZ = params.near / tapRawZ;
+                let tapN = safeNormalize(
+                    depthNormals.Load(int3(sc, 0)).xyz * 2.0 - 1.0,
+                    n0);
+                let tapSample = traceTexture.Load(int3(sc, 0));
+                let tapBent = safeNormalize(tapSample.rgb * 2.0 - 1.0, n0);
+
+                let depthDist = abs(tapZ - z0);
+                if (depthDist < bestFallbackDist)
+                {
+                    bestFallbackDist = depthDist;
+                    fallbackSample = tapSample;
+                }
+
+                let spatialW = (dx == 0 && dy == 0) ? 1.0 : ((dx == 0 || dy == 0) ? 0.5 : 0.25);
+                let bw = bilateralWeight(tapZ, tapN, z0, n0, depthDenom);
+                if (bw > 0.05)
+                {
+                    minAo = min(minAo, tapSample.a);
+                    maxAo = max(maxAo, tapSample.a);
+                    minBent = min(minBent, tapBent);
+                    maxBent = max(maxBent, tapBent);
+                    hasValidBound = true;
+                }
+                let w = spatialW * bw;
+                bentSum += tapBent * w;
+                aoSum += tapSample.a * w;
+                weightSum += w;
+            }
         }
     }
 
@@ -214,16 +264,16 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 
     let pixelSpeed = length(velocity * dims);
     let motion = saturate(pixelSpeed * 2.0);
-    let aoNudge = lerp(0.18, 0.02, motion);
-    let bentNudge = lerp(0.22, 0.03, motion);
+    let aoNudge = lerp(0.14, 0.02, motion);
+    let bentNudge = lerp(0.18, 0.03, motion);
     let prevAo = clamp(prevSample.a, minAo - aoNudge, maxAo + aoNudge);
     let prevBentRaw = safeNormalize(prevSample.rgb * 2.0 - 1.0, currentBent);
     let prevBent = safeNormalize(
         clamp(prevBentRaw, minBent - bentNudge, maxBent + bentNudge),
         currentBent);
 
-    let staticAlpha = min(params.temporalAlpha, 0.05);
-    let alpha = lerp(staticAlpha, 0.15, motion);
+    let staticAlpha = min(params.temporalAlpha, 0.06);
+    let alpha = lerp(staticAlpha, 0.16, motion);
     let finalAo = saturate(lerp(prevAo, currentAo, alpha));
     let finalBent = safeNormalize(lerp(prevBent, currentBent, alpha), n0);
     currAoHistory.Store(id.xy, float4(finalBent * 0.5 + 0.5, finalAo));
