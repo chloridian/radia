@@ -368,6 +368,15 @@ struct ShadowMaskBindings<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct HdrTaaGroupKey {
+    color: PooledTextureId,
+    depth: PooledTextureId,
+    velocity: PooledTextureId,
+    write_index: usize,
+    auto_exposure: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ShadowMaskGroupKey {
     depth: PooledTextureId,
     depth_normals: PooledTextureId,
@@ -452,8 +461,7 @@ pub(crate) struct Renderer {
     sampler: wgpu::Sampler,
     texture_defaults: TextureDefaults,
     pool: TexturePool,
-    hdr_taa_groups:
-        HashMap<(PooledTextureId, PooledTextureId, PooledTextureId, usize), wgpu::BindGroup>,
+    hdr_taa_groups: HashMap<HdrTaaGroupKey, wgpu::BindGroup>,
     exposure_histogram_groups: HashMap<ColorSourceKey, wgpu::BindGroup>,
     bloom_groups: HashMap<(usize, ColorSourceKey, bool), wgpu::BindGroup>,
     lens_flare_groups: HashMap<(PooledTextureId, Option<usize>), wgpu::BindGroup>,
@@ -2252,9 +2260,8 @@ impl Renderer {
         let plan = graph.plan()?;
         let acquired = self.pool.acquire(gpu, &mut self.memory, &self.submissions, plan.slots());
         for id in self.pool.drain_freed() {
-            self.hdr_taa_groups.retain(|&(color_id, depth_id, velocity_id, _), _| {
-                color_id != id && depth_id != id && velocity_id != id
-            });
+            self.hdr_taa_groups
+                .retain(|key, _| key.color != id && key.depth != id && key.velocity != id);
             self.exposure_histogram_groups.remove(&ColorSourceKey::Pooled(id));
             self.bloom_groups.retain(|&(_, tex_key, _), _| tex_key != ColorSourceKey::Pooled(id));
             self.lens_flare_groups.retain(|&(tex_id, _), _| tex_id != id);
@@ -2668,10 +2675,17 @@ impl Renderer {
                 prev_history,
                 linear_sampler: &self.sampler,
                 curr_history,
+                exposure_state: self.exposure.state_buffer(auto_exposure),
             };
             let group = self
                 .hdr_taa_groups
-                .entry((scene_pooled.id, depth_pooled.id, velocity_pooled.id, write_index))
+                .entry(HdrTaaGroupKey {
+                    color: scene_pooled.id,
+                    depth: depth_pooled.id,
+                    velocity: velocity_pooled.id,
+                    write_index,
+                    auto_exposure,
+                })
                 .or_insert_with(|| {
                     taa_views.create_bind_group(
                         &gpu.device,

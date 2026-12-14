@@ -22,6 +22,7 @@ static const float skySampleDepth = 1e-5;
 [[vk::binding(4, 0)]] Texture2D<float4> prevHistory;
 [[vk::binding(5, 0)]] SamplerState linearSampler;
 [[vk::binding(6, 0)]] [format("rgba16f")] WTexture2D<float4> currHistory;
+[[vk::binding(7, 0)]] StructuredBuffer<ExposureState> exposureState;
 
 float maxComponent(float3 color)
 {
@@ -164,6 +165,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         return;
     }
 
+    let exposureScale = max(exposureState[0].exposureScale, 1e-5);
     var m1 = float3(0.0);
     var m2 = float3(0.0);
     for (int dy = -1; dy <= 1; dy++)
@@ -172,7 +174,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         {
             let sampleCoord = clamp(coord + int2(dx, dy), 0, maxCoord);
             let sampleHdr = max(currentColor.Load(int3(sampleCoord, 0)).rgb, 0.0);
-            let sampleYCoCg = rgbToYCoCg(karisTonemap(sampleHdr));
+            let sampleYCoCg = rgbToYCoCg(karisTonemap(sampleHdr * exposureScale));
             m1 += sampleYCoCg;
             m2 += sampleYCoCg * sampleYCoCg;
         }
@@ -186,13 +188,13 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     let boxMax = mean + gamma * stddev;
 
     let historyHdr = sampleHistoryCatmullRom(prevUv, dims);
-    let historyYCoCg = rgbToYCoCg(karisTonemap(historyHdr));
+    let historyYCoCg = rgbToYCoCg(karisTonemap(historyHdr * exposureScale));
     let clippedHistory = clipAabb(boxMin, boxMax, mean, historyYCoCg);
 
-    let centerYCoCg = rgbToYCoCg(karisTonemap(centerRaw));
+    let centerYCoCg = rgbToYCoCg(karisTonemap(centerRaw * exposureScale));
     let alpha = lerp(minAlpha, maxAlpha, saturate(pixelSpeed * 0.15));
     let blendedYCoCg = lerp(clippedHistory, centerYCoCg, alpha);
     let blendedTonemapped = max(yCoCgToRgb(blendedYCoCg), 0.0);
-    let blendedHdr = limitHalf(karisInverse(blendedTonemapped));
+    let blendedHdr = limitHalf(karisInverse(blendedTonemapped) / exposureScale);
     currHistory.Store(id.xy, float4(blendedHdr, 1.0));
 }

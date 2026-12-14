@@ -570,6 +570,7 @@ impl Layouts {
                     compute_texture(4, wgpu::TextureSampleType::Float { filterable: true }),
                     compute_filtering_sampler(5),
                     compute_storage_texture(6, HDR_TAA_FORMAT),
+                    compute_storage(7, true),
                 ],
             ),
             sky_transmittance: layout(

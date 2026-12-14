@@ -72,6 +72,7 @@ pub(crate) struct TaaViews<'a> {
     pub(crate) prev_history: &'a wgpu::TextureView,
     pub(crate) linear_sampler: &'a wgpu::Sampler,
     pub(crate) curr_history: &'a wgpu::TextureView,
+    pub(crate) exposure_state: &'a wgpu::Buffer,
 }
 
 impl TaaViews<'_> {
@@ -100,6 +101,10 @@ impl TaaViews<'_> {
                     resource: wgpu::BindingResource::Sampler(self.linear_sampler),
                 },
                 texture(6, self.curr_history),
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: self.exposure_state.as_entire_binding(),
+                },
             ],
         })
     }
