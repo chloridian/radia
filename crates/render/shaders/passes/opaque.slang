@@ -186,6 +186,9 @@ Surface surfaceAt(VertexOutput input, float3 geometric)
     surface.normal = material.normalTexture != 0u ? mapped : geometric;
     let materialAo = lerp(1.0, occlusion, material.occlusionStrength);
     surface.ao = min(materialAo, aoTexel.a);
+    let aoBentNormal = aoTexel.rgb * 2.0 - 1.0;
+    surface.bentNormal =
+        dot(aoBentNormal, aoBentNormal) > 0.01 ? normalize(aoBentNormal) : surface.normal;
     surface.materialAo = materialAo;
     return surface;
 }
@@ -254,7 +257,7 @@ float3 shadeSurface(Surface surface, float3 toView, float shadow)
     uint levels;
     environmentCube.GetDimensions(0, width, height, levels);
     let lod = saturate(surface.roughness) * float(max(levels, 1u) - 1u);
-    let diffuseIrradiance = iblIrradiance.evaluate(surface.normal);
+    let diffuseIrradiance = iblIrradiance.evaluate(surface.bentNormal);
     let prefiltered = environmentCube.SampleLevel(environmentSampler, reflection, lod).rgb;
     let environmentBrdf =
         brdfLut.SampleLevel(environmentSampler, float2(nDotV, saturate(surface.roughness)), 0.0).rg;

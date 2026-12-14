@@ -76,3 +76,31 @@ fn ao_history_resets_on_camera_jump_resize_and_reenable() {
     assert!(should_reset_ao_history(&AoResetState { camera: &big_move, ..steady }));
     assert!(should_reset_ao_history(&AoResetState { camera: &big_turn, ..steady }));
 }
+
+#[test]
+fn ao_cvar_presets_set_half_res_and_ray_counts() {
+    let cases = [
+        (false, true, 16, [960, 540]),
+        (true, true, 16, [960, 540]),
+        (true, true, 24, [960, 540]),
+        (true, false, 32, [1920, 1080]),
+    ];
+    let camera =
+        Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, fov_y: 60.0_f32.to_radians() };
+    for (enabled, half_res, rays, expected_size) in cases {
+        let settings = AoSettings { enabled, half_res, rays, ..AoSettings::default() };
+        let uniforms = AoUniforms::new(&camera, 1920, 1080, 0, &settings);
+        let upsample = AoUpsampleParams::new(1920, 1080, false, &settings);
+        assert_eq!(uniforms.target_size, expected_size);
+        assert_eq!(upsample.trace_size, expected_size);
+        assert_eq!(uniforms.rays, rays);
+        assert_eq!(uniforms.half_res, u32::from(half_res));
+        assert_eq!(upsample.half_res, u32::from(half_res));
+    }
+    let clamped_low =
+        AoUniforms::new(&camera, 1920, 1080, 0, &AoSettings { rays: 1, ..AoSettings::default() });
+    let clamped_high =
+        AoUniforms::new(&camera, 1920, 1080, 0, &AoSettings { rays: 99, ..AoSettings::default() });
+    assert_eq!(clamped_low.rays, 8);
+    assert_eq!(clamped_high.rays, 32);
+}
