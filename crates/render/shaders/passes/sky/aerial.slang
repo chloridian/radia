@@ -1,8 +1,6 @@
 import common;
 import atmosphere;
 
-static const uint aerialSteps = 16u;
-
 [[vk::binding(0, 0)]] ConstantBuffer<AtmosphereUniforms> atmosphereUniforms;
 [[vk::binding(1, 0)]] Texture2D<float4> transmittanceLut;
 [[vk::binding(2, 0)]] Texture2D<float4> multiscatterLut;
@@ -10,14 +8,14 @@ static const uint aerialSteps = 16u;
 [[vk::binding(4, 0)]] [format("rgba16f")] WTexture3D<float4> aerialLut;
 
 [shader("compute")]
-[numthreads(4, 4, 4)]
+[numthreads(8, 8, 1)]
 void computeMain(uint3 id : SV_DispatchThreadID)
 {
     uint width;
     uint height;
     uint depth;
     aerialLut.GetDimensions(width, height, depth);
-    if (id.x >= width || id.y >= height || id.z >= depth)
+    if (id.x >= width || id.y >= height)
     {
         return;
     }
@@ -29,24 +27,15 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     let r = clampAtmosphereRadius(bottomRadius + atmosphereUniforms.cameraAltitudeKm);
     let origin = float3(0.0, r, 0.0);
 
-    let sliceT = (float(id.z) + 0.5) / float(depth);
-    let sliceDistance = sliceT * sliceT * atmosphereUniforms.aerialMaxDistanceKm;
-
     let tAtmosphere = raySphereIntersectNearest(origin, rayDirection, topRadius);
-    if (tAtmosphere <= 0.0)
-    {
-        aerialLut.Store(id, float4(0.0, 0.0, 0.0, 1.0));
-        return;
-    }
     let tGround = raySphereIntersectNearest(origin, rayDirection, bottomRadius);
-    var tMax = min(sliceDistance, tAtmosphere);
-    if (tGround >= 0.0)
+    let tLimit = tGround >= 0.0 ? min(tAtmosphere, tGround) : tAtmosphere;
+    if (tAtmosphere <= 0.0 || tLimit <= 0.0)
     {
-        tMax = min(tMax, tGround);
-    }
-    if (tMax <= 0.0)
-    {
-        aerialLut.Store(id, float4(0.0, 0.0, 0.0, 1.0));
+        for (uint z = 0u; z < depth; z++)
+        {
+            aerialLut.Store(uint3(id.xy, z), float4(0.0, 0.0, 0.0, 1.0));
+        }
         return;
     }
 
@@ -56,32 +45,41 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 
     var radiance = float3(0.0);
     var throughput = float3(1.0);
-    let dt = tMax / float(aerialSteps);
+    var tPrev = 0.0;
 
-    for (uint i = 0u; i < aerialSteps; i++)
+    for (uint z = 0u; z < depth; z++)
     {
-        let t = (float(i) + 0.5) * dt;
-        let p = origin + rayDirection * t;
-        let sampleRadius = length(p);
-        let medium = MediumSample.at(sampleRadius - bottomRadius);
-        let sampleTransmittance = exp(-medium.extinction * dt);
+        let sliceT = (float(z) + 0.5) / float(depth);
+        let sliceDistance = sliceT * sliceT * atmosphereUniforms.aerialMaxDistanceKm;
+        let tTarget = min(sliceDistance, tLimit);
 
-        let up = p / max(sampleRadius, 1e-6);
-        let sunCos = dot(up, sunDirection);
-        let sunTransmittance = sampleTransmittanceLut(transmittanceLut, lutSampler, sampleRadius, sunCos);
-        let planetHit = raySphereIntersectNearest(p, sunDirection, bottomRadius);
-        let sunVisibility = planetHit < 0.0 ? 1.0 : 0.0;
-        let multiscatter = sampleMultiscatterLut(multiscatterLut, lutSampler, sampleRadius, sunCos);
+        if (tTarget > tPrev)
+        {
+            let dt = tTarget - tPrev;
+            let tMid = 0.5 * (tPrev + tTarget);
+            let p = origin + rayDirection * tMid;
+            let sampleRadius = length(p);
+            let medium = MediumSample.at(sampleRadius - bottomRadius);
+            let sampleTransmittance = exp(-medium.extinction * dt);
 
-        let phaseScattering = medium.scatteringRayleigh * phaseRayleigh + medium.scatteringMie * phaseMie;
-        let scattered = sunVisibility * sunTransmittance * phaseScattering + multiscatter * medium.scattering;
-        let scatterIntegral = (scattered - scattered * sampleTransmittance) / max(medium.extinction, 1e-7);
+            let up = p / max(sampleRadius, 1e-6);
+            let sunCos = dot(up, sunDirection);
+            let sunTransmittance = sampleTransmittanceLut(transmittanceLut, lutSampler, sampleRadius, sunCos);
+            let planetHit = raySphereIntersectNearest(p, sunDirection, bottomRadius);
+            let sunVisibility = planetHit < 0.0 ? 1.0 : 0.0;
+            let multiscatter = sampleMultiscatterLut(multiscatterLut, lutSampler, sampleRadius, sunCos);
 
-        radiance += throughput * scatterIntegral;
-        throughput *= sampleTransmittance;
+            let phaseScattering = medium.scatteringRayleigh * phaseRayleigh + medium.scatteringMie * phaseMie;
+            let scattered = sunVisibility * sunTransmittance * phaseScattering + multiscatter * medium.scattering;
+            let scatterIntegral = (scattered - scattered * sampleTransmittance) / max(medium.extinction, 1e-7);
+
+            radiance += throughput * scatterIntegral;
+            throughput *= sampleTransmittance;
+            tPrev = tTarget;
+        }
+
+        let scaled = clamp(radiance * atmosphereUniforms.solarIrradiance, 0.0, maxRadiance);
+        let meanTransmittance = clamp(dot(throughput, 1.0 / 3.0), 0.0, 1.0);
+        aerialLut.Store(uint3(id.xy, z), float4(scaled, meanTransmittance));
     }
-
-    let scaled = clamp(radiance * atmosphereUniforms.solarIrradiance, 0.0, maxRadiance);
-    let meanTransmittance = clamp(dot(throughput, 1.0 / 3.0), 0.0, 1.0);
-    aerialLut.Store(id, float4(scaled, meanTransmittance));
 }

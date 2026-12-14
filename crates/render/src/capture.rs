@@ -14,7 +14,7 @@ use crate::{
 };
 
 pub const MAX_READBACK_BYTES: u64 = 64 * 1024 * 1024;
-const DISPLAY_TEXTURE: &str = "display";
+pub(crate) const DISPLAY_TEXTURE: &str = "display";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CaptureId(u64);

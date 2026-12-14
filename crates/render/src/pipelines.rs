@@ -732,7 +732,7 @@ pub(crate) struct Pipelines {
     pub(crate) bloom_downsample: Pipeline,
     pub(crate) bloom_upsample: Pipeline,
     pub(crate) lens_flare: Pipeline,
-    pub(crate) tone_map: Pipeline,
+    pub(crate) tone_map: [Pipeline; 2],
     pub(crate) copy: [Pipeline; 2],
     pub(crate) cull_phase1: wgpu::ComputePipeline,
     pub(crate) cull_phase2: wgpu::ComputePipeline,
@@ -767,6 +767,13 @@ pub(crate) struct Pipelines {
 }
 
 impl Pipelines {
+    pub(crate) fn tone_map_for(&self, format: wgpu::TextureFormat) -> Option<&Pipeline> {
+        WINDOW_FORMATS
+            .iter()
+            .position(|candidate| *candidate == format)
+            .map(|index| &self.tone_map[index])
+    }
+
     pub(crate) fn copy_for(&self, format: wgpu::TextureFormat) -> Option<&Pipeline> {
         WINDOW_FORMATS
             .iter()
@@ -819,7 +826,8 @@ impl Pipelines {
             "bloom_downsample",
             "bloom_upsample",
             "lens_flare",
-            "tone_map",
+            "tone_map_bgra8",
+            "tone_map_rgba8",
             "copy_bgra8",
             "copy_rgba8",
         ];
@@ -1213,7 +1221,9 @@ pub(crate) fn build(
             "fragmentMain",
             BLOOM_FORMAT,
         ),
-        tone_map: fullscreen("tone map", &tone_map_layout, &tone_map, "fragmentMain", DISPLAY),
+        tone_map: WINDOW_FORMATS.map(|format| {
+            fullscreen("tone map", &tone_map_layout, &tone_map, "fragmentMain", format)
+        }),
         copy: WINDOW_FORMATS
             .map(|format| fullscreen("copy", &copy_layout, &copy, "fragmentMain", format)),
         cull_phase1: compute("cull phase1", &cull_p1_layout, &cull, "cullPhase1Main"),
