@@ -24,12 +24,15 @@ public enum ToneMapper : uint
 public struct Frame
 {
     public float4x4 viewProjection;
+    public float4x4 unjitteredViewProjection;
+    public float4x4 prevUnjitteredViewProjection;
     public float3 cameraPosition;
     public float exposure;
     public float3 toLight;
     public ViewMode viewMode;
     public float3 light;
     public ToneMapper toneMapper;
+    public float2 jitterOffset;
 }
 
 public struct ExposureParams
@@ -63,6 +66,9 @@ public struct Instance
     public float4 row0;
     public float4 row1;
     public float4 row2;
+    public float4 prevRow0;
+    public float4 prevRow1;
+    public float4 prevRow2;
     public uint material;
     public uint mesh;
 
@@ -70,6 +76,12 @@ public struct Instance
     {
         let local = float4(position, 1.0);
         return float3(dot(row0, local), dot(row1, local), dot(row2, local));
+    }
+
+    public float3 prevWorldPosition(float3 position)
+    {
+        let local = float4(position, 1.0);
+        return float3(dot(prevRow0, local), dot(prevRow1, local), dot(prevRow2, local));
     }
 }
 

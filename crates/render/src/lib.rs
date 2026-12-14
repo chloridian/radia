@@ -58,14 +58,15 @@ pub use scene::{
     SceneUpdate, Texture, TextureFormat, TextureId, TextureLevel, VertexAttributes,
 };
 pub use settings::{
-    AoSettings, AoTemporalSettings, BloomSettings, CascadeSettings, CelestialBody, Clouds,
-    ContactShadowSettings, DEFAULT_SUN_ANGULAR_DIAMETER_DEGREES, EV100, EXPOSURE_COMPENSATION,
-    EXPOSURE_HIGH_PERCENT, EXPOSURE_LOW_PERCENT, EXPOSURE_MAX_EV, EXPOSURE_MIN_EV, EXPOSURE_SPEED,
-    Environment, ExposureMode, ExposureSettings, HDRI_INTENSITY, HDRI_ROTATION_DEGREES,
-    ILLUMINANCE, LensFlareSettings, MAX_CELESTIAL_BODIES, MeteringMode, RENDER_SCALE, RENDER_SIDE,
-    RenderSettings, RenderSize, SUN_AZIMUTH_DEGREES, SUN_ELEVATION_DEGREES, ShadowBiasSettings,
-    ShadowFilterSettings, ShadowSettings, ShadowTemporalSettings, SkyBodies, Sun, ToneMapper,
-    ViewMode, environment_cvars, render_cvars, sun_angles_for_time, sun_direction_for_time,
+    AntiAliasingMode, AoSettings, AoTemporalSettings, BloomSettings, CascadeSettings,
+    CelestialBody, Clouds, ContactShadowSettings, DEFAULT_SUN_ANGULAR_DIAMETER_DEGREES, EV100,
+    EXPOSURE_COMPENSATION, EXPOSURE_HIGH_PERCENT, EXPOSURE_LOW_PERCENT, EXPOSURE_MAX_EV,
+    EXPOSURE_MIN_EV, EXPOSURE_SPEED, Environment, ExposureMode, ExposureSettings, HDRI_INTENSITY,
+    HDRI_ROTATION_DEGREES, ILLUMINANCE, LensFlareSettings, MAX_CELESTIAL_BODIES, MeteringMode,
+    RENDER_SCALE, RENDER_SIDE, RenderSettings, RenderSize, SUN_AZIMUTH_DEGREES,
+    SUN_ELEVATION_DEGREES, ShadowBiasSettings, ShadowFilterSettings, ShadowSettings,
+    ShadowTemporalSettings, SkyBodies, Sun, TAA_SHARPNESS, TaaSettings, ToneMapper, ViewMode,
+    environment_cvars, render_cvars, sun_angles_for_time, sun_direction_for_time,
     time_of_day_hours_at,
 };
 pub use shader::{ShaderError, ShaderMessage};

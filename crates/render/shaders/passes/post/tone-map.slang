@@ -43,6 +43,7 @@ struct ToneMapParams
 {
     float bloomIntensity;
     float lensFlareIntensity;
+    float taaSharpness;
 }
 
 [[vk::binding(0, 0)]] ConstantBuffer<Frame> frame;
@@ -106,6 +107,35 @@ float3 falseColor(float value)
     return lerp(falseColorStops[index], falseColorStops[index + 1u], scaled - float(index));
 }
 
+float3 tonemapColor(float3 hdr)
+{
+    return saturate(frame.toneMapper == ToneMapper.PbrNeutral ? pbrNeutral(hdr) : agx(hdr));
+}
+
+float3 casSharpen(int2 coord, float3 centerMapped, float exposureScale, float3 postAdd, float sharpness)
+{
+    uint width;
+    uint height;
+    source.GetDimensions(width, height);
+    let maxCoord = int2(int(width) - 1, int(height) - 1);
+
+    let c = centerMapped;
+    let n = tonemapColor(source.Load(int3(clamp(coord + int2(0, -1), 0, maxCoord), 0)).rgb * exposureScale + postAdd);
+    let s = tonemapColor(source.Load(int3(clamp(coord + int2(0, 1), 0, maxCoord), 0)).rgb * exposureScale + postAdd);
+    let e = tonemapColor(source.Load(int3(clamp(coord + int2(1, 0), 0, maxCoord), 0)).rgb * exposureScale + postAdd);
+    let w = tonemapColor(source.Load(int3(clamp(coord + int2(-1, 0), 0, maxCoord), 0)).rgb * exposureScale + postAdd);
+
+    let minRgb = min(c, min(min(n, s), min(e, w)));
+    let maxRgb = max(c, max(max(n, s), max(e, w)));
+
+    let amp = sqrt(saturate(min(minRgb, 1.0 - maxRgb) / max(maxRgb, 1e-5)));
+    let peak = -1.0 / lerp(10.0, 5.0, saturate(sharpness));
+    let weight = amp * peak;
+
+    let sharpened = (c + (n + s + e + w) * weight) / (1.0 + 4.0 * weight);
+    return clamp(sharpened, minRgb, maxRgb);
+}
+
 [shader("vertex")]
 FullscreenOutput vertexMain(uint vertexId : SV_VertexID)
 {
@@ -115,23 +145,34 @@ FullscreenOutput vertexMain(uint vertexId : SV_VertexID)
 [shader("fragment")]
 float4 fragmentMain(FullscreenOutput input) : SV_Target
 {
-    let texel = source.Load(int3(int2(input.position.xy), 0));
+    let coord = int2(input.position.xy);
+    let texel = source.Load(int3(coord, 0));
     float3 encoded;
     switch (frame.viewMode)
     {
     case ViewMode.Lit:
-        var hdr = texel.rgb * exposureState[0].exposureScale;
+        let exposureScale = exposureState[0].exposureScale;
+        var hdr = texel.rgb * exposureScale;
+        var postAdd = float3(0.0);
         if (toneMapParams.bloomIntensity > 0.0)
         {
             let bloomColor = bloom.SampleLevel(postSampler, input.uv, 0.0).rgb;
-            hdr = lerp(hdr, bloomColor, saturate(toneMapParams.bloomIntensity));
+            let bloomMix = saturate(toneMapParams.bloomIntensity);
+            postAdd += (bloomColor - hdr) * bloomMix;
+            hdr = lerp(hdr, bloomColor, bloomMix);
         }
         if (toneMapParams.lensFlareIntensity > 0.0)
         {
-            hdr += lensFlare.SampleLevel(postSampler, input.uv, 0.0).rgb * toneMapParams.lensFlareIntensity;
+            let flareColor = lensFlare.SampleLevel(postSampler, input.uv, 0.0).rgb * toneMapParams.lensFlareIntensity;
+            postAdd += flareColor;
+            hdr += flareColor;
         }
-        let mapped = frame.toneMapper == ToneMapper.PbrNeutral ? pbrNeutral(hdr) : agx(hdr);
-        encoded = srgbEncode(saturate(mapped));
+        var mapped = tonemapColor(hdr);
+        if (toneMapParams.taaSharpness > 0.0)
+        {
+            mapped = casSharpen(coord, mapped, exposureScale, postAdd, toneMapParams.taaSharpness);
+        }
+        encoded = srgbEncode(mapped);
         break;
     case ViewMode.BaseColor:
         encoded = srgbEncode(saturate(texel.rgb));

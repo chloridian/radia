@@ -24,7 +24,7 @@ use crate::{
             ShadowMaskParams, ShadowUniforms,
         },
         sky::AtmosphereUniforms,
-        taa::ScalarTaaParams,
+        taa::{ScalarTaaParams, TaaParams},
     },
     renderer::FrameUniforms,
     scene::{GpuInstance, GpuMaterial},
@@ -259,7 +259,10 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
                 depth_size
             }),
         ),
-        ("ToneMapParams", layout!(ToneMapParams { bloom_intensity, lens_flare_intensity })),
+        (
+            "ToneMapParams",
+            layout!(ToneMapParams { bloom_intensity, lens_flare_intensity, taa_sharpness }),
+        ),
         (
             "AtmosphereUniforms",
             layout!(AtmosphereUniforms {
@@ -305,13 +308,22 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
             }),
         ),
         (
+            "TaaParams",
+            layout!(TaaParams {
+                inv_unjittered_view_projection,
+                prev_unjittered_view_projection,
+                width,
+                height,
+                reset
+            }),
+        ),
+        (
             "ScalarTaaParams",
             layout!(ScalarTaaParams {
-                inv_view_projection,
-                prev_view_projection,
                 width,
                 height,
                 reset,
+                write_depth,
                 blend_alpha,
                 near,
                 disocclusion_threshold,
@@ -323,15 +335,18 @@ fn rust_layouts() -> BTreeMap<&'static str, Layout> {
             "Frame",
             layout!(FrameUniforms {
                 view_projection,
+                unjittered_view_projection,
+                prev_unjittered_view_projection,
                 camera_position,
                 exposure,
                 to_light,
                 view_mode,
                 light,
-                tone_mapper
+                tone_mapper,
+                jitter_offset
             }),
         ),
-        ("Instance", layout!(GpuInstance { rows => 3, material, mesh, reserved })),
+        ("Instance", layout!(GpuInstance { rows => 3, prev_rows => 3, material, mesh, reserved })),
         (
             "Material",
             layout!(GpuMaterial {

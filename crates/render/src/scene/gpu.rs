@@ -4,7 +4,7 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
+use glam::{Affine3A, Vec3};
 use tracing::warn;
 
 use super::{
@@ -42,24 +42,45 @@ const MIN_MESH_CAPACITY: usize = 64;
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct GpuInstance {
     pub(crate) rows: [[f32; 4]; 3],
+    pub(crate) prev_rows: [[f32; 4]; 3],
     pub(crate) material: u32,
     pub(crate) mesh: u32,
     pub(crate) reserved: [u32; 2],
 }
 
 impl GpuInstance {
-    fn from_object(object: &SceneObject, mesh: usize, material: u32) -> Self {
-        let matrix = object.transform.matrix3;
-        let translation = object.transform.translation;
+    fn rows_from_transform(transform: &Affine3A) -> [[f32; 4]; 3] {
+        let matrix = transform.matrix3;
+        let translation = transform.translation;
         let row = |axis: usize| {
             [matrix.x_axis[axis], matrix.y_axis[axis], matrix.z_axis[axis], translation[axis]]
         };
+        [row(0), row(1), row(2)]
+    }
+
+    fn from_object(object: &SceneObject, mesh: usize, material: u32) -> Self {
+        let rows = Self::rows_from_transform(&object.transform);
         Self {
-            rows: [row(0), row(1), row(2)],
+            rows,
+            prev_rows: rows,
             material,
             mesh: u32::try_from(mesh).unwrap_or(u32::MAX),
             reserved: [0; 2],
         }
+    }
+
+    #[cfg(test)]
+    fn update_transform(&mut self, transform: &Affine3A) {
+        self.prev_rows = self.rows;
+        self.rows = Self::rows_from_transform(transform);
+    }
+
+    fn sync_previous_transform(&mut self) -> bool {
+        if self.prev_rows == self.rows {
+            return false;
+        }
+        self.prev_rows = self.rows;
+        true
     }
 }
 
@@ -1142,6 +1163,18 @@ impl GpuScene {
         }
     }
 
+    pub(crate) fn reset_previous_transforms(&mut self) {
+        let mut changed = false;
+        for instance in &mut self.instances {
+            if instance.sync_previous_transform() {
+                changed = true;
+            }
+        }
+        if changed {
+            self.objects_dirty = true;
+        }
+    }
+
     pub(crate) fn draw(&self, pass: &mut PassEncoder<'_>, pipelines: DrawPipelines<'_>) {
         pass.set_bind_group(1, &self.buffers.bind_group);
         pass.set_bind_group(2, &self.textures_group);
@@ -1711,6 +1744,7 @@ fn advance_updates(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::{MaterialId, MeshId};
 
     #[test]
     fn advance_updates_stops_at_incomplete_or_dirty_frame() {
@@ -1738,5 +1772,31 @@ mod tests {
         advance_updates(&mut updates, &mut uploaded_through, false);
         assert_eq!(uploaded_through, Some(frame3));
         assert!(updates.is_empty());
+    }
+
+    #[test]
+    fn gpu_instance_tracks_previous_transform_on_update() {
+        let initial = Affine3A::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        let moved = Affine3A::from_translation(Vec3::new(4.0, 5.0, 6.0));
+        let object = SceneObject {
+            transform: initial,
+            mesh: MeshId(0),
+            material: MaterialId(0),
+            mobility: Mobility::Dynamic,
+        };
+        let mut instance = GpuInstance::from_object(&object, 0, 0);
+        assert_eq!(instance.prev_rows, instance.rows);
+        assert!(!instance.sync_previous_transform());
+
+        let initial_rows = instance.rows;
+        instance.update_transform(&moved);
+        assert_eq!(instance.prev_rows, initial_rows);
+        assert_ne!(instance.rows, initial_rows);
+        assert_eq!(instance.rows[0][3], 4.0);
+        assert_eq!(instance.prev_rows[0][3], 1.0);
+
+        assert!(instance.sync_previous_transform());
+        assert_eq!(instance.prev_rows, instance.rows);
+        assert!(!instance.sync_previous_transform());
     }
 }

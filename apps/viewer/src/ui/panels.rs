@@ -7,8 +7,8 @@ use egui::{
 use glam::Vec3;
 use profiler::Profiler;
 use render::{
-    EV100, EXPOSURE_COMPENSATION, ExposureMode, HDRI_INTENSITY, HDRI_ROTATION_DEGREES, ILLUMINANCE,
-    MeteringMode, ToneMapper, ViewMode,
+    AntiAliasingMode, EV100, EXPOSURE_COMPENSATION, ExposureMode, HDRI_INTENSITY,
+    HDRI_ROTATION_DEGREES, ILLUMINANCE, MeteringMode, TAA_SHARPNESS, ToneMapper, ViewMode,
 };
 use world::World;
 
@@ -151,6 +151,21 @@ fn settings_editor(
 
         ui.label("Tone mapper");
         dropdown(ui, "tone mapper", &mut render.tone_mapper, &TONE_MAPPERS);
+        ui.end_row();
+
+        ui.label("Anti-aliasing");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut render.anti_aliasing, AntiAliasingMode::Off, "Off");
+            ui.selectable_value(&mut render.anti_aliasing, AntiAliasingMode::Taa, "TAA");
+        });
+        ui.end_row();
+
+        ui.label("Sharpness");
+        ui.add_enabled(
+            render.anti_aliasing == AntiAliasingMode::Taa,
+            Slider::new(&mut render.taa.sharpness, f32_range(&TAA_SHARPNESS)).step_by(0.05),
+        )
+        .on_disabled_hover_text("Enable TAA to adjust sharpness");
         ui.end_row();
 
         ui.label("Exposure");
