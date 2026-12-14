@@ -32,6 +32,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     let viewN = receiver.viewNormal;
     let worldN = safeNormalize(viewToWorld(params, viewN), float3(0.0, 1.0, 0.0));
     let viewPos = uvToViewPosition(params, uv, receiver.linearDepth);
+    let origin = viewPos + viewN * (0.0035 * receiver.linearDepth);
     let viewDir = safeNormalize(-viewPos, float3(0.0, 0.0, -1.0));
 
     let noise = stbnVec2(stbnVec2Tex, int2(id.xy), params.frameIndex);
@@ -65,7 +66,6 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         let projNormalNorm = projNormal / projNormalLen;
         let cosN = clamp(dot(projNormalNorm, viewDir), -1.0, 1.0);
         let sinN = dot(projNormalNorm, sliceTangent);
-        let nAngle = atan2(sinN, cosN);
         let slicePerp = sliceTangent * cosN - viewDir * sinN;
 
         var bitmask = 0u;
@@ -99,7 +99,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 
                 let sampleCenterUv = (float2(sampleCoord) + 0.5) / mipSizeF;
                 let samplePos = uvToViewPosition(params, sampleCenterUv, sampleDepth);
-                let frontVec = samplePos - viewPos;
+                let frontVec = samplePos - origin;
                 let distSq = dot(frontVec, frontVec);
                 if (distSq <= 1e-6 || distSq > radiusSq)
                 {
@@ -111,10 +111,12 @@ void computeMain(uint3 id : SV_DispatchThreadID)
                 let backVec = frontVec - viewDir * thickness;
                 let backDir = safeNormalize(backVec, frontDir);
 
-                let frontAngle = atan2(dot(frontDir, sliceTangent), dot(frontDir, viewDir));
-                let backAngle = atan2(dot(backDir, sliceTangent), dot(backDir, viewDir));
-                let d0 = frontAngle - nAngle;
-                let d1 = backAngle - nAngle;
+                let d0 = atan2(dot(frontDir, slicePerp), dot(frontDir, projNormalNorm));
+                let d1 = atan2(dot(backDir, slicePerp), dot(backDir, projNormalNorm));
+                if (abs(d1 - d0) > pi)
+                {
+                    continue;
+                }
                 let minD = min(d0, d1);
                 let maxD = max(d0, d1);
                 if (maxD <= -halfPi || minD >= halfPi)
@@ -132,8 +134,8 @@ void computeMain(uint3 id : SV_DispatchThreadID)
                 let a = saturate(uMid - uHalf);
                 let b = saturate(uMid + uHalf);
 
-                let startBit = min(uint(floor(a * 32.0)), 31u);
-                let endBit = min(uint(ceil(b * 32.0)), 32u);
+                let startBit = min(uint(round(a * 32.0)), 31u);
+                let endBit = min(uint(round(b * 32.0)), 32u);
                 if (endBit > startBit)
                 {
                     let count = endBit - startBit;
