@@ -223,6 +223,11 @@ fn settings_editor(
         ui.checkbox(&mut render.ao.enabled, "");
         ui.end_row();
 
+        ui.label("Half resolution");
+        ui.add_enabled(render.ao.enabled, Checkbox::new(&mut render.ao.half_res, ""))
+            .on_disabled_hover_text("Enable ambient occlusion to change resolution");
+        ui.end_row();
+
         ui.label("Vsync");
         ui.checkbox(&mut edited.vsync, "");
         ui.end_row();

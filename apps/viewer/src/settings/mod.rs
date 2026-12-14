@@ -124,10 +124,7 @@ pub fn apply_overrides(
 #[cfg(test)]
 mod tests {
     use cvars::{Enumeration, Source, Value};
-    use render::{
-        AoSettings, AoTemporalSettings, ShadowBiasSettings, ShadowFilterSettings,
-        ShadowTemporalSettings,
-    };
+    use render::{AoSettings, ShadowBiasSettings, ShadowFilterSettings, ShadowTemporalSettings};
 
     use super::*;
 
@@ -254,16 +251,11 @@ mod tests {
             defaults.ao,
             AoSettings {
                 enabled: true,
-                slices: 3,
-                steps_per_slice: 3,
-                radius: 0.7285,
-                falloff_range: 0.615,
-                power: 2.2,
-                sample_distribution_power: 2.0,
-                thin_occluder_compensation: 0.0,
-                depth_mip_offset: 3.3,
-                denoise_blur_beta: 1.2,
-                temporal: AoTemporalSettings { alpha: 0.05 },
+                half_res: true,
+                rays: 16,
+                radius: 0.75,
+                power: 1.6,
+                temporal_alpha: 0.08,
             }
         );
     }

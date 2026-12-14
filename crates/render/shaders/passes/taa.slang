@@ -1,9 +1,3 @@
-enum HistoryClamp : uint
-{
-    Variance,
-    MinMax,
-}
-
 struct ScalarTaaParams
 {
     uint width;
@@ -14,12 +8,8 @@ struct ScalarTaaParams
     float near;
     float disocclusionThreshold;
     float varianceGamma;
-    HistoryClamp historyClamp;
 }
 
-static const float minMaxMotionScale = 100.0;
-static const float minMaxStillNudge = 2.625;
-static const float minMaxMovingNudge = 0.25;
 static const float maxHistoryLength = 32.0;
 static const float halfMax = 65504.0;
 static const float disocclusionMotionScale = 0.5;
@@ -52,26 +42,6 @@ float varianceClamp(float history, int2 coord, int2 maxCoord)
     let variance = max(m2 / 9.0 - mean * mean, 0.0);
     let clampExtent = params.varianceGamma * sqrt(variance);
     return clamp(history, mean - clampExtent, mean + clampExtent);
-}
-
-float minMaxClamp(float history, float current, int2 coord, int2 maxCoord, float motion)
-{
-    var low = current;
-    var high = current;
-    var sum = 0.0;
-    for (int dy = -1; dy <= 1; dy++)
-    {
-        for (int dx = -1; dx <= 1; dx++)
-        {
-            let sampleCoord = clamp(coord + int2(dx, dy), 0, maxCoord);
-            let s = currentValue.Load(int3(sampleCoord, 0));
-            low = min(low, s);
-            high = max(high, s);
-            sum += s;
-        }
-    }
-    let nudge = lerp(minMaxStillNudge, minMaxMovingNudge, motion) * abs(sum / 9.0 - current);
-    return clamp(history, low - nudge, high + nudge);
 }
 
 float spatialFallback(float center, float centerLinear, int2 coord, int2 maxCoord)
@@ -207,17 +177,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    var historyClamped: float;
-    switch (params.historyClamp)
-    {
-    case HistoryClamp.MinMax:
-        let motion = saturate(length(velocity) * minMaxMotionScale);
-        historyClamped = minMaxClamp(history, currentFiltered, coord, maxCoord, motion);
-        break;
-    default:
-        historyClamped = varianceClamp(history, coord, maxCoord);
-        break;
-    }
+    let historyClamped = varianceClamp(history, coord, maxCoord);
     let blended = saturate(lerp(historyClamped, currentFiltered, alpha));
     destinationValue.Store(id.xy, float2(blended, historyLength / maxHistoryLength));
 }
