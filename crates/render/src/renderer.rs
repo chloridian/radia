@@ -3203,6 +3203,13 @@ fn record_ibl_passes(
                     ENV_CUBE_FACES,
                 ],
             );
+            ibl.copy_source_mip0_to_env_cube(encoder);
+            record_ibl_downsample_pass(
+                encoder,
+                queries.as_deref_mut(),
+                &pipelines.ibl_downsample,
+                &groups.downsample,
+            );
             {
                 let marker = profiler::marker!("IblPrefilter", other);
                 let timestamp_writes =
@@ -3252,6 +3259,15 @@ fn record_ibl_passes(
                 ],
             );
         }
+        IblEnvUpdate::Step(IblSlice::DownsampleMips) => {
+            ibl.copy_source_mip0_to_env_cube(encoder);
+            record_ibl_downsample_pass(
+                encoder,
+                queries,
+                &pipelines.ibl_downsample,
+                &groups.downsample,
+            );
+        }
         IblEnvUpdate::Step(IblSlice::PrefilterMip(slot)) => {
             let side = env_cube_mip_size((slot + 1) as u32);
             dispatch_compute_pass(
@@ -3277,6 +3293,35 @@ fn record_ibl_passes(
                 [1, 1, 1],
             );
         }
+    }
+}
+
+fn record_ibl_downsample_pass(
+    encoder: &mut wgpu::CommandEncoder,
+    queries: Option<&mut FrameQueries>,
+    pipeline: &wgpu::ComputePipeline,
+    groups: &[wgpu::BindGroup],
+) {
+    let marker = profiler::marker!("IblDownsample", other);
+    let timestamp_writes =
+        queries.and_then(|q| q.pass(marker, 0)).map(|writes| wgpu::ComputePassTimestampWrites {
+            query_set: writes.query_set,
+            beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+            end_of_pass_write_index: writes.end_of_pass_write_index,
+        });
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some(marker.name),
+        timestamp_writes,
+    });
+    pass.set_pipeline(pipeline);
+    for (slot, group) in groups.iter().enumerate() {
+        let side = env_cube_mip_size((slot + 1) as u32);
+        pass.set_bind_group(0, group, &[]);
+        pass.dispatch_workgroups(
+            side.div_ceil(IBL_WORKGROUP_SIZE),
+            side.div_ceil(IBL_WORKGROUP_SIZE),
+            ENV_CUBE_FACES,
+        );
     }
 }
 

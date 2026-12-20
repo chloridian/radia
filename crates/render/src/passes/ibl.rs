@@ -119,6 +119,7 @@ pub(crate) enum IblCadence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IblSlice {
     CaptureFaces { first: u32, count: u32 },
+    DownsampleMips,
     PrefilterMip(usize),
     IrradianceSh,
 }
@@ -140,9 +141,10 @@ impl IblSlice {
                         count: (ENV_CUBE_FACES - next_first).min(CAPTURE_SLICE_FACES),
                     })
                 } else {
-                    Some(Self::PrefilterMip(0))
+                    Some(Self::DownsampleMips)
                 }
             }
+            Self::DownsampleMips => Some(Self::PrefilterMip(0)),
             Self::PrefilterMip(slot) => {
                 if slot + 1 < PREFILTER_MIP_COUNT {
                     Some(Self::PrefilterMip(slot + 1))
@@ -188,6 +190,7 @@ pub(crate) struct IblBindGroups {
     pub(crate) env_capture_full: wgpu::BindGroup,
     pub(crate) env_capture_slices: [wgpu::BindGroup; CAPTURE_SLICE_COUNT],
     pub(crate) env_capture_equirect: wgpu::BindGroup,
+    pub(crate) downsample: [wgpu::BindGroup; PREFILTER_MIP_COUNT],
     pub(crate) prefilter: [wgpu::BindGroup; PREFILTER_MIP_COUNT],
     pub(crate) irradiance_sh: wgpu::BindGroup,
 }
@@ -222,11 +225,10 @@ struct EquirectTexture {
 struct IblTargets {
     _brdf_lut: wgpu::Texture,
     brdf_lut_view: wgpu::TextureView,
-    _env_cube: wgpu::Texture,
+    source_cube: wgpu::Texture,
+    env_cube: wgpu::Texture,
     cube_view: wgpu::TextureView,
-    _mip0_cube_view: wgpu::TextureView,
-    mip_storage_views: [wgpu::TextureView; ENV_CUBE_MIPS as usize],
-    _irradiance_read_view: wgpu::TextureView,
+    source_mip0_storage_view: wgpu::TextureView,
     _fallback_equirect: wgpu::Texture,
     fallback_equirect_view: wgpu::TextureView,
     irradiance_sh: wgpu::Buffer,
@@ -286,7 +288,7 @@ impl SkyIblResources {
                     atmosphere_uniforms,
                     sky_view_view,
                     &targets.env_sampler,
-                    &targets.mip_storage_views[0],
+                    &targets.source_mip0_storage_view,
                     &targets.capture_params,
                     targets.capture_param_stride,
                     clouds,
@@ -298,27 +300,11 @@ impl SkyIblResources {
         } else {
             let uniform_align =
                 u64::from(gpu.device.limits().min_uniform_buffer_offset_alignment.max(1));
-            let capture_param_stride =
-                (size_of::<CaptureSkyParams>() as u64).div_ceil(uniform_align) * uniform_align;
+            let capture_param_stride = aligned_stride::<CaptureSkyParams>(uniform_align);
             let capture_param_bytes = capture_param_stride * CAPTURE_PARAM_SLOTS as u64;
-            let prefilter_stride =
-                (size_of::<PrefilterParams>() as u64).div_ceil(uniform_align) * uniform_align;
+            let prefilter_stride = aligned_stride::<PrefilterParams>(uniform_align);
             let prefilter_bytes = prefilter_stride * PREFILTER_MIP_COUNT as u64;
-            let texel = u64::from(IBL_LUT_FORMAT.block_copy_size(None).unwrap_or(8));
-            let brdf_bytes = u64::from(BRDF_LUT_SIZE) * u64::from(BRDF_LUT_SIZE) * texel;
-            let env_cube_bytes = (0..ENV_CUBE_MIPS)
-                .map(|mip| {
-                    let side = u64::from(env_cube_mip_size(mip));
-                    side * side * u64::from(ENV_CUBE_FACES) * texel
-                })
-                .sum::<u64>();
-            let fallback_bytes = texel;
-            let total_bytes = brdf_bytes
-                + env_cube_bytes
-                + fallback_bytes
-                + IRRADIANCE_SH_BYTES
-                + capture_param_bytes
-                + prefilter_bytes;
+            let total_bytes = ibl_targets_bytes(uniform_align);
             let reservation =
                 memory.reserve(IBL_NAME, MemoryCategory::RenderTargets, total_bytes)?;
 
@@ -341,6 +327,57 @@ impl SkyIblResources {
             });
             let brdf_lut_view = brdf_lut.create_view(&wgpu::TextureViewDescriptor::default());
 
+            let source_cube = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ibl source cube"),
+                size: wgpu::Extent3d {
+                    width: ENV_CUBE_SIZE,
+                    height: ENV_CUBE_SIZE,
+                    depth_or_array_layers: ENV_CUBE_FACES,
+                },
+                mip_level_count: ENV_CUBE_MIPS,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: IBL_LUT_FORMAT,
+                usage: tex_usage | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let source_cube_view = source_cube.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("ibl source cube view"),
+                format: Some(IBL_LUT_FORMAT),
+                dimension: Some(wgpu::TextureViewDimension::Cube),
+                base_mip_level: 0,
+                mip_level_count: Some(ENV_CUBE_MIPS),
+                base_array_layer: 0,
+                array_layer_count: Some(ENV_CUBE_FACES),
+                ..wgpu::TextureViewDescriptor::default()
+            });
+            let source_mip_read_views: [wgpu::TextureView; ENV_CUBE_MIPS as usize] =
+                array::from_fn(|mip| {
+                    source_cube.create_view(&wgpu::TextureViewDescriptor {
+                        label: Some("ibl source cube mip read"),
+                        format: Some(IBL_LUT_FORMAT),
+                        dimension: Some(wgpu::TextureViewDimension::D2Array),
+                        base_mip_level: mip as u32,
+                        mip_level_count: Some(1),
+                        base_array_layer: 0,
+                        array_layer_count: Some(ENV_CUBE_FACES),
+                        ..wgpu::TextureViewDescriptor::default()
+                    })
+                });
+            let source_mip_storage_views: [wgpu::TextureView; ENV_CUBE_MIPS as usize] =
+                array::from_fn(|mip| {
+                    source_cube.create_view(&wgpu::TextureViewDescriptor {
+                        label: Some("ibl source cube mip storage"),
+                        format: Some(IBL_LUT_FORMAT),
+                        dimension: Some(wgpu::TextureViewDimension::D2Array),
+                        base_mip_level: mip as u32,
+                        mip_level_count: Some(1),
+                        base_array_layer: 0,
+                        array_layer_count: Some(ENV_CUBE_FACES),
+                        ..wgpu::TextureViewDescriptor::default()
+                    })
+                });
+
             let env_cube = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("ibl env cube"),
                 size: wgpu::Extent3d {
@@ -352,7 +389,7 @@ impl SkyIblResources {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: IBL_LUT_FORMAT,
-                usage: tex_usage,
+                usage: tex_usage | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
             let cube_view = env_cube.create_view(&wgpu::TextureViewDescriptor {
@@ -365,39 +402,19 @@ impl SkyIblResources {
                 array_layer_count: Some(ENV_CUBE_FACES),
                 ..wgpu::TextureViewDescriptor::default()
             });
-            let mip0_cube_view = env_cube.create_view(&wgpu::TextureViewDescriptor {
-                label: Some("ibl env cube mip0"),
-                format: Some(IBL_LUT_FORMAT),
-                dimension: Some(wgpu::TextureViewDimension::Cube),
-                base_mip_level: 0,
-                mip_level_count: Some(1),
-                base_array_layer: 0,
-                array_layer_count: Some(ENV_CUBE_FACES),
-                ..wgpu::TextureViewDescriptor::default()
-            });
-            let mip_storage_views: [wgpu::TextureView; ENV_CUBE_MIPS as usize] =
-                array::from_fn(|mip| {
+            let env_mip_storage_views: [wgpu::TextureView; PREFILTER_MIP_COUNT] =
+                array::from_fn(|slot| {
                     env_cube.create_view(&wgpu::TextureViewDescriptor {
                         label: Some("ibl env cube mip storage"),
                         format: Some(IBL_LUT_FORMAT),
                         dimension: Some(wgpu::TextureViewDimension::D2Array),
-                        base_mip_level: mip as u32,
+                        base_mip_level: (slot + 1) as u32,
                         mip_level_count: Some(1),
                         base_array_layer: 0,
                         array_layer_count: Some(ENV_CUBE_FACES),
                         ..wgpu::TextureViewDescriptor::default()
                     })
                 });
-            let irradiance_read_view = env_cube.create_view(&wgpu::TextureViewDescriptor {
-                label: Some("ibl env cube mip3 read"),
-                format: Some(IBL_LUT_FORMAT),
-                dimension: Some(wgpu::TextureViewDimension::D2Array),
-                base_mip_level: IRRADIANCE_SH_MIP,
-                mip_level_count: Some(1),
-                base_array_layer: 0,
-                array_layer_count: Some(ENV_CUBE_FACES),
-                ..wgpu::TextureViewDescriptor::default()
-            });
 
             let fallback_equirect = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("ibl equirect fallback"),
@@ -510,7 +527,7 @@ impl SkyIblResources {
                 atmosphere_uniforms,
                 sky_view_view,
                 &env_sampler,
-                &mip_storage_views[0],
+                &source_mip_storage_views[0],
                 &capture_params,
                 capture_param_stride,
                 clouds,
@@ -521,10 +538,30 @@ impl SkyIblResources {
                 atmosphere_uniforms,
                 &fallback_equirect_view,
                 &equirect_sampler,
-                &mip_storage_views[0],
+                &source_mip_storage_views[0],
             );
+            let downsample_groups: [wgpu::BindGroup; PREFILTER_MIP_COUNT] =
+                array::from_fn(|slot| {
+                    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("ibl downsample"),
+                        layout: &layouts.ibl_downsample,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(
+                                    &source_mip_read_views[slot],
+                                ),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(
+                                    &source_mip_storage_views[slot + 1],
+                                ),
+                            },
+                        ],
+                    })
+                });
             let prefilter_groups: [wgpu::BindGroup; PREFILTER_MIP_COUNT] = array::from_fn(|slot| {
-                let mip = slot + 1;
                 gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("ibl prefilter"),
                     layout: &layouts.ibl_prefilter,
@@ -539,7 +576,7 @@ impl SkyIblResources {
                         },
                         wgpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&mip0_cube_view),
+                            resource: wgpu::BindingResource::TextureView(&source_cube_view),
                         },
                         wgpu::BindGroupEntry {
                             binding: 2,
@@ -547,7 +584,9 @@ impl SkyIblResources {
                         },
                         wgpu::BindGroupEntry {
                             binding: 3,
-                            resource: wgpu::BindingResource::TextureView(&mip_storage_views[mip]),
+                            resource: wgpu::BindingResource::TextureView(
+                                &env_mip_storage_views[slot],
+                            ),
                         },
                     ],
                 })
@@ -558,7 +597,9 @@ impl SkyIblResources {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&irradiance_read_view),
+                        resource: wgpu::BindingResource::TextureView(
+                            &source_mip_read_views[IRRADIANCE_SH_MIP as usize],
+                        ),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -572,14 +613,14 @@ impl SkyIblResources {
                 return Err(IblError::Create(error.to_string()));
             }
 
+            let [source_mip0_storage_view, ..] = source_mip_storage_views;
             self.targets = Some(IblTargets {
                 _brdf_lut: brdf_lut,
                 brdf_lut_view,
-                _env_cube: env_cube,
+                source_cube,
+                env_cube,
                 cube_view,
-                _mip0_cube_view: mip0_cube_view,
-                mip_storage_views,
-                _irradiance_read_view: irradiance_read_view,
+                source_mip0_storage_view,
                 _fallback_equirect: fallback_equirect,
                 fallback_equirect_view,
                 irradiance_sh,
@@ -593,6 +634,7 @@ impl SkyIblResources {
                     env_capture_full,
                     env_capture_slices,
                     env_capture_equirect: env_capture_equirect_group,
+                    downsample: downsample_groups,
                     prefilter: prefilter_groups,
                     irradiance_sh: irradiance_sh_group,
                 },
@@ -623,7 +665,7 @@ impl SkyIblResources {
                     atmosphere_uniforms,
                     equirect_view,
                     &targets.equirect_sampler,
-                    &targets.mip_storage_views[0],
+                    &targets.source_mip0_storage_view,
                 );
             }
             self.environment_uploaded = true;
@@ -775,6 +817,31 @@ impl SkyIblResources {
         self.invalidate_all();
     }
 
+    pub(crate) fn copy_source_mip0_to_env_cube(&self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(targets) = &self.targets else {
+            return;
+        };
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &targets.source_cube,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &targets.env_cube,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: ENV_CUBE_SIZE,
+                height: ENV_CUBE_SIZE,
+                depth_or_array_layers: ENV_CUBE_FACES,
+            },
+        );
+    }
+
     #[must_use]
     pub(crate) fn groups(&self) -> Option<&IblBindGroups> {
         self.targets.as_ref().map(|targets| &targets.groups)
@@ -859,6 +926,36 @@ fn upload_equirect_texture(
 #[must_use]
 pub(crate) fn env_cube_mip_size(mip: u32) -> u32 {
     (ENV_CUBE_SIZE >> mip).max(1)
+}
+
+fn aligned_stride<T>(uniform_align: u64) -> u64 {
+    let align = uniform_align.max(1);
+    (size_of::<T>() as u64).div_ceil(align) * align
+}
+
+fn env_cube_bytes() -> u64 {
+    let texel = u64::from(IBL_LUT_FORMAT.block_copy_size(None).unwrap_or(8));
+    (0..ENV_CUBE_MIPS)
+        .map(|mip| {
+            let side = u64::from(env_cube_mip_size(mip));
+            side * side * u64::from(ENV_CUBE_FACES) * texel
+        })
+        .sum()
+}
+
+fn ibl_targets_bytes(uniform_align: u64) -> u64 {
+    let texel = u64::from(IBL_LUT_FORMAT.block_copy_size(None).unwrap_or(8));
+    let brdf_bytes = u64::from(BRDF_LUT_SIZE) * u64::from(BRDF_LUT_SIZE) * texel;
+    let capture_param_bytes =
+        aligned_stride::<CaptureSkyParams>(uniform_align) * CAPTURE_PARAM_SLOTS as u64;
+    let prefilter_bytes =
+        aligned_stride::<PrefilterParams>(uniform_align) * PREFILTER_MIP_COUNT as u64;
+    brdf_bytes
+        + env_cube_bytes() * 2
+        + texel
+        + IRRADIANCE_SH_BYTES
+        + capture_param_bytes
+        + prefilter_bytes
 }
 
 fn chord_length_sq(degrees: f32) -> f32 {
@@ -1146,6 +1243,7 @@ mod tests {
         let expected = [
             IblSlice::CaptureFaces { first: 0, count: 3 },
             IblSlice::CaptureFaces { first: 3, count: 3 },
+            IblSlice::DownsampleMips,
             IblSlice::PrefilterMip(0),
             IblSlice::PrefilterMip(1),
             IblSlice::PrefilterMip(2),
@@ -1393,5 +1491,23 @@ mod tests {
         let mip_sizes: Vec<u32> = (0..ENV_CUBE_MIPS).map(env_cube_mip_size).collect();
         assert_eq!(mip_sizes, vec![128, 64, 32, 16, 8, 4, 2]);
         assert_eq!(env_cube_mip_size(IRRADIANCE_SH_MIP), 16);
+    }
+
+    #[test]
+    fn ibl_targets_bytes_accounts_for_source_and_prefiltered_cubemaps() {
+        let single_cube = (0..ENV_CUBE_MIPS)
+            .map(|mip| {
+                let side = u64::from(env_cube_mip_size(mip));
+                side * side * u64::from(ENV_CUBE_FACES) * 8
+            })
+            .sum::<u64>();
+        assert_eq!(env_cube_bytes(), single_cube);
+        let expected = u64::from(BRDF_LUT_SIZE) * u64::from(BRDF_LUT_SIZE) * 8
+            + single_cube * 2
+            + 8
+            + IRRADIANCE_SH_BYTES
+            + 256 * CAPTURE_PARAM_SLOTS as u64
+            + 256 * PREFILTER_MIP_COUNT as u64;
+        assert_eq!(ibl_targets_bytes(256), expected);
     }
 }

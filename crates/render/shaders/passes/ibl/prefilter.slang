@@ -33,6 +33,13 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     let alpha = params.roughness * params.roughness;
     let alphaSquared = alpha * alpha;
 
+    uint srcWidth;
+    uint srcHeight;
+    uint srcLevels;
+    sourceEnvironment.GetDimensions(0, srcWidth, srcHeight, srcLevels);
+    let saTexel = 4.0 * pi / (6.0 * float(srcWidth * srcWidth));
+    let maxMipLevel = float(max(srcLevels, 1u) - 1u);
+
     var prefiltered = float3(0.0);
     var totalWeight = 0.0;
 
@@ -49,7 +56,15 @@ void computeMain(uint3 id : SV_DispatchThreadID)
         let nDotL = dot(n, l);
         if (nDotL > 0.0)
         {
-            let sampleRadiance = sourceEnvironment.SampleLevel(environmentSampler, l, 0.0).rgb;
+            let nDotH = saturate(cosTheta);
+            let denom = nDotH * nDotH * (alphaSquared - 1.0) + 1.0;
+            let d = alphaSquared / max(pi * denom * denom, 1e-6);
+            let pdf = max(d * 0.25, 1e-6);
+            let saSample = 1.0 / (float(prefilterSamples) * pdf);
+            let mipLevel = params.roughness == 0.0
+                ? 0.0
+                : clamp(0.5 * log2(saSample / saTexel), 0.0, maxMipLevel);
+            let sampleRadiance = sourceEnvironment.SampleLevel(environmentSampler, l, mipLevel).rgb;
             prefiltered += sampleRadiance * nDotL;
             totalWeight += nDotL;
         }

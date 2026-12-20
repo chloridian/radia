@@ -80,6 +80,7 @@ pub(crate) struct Layouts {
     pub(crate) ibl_brdf_lut: wgpu::BindGroupLayout,
     pub(crate) ibl_env_capture: wgpu::BindGroupLayout,
     pub(crate) ibl_env_capture_equirect: wgpu::BindGroupLayout,
+    pub(crate) ibl_downsample: wgpu::BindGroupLayout,
     pub(crate) ibl_prefilter: wgpu::BindGroupLayout,
     pub(crate) ibl_irradiance_sh: wgpu::BindGroupLayout,
     pub(crate) cloud_noise_3d: wgpu::BindGroupLayout,
@@ -635,6 +636,10 @@ impl Layouts {
                     compute_storage_texture_2d_array(3, IBL_LUT_FORMAT),
                 ],
             ),
+            ibl_downsample: layout(
+                "ibl downsample",
+                &[compute_texture_2d_array(0), compute_storage_texture_2d_array(1, IBL_LUT_FORMAT)],
+            ),
             ibl_prefilter: layout(
                 "ibl prefilter",
                 &[
@@ -756,6 +761,7 @@ pub(crate) struct Pipelines {
     pub(crate) ibl_brdf_lut: wgpu::ComputePipeline,
     pub(crate) ibl_env_capture: wgpu::ComputePipeline,
     pub(crate) ibl_env_capture_equirect: wgpu::ComputePipeline,
+    pub(crate) ibl_downsample: wgpu::ComputePipeline,
     pub(crate) ibl_prefilter: wgpu::ComputePipeline,
     pub(crate) ibl_irradiance_sh: wgpu::ComputePipeline,
     pub(crate) cloud_noise_shape: wgpu::ComputePipeline,
@@ -804,6 +810,7 @@ impl Pipelines {
             "ibl_brdf_lut",
             "ibl_env_capture",
             "ibl_env_capture_equirect",
+            "ibl_downsample",
             "ibl_prefilter",
             "ibl_irradiance_sh",
             "cloud_noise_shape",
@@ -873,6 +880,7 @@ pub(crate) fn build(
     let ibl_brdf_lut_module = compile(device, sources, &shader::IBL_BRDF_LUT)?;
     let ibl_env_capture_module = compile(device, sources, &shader::IBL_CAPTURE_SKY)?;
     let ibl_env_capture_equirect_module = compile(device, sources, &shader::IBL_CAPTURE_EQUIRECT)?;
+    let ibl_downsample_module = compile(device, sources, &shader::IBL_DOWNSAMPLE)?;
     let ibl_prefilter_module = compile(device, sources, &shader::IBL_PREFILTER)?;
     let ibl_irradiance_sh_module = compile(device, sources, &shader::IBL_IRRADIANCE_SH)?;
     let cloud_noise_shape_module = compile(device, sources, &shader::CLOUDS_NOISE_SHAPE)?;
@@ -945,6 +953,8 @@ pub(crate) fn build(
         "ibl env capture equirect",
         &[Some(&layouts.ibl_env_capture_equirect)],
     );
+    let ibl_downsample_layout =
+        pipeline_layout(device, "ibl downsample", &[Some(&layouts.ibl_downsample)]);
     let ibl_prefilter_layout =
         pipeline_layout(device, "ibl prefilter", &[Some(&layouts.ibl_prefilter)]);
     let ibl_irradiance_sh_layout =
@@ -1335,6 +1345,12 @@ pub(crate) fn build(
             "ibl env capture equirect",
             &ibl_env_capture_equirect_layout,
             &ibl_env_capture_equirect_module,
+            "computeMain",
+        ),
+        ibl_downsample: compute(
+            "ibl downsample",
+            &ibl_downsample_layout,
+            &ibl_downsample_module,
             "computeMain",
         ),
         ibl_prefilter: compute(

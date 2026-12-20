@@ -73,9 +73,11 @@ void computeMain(uint lane : SV_GroupIndex)
     {
         let totalWeight = max(accumulators[0][0].w, 1e-6);
         let norm = 4.0 * pi / totalWeight;
+        let hanningL1 = 0.5 * (1.0 + cos(pi / 4.0));
+        let hanningL2 = 0.5 * (1.0 + cos(2.0 * pi / 4.0));
         let w0 = pi * norm;
-        let w1 = (2.0 * pi / 3.0) * norm;
-        let w2 = (pi / 4.0) * norm;
+        let w1 = (2.0 * pi / 3.0) * norm * hanningL1;
+        let w2 = (pi / 4.0) * norm * hanningL2;
 
         irradianceSh[0].coefficients[0] = float4(accumulators[0][0].rgb * w0, 0.0);
         irradianceSh[0].coefficients[1] = float4(accumulators[0][1].rgb * w1, 0.0);
