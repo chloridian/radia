@@ -23,7 +23,7 @@ use crate::thread::WakeMain;
 use crate::{
     budget,
     camera::Camera,
-    capture::{CaptureError, CaptureRequest, CaptureResult, CaptureSlot},
+    capture::{CaptureError, CaptureRequest, CaptureResult, CaptureSlot, DISPLAY_TEXTURE},
     device::{ErrorScope, Gpu},
     frame::{FrameId, SurfaceSize, UploadProgress},
     graph::{
@@ -353,6 +353,7 @@ struct GraphKey {
     bloom_mips: usize,
     lens_flare_enabled: bool,
     clouds_enabled: bool,
+    direct_output: bool,
 }
 
 struct ShadowMaskBindings<'a> {
@@ -1636,14 +1637,27 @@ impl Renderer {
         let lens_flare = lens_flare_active.then(|| {
             graph.texture("lens flare", desc(BLOOM_FORMAT, (width / 4).max(1), (height / 4).max(1)))
         });
-        let display = graph.texture("display", desc(DISPLAY, width, height));
+        let direct_output =
+            use_direct_output(size, window, capture.map(|request| request.target.texture_name()));
+        let display =
+            (!direct_output).then(|| graph.texture(DISPLAY_TEXTURE, desc(DISPLAY, width, height)));
         let output = graph.output(
             "window",
             desc(target.texture.format(), window.width.get(), window.height.get()),
         );
-        let copy = pipelines
-            .copy_for(target.texture.format())
-            .ok_or(GraphError::WrongUse { pass: "OutputPass", texture: "window" })?;
+        let tone_map_format = if direct_output { target.texture.format() } else { DISPLAY };
+        let tone_map_pipeline =
+            pipelines.tone_map_for(tone_map_format).ok_or(GraphError::WrongUse {
+                pass: "ToneMappingPass",
+                texture: if direct_output { "window" } else { DISPLAY_TEXTURE },
+            })?;
+        let copy = (!direct_output)
+            .then(|| {
+                pipelines
+                    .copy_for(target.texture.format())
+                    .ok_or(GraphError::WrongUse { pass: "OutputPass", texture: "window" })
+            })
+            .transpose()?;
 
         let scene = self.scene.as_ref();
         let frame_group = &self.frame_group;
@@ -2201,7 +2215,7 @@ impl Renderer {
                 RenderPassDesc {
                     marker: profiler::marker!("ToneMappingPass", post_processing),
                     color: &[ColorTarget {
-                        texture: display,
+                        texture: display.unwrap_or(output),
                         load: ColorLoad::Clear(wgpu::Color::BLACK),
                     }],
                     depth: None,
@@ -2211,32 +2225,34 @@ impl Renderer {
                     let Some(group) = tone_map_cell.get() else {
                         return;
                     };
-                    pass.set_pipeline(&pipelines.tone_map);
+                    pass.set_pipeline(tone_map_pipeline);
                     pass.set_bind_group(0, frame_group);
                     pass.set_bind_group(1, group);
                     pass.draw(0..FULLSCREEN_VERTICES, 0..1);
                 },
             );
-            graph.render(
-                RenderPassDesc {
-                    marker: profiler::marker!("OutputPass", other),
-                    color: &[ColorTarget {
-                        texture: output,
-                        load: ColorLoad::Clear(wgpu::Color::BLACK),
-                    }],
-                    depth: None,
-                    reads: &[display],
-                },
-                move |pass, _| {
-                    let Some(group) = copy_cell.get() else {
-                        return;
-                    };
-                    pass.set_viewport(viewport);
-                    pass.set_pipeline(copy);
-                    pass.set_bind_group(0, group);
-                    pass.draw(0..FULLSCREEN_VERTICES, 0..1);
-                },
-            );
+            if let (Some(display), Some(copy)) = (display, copy) {
+                graph.render(
+                    RenderPassDesc {
+                        marker: profiler::marker!("OutputPass", other),
+                        color: &[ColorTarget {
+                            texture: output,
+                            load: ColorLoad::Clear(wgpu::Color::BLACK),
+                        }],
+                        depth: None,
+                        reads: &[display],
+                    },
+                    move |pass, _| {
+                        let Some(group) = copy_cell.get() else {
+                            return;
+                        };
+                        pass.set_viewport(viewport);
+                        pass.set_pipeline(copy);
+                        pass.set_bind_group(0, group);
+                        pass.draw(0..FULLSCREEN_VERTICES, 0..1);
+                    },
+                );
+            }
         });
 
         let plan = graph.plan()?;
@@ -2779,7 +2795,9 @@ impl Renderer {
             );
             tone_map_group.get_or_init(|| group);
         }
-        if let Some(pooled) = plan.slot(display).and_then(|slot| views.get(slot)) {
+        if let Some(display) = display
+            && let Some(pooled) = plan.slot(display).and_then(|slot| views.get(slot))
+        {
             let group = cached_copy_group(
                 &mut self.copy_groups,
                 &gpu.device,
@@ -2803,6 +2821,7 @@ impl Renderer {
             bloom_mips: bloom_mips.len(),
             lens_flare_enabled: lens_flare_active,
             clouds_enabled: clouds_active,
+            direct_output,
         };
         if self.graph_cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
             let (textures, passes) = graph.describe(&plan);
@@ -3133,7 +3152,7 @@ fn record_atmosphere_passes(
             [
                 AERIAL_SIZE[0].div_ceil(AERIAL_WORKGROUP_SIZE),
                 AERIAL_SIZE[1].div_ceil(AERIAL_WORKGROUP_SIZE),
-                AERIAL_SIZE[2].div_ceil(AERIAL_WORKGROUP_SIZE),
+                1,
             ],
         );
     }
@@ -3184,6 +3203,13 @@ fn record_ibl_passes(
                     ENV_CUBE_FACES,
                 ],
             );
+            ibl.copy_source_mip0_to_env_cube(encoder);
+            record_ibl_downsample_pass(
+                encoder,
+                queries.as_deref_mut(),
+                &pipelines.ibl_downsample,
+                &groups.downsample,
+            );
             {
                 let marker = profiler::marker!("IblPrefilter", other);
                 let timestamp_writes =
@@ -3233,6 +3259,15 @@ fn record_ibl_passes(
                 ],
             );
         }
+        IblEnvUpdate::Step(IblSlice::DownsampleMips) => {
+            ibl.copy_source_mip0_to_env_cube(encoder);
+            record_ibl_downsample_pass(
+                encoder,
+                queries,
+                &pipelines.ibl_downsample,
+                &groups.downsample,
+            );
+        }
         IblEnvUpdate::Step(IblSlice::PrefilterMip(slot)) => {
             let side = env_cube_mip_size((slot + 1) as u32);
             dispatch_compute_pass(
@@ -3258,6 +3293,35 @@ fn record_ibl_passes(
                 [1, 1, 1],
             );
         }
+    }
+}
+
+fn record_ibl_downsample_pass(
+    encoder: &mut wgpu::CommandEncoder,
+    queries: Option<&mut FrameQueries>,
+    pipeline: &wgpu::ComputePipeline,
+    groups: &[wgpu::BindGroup],
+) {
+    let marker = profiler::marker!("IblDownsample", other);
+    let timestamp_writes =
+        queries.and_then(|q| q.pass(marker, 0)).map(|writes| wgpu::ComputePassTimestampWrites {
+            query_set: writes.query_set,
+            beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
+            end_of_pass_write_index: writes.end_of_pass_write_index,
+        });
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some(marker.name),
+        timestamp_writes,
+    });
+    pass.set_pipeline(pipeline);
+    for (slot, group) in groups.iter().enumerate() {
+        let side = env_cube_mip_size((slot + 1) as u32);
+        pass.set_bind_group(0, group, &[]);
+        pass.dispatch_workgroups(
+            side.div_ceil(IBL_WORKGROUP_SIZE),
+            side.div_ceil(IBL_WORKGROUP_SIZE),
+            ENV_CUBE_FACES,
+        );
     }
 }
 
@@ -3882,6 +3946,10 @@ fn clear(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
     });
 }
 
+fn use_direct_output(size: SurfaceSize, window: SurfaceSize, capture_target: Option<&str>) -> bool {
+    size == window && capture_target != Some(DISPLAY_TEXTURE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3890,6 +3958,16 @@ mod tests {
     fn frame_uniforms_is_16_byte_aligned() {
         assert_eq!(size_of::<FrameUniforms>() % 16, 0);
         assert_eq!(size_of::<FrameUniforms>(), 256);
+    }
+
+    #[test]
+    fn use_direct_output_skips_output_pass_only_at_native_scale_without_display_capture() {
+        let native = SurfaceSize::new(1920, 1080).unwrap();
+        let scaled = SurfaceSize::new(1280, 720).unwrap();
+        assert!(use_direct_output(native, native, None));
+        assert!(!use_direct_output(scaled, native, None));
+        assert!(!use_direct_output(native, native, Some(DISPLAY_TEXTURE)));
+        assert!(use_direct_output(native, native, Some("scene color")));
     }
 
     #[test]
